@@ -13,6 +13,10 @@ class CreateAppRequest(RequestModel):
     config: dict | None = None
 
 
+class DuplicateAppRequest(RequestModel):
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+
+
 class DraftRequest(RequestModel):
     draft_revision: int = Field(ge=1)
     config: dict

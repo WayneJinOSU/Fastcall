@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import AppShell from './AppShell';
 
@@ -13,7 +13,15 @@ describe('AppShell', () => {
 
   it('keeps Robot navigation active on the editor route', () => {
     render(<MemoryRouter initialEntries={['/apps/app_1/edit']}><AppShell actorId="editor"><div>内容</div></AppShell></MemoryRouter>);
-    expect(screen.getByRole('link', { name: 'Robot 应用' })).toHaveAttribute('aria-current', 'page');
+    const nav = within(screen.getByLabelText('主导航'));
+    expect(nav.getByRole('link', { name: 'Robot 应用' })).toHaveAttribute('aria-current', 'page');
     expect(screen.getByText('编辑配置')).toBeInTheDocument();
+  });
+
+  it('links the parent breadcrumb back to the app list', () => {
+    render(<MemoryRouter initialEntries={['/apps/app_1/edit']}><AppShell actorId="editor"><div>内容</div></AppShell></MemoryRouter>);
+    const topbarLink = screen.getAllByRole('link', { name: 'Robot 应用' })
+      .find(link => link.classList.contains('breadcrumb-link'));
+    expect(topbarLink).toHaveAttribute('href', '/apps');
   });
 });

@@ -99,6 +99,20 @@ class ConsoleApiTests(unittest.TestCase):
         self.assertNotEqual(first_code, second.json()["app_code"])
         self.assertEqual(first.json()["draft"]["app"]["code"], first_code)
 
+    def test_duplicate_route_creates_copy_with_new_identity(self):
+        csrf = self.login()
+        headers = {"X-CSRF-Token": csrf}
+        created = self.client.post("/console/api/v1/robot-apps", json={"name": "Origin"}, headers=headers)
+        self.assertEqual(created.status_code, 201, created.text)
+        app_id = created.json()["app_id"]
+        duplicated = self.client.post(f"/console/api/v1/robot-apps/{app_id}/duplicate", headers=headers)
+        self.assertEqual(duplicated.status_code, 201, duplicated.text)
+        clone = duplicated.json()
+        self.assertEqual(clone["name"], "Origin 副本")
+        self.assertTrue(clone["app_code"].endswith("-copy"))
+        self.assertEqual(clone["draft"]["app"]["code"], clone["app_code"])
+        self.assertNotEqual(clone["app_id"], app_id)
+
 
 class ConsoleStaticTests(unittest.TestCase):
     def setUp(self):

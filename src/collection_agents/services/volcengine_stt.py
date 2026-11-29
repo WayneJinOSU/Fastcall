@@ -40,7 +40,9 @@ class VolcengineSTTService(WebsocketSTTService):
         connect_fn=None,
         **kwargs,
     ):
-        super().__init__(sample_rate=8000, keepalive_timeout=20, **kwargs)
+        super().__init__(
+            sample_rate=8000, keepalive_timeout=2.0, keepalive_interval=1.0, **kwargs
+        )
         self._api_key = api_key
         self._resource_id = resource_id
         self._model = model

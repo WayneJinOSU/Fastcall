@@ -54,6 +54,18 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return app_id, response.json()
 
+    def test_duplicate_endpoint_creates_independent_draft(self):
+        app_id, _ = self.create_and_publish()
+        response = self.client.post(f"/api/v1/robot-apps/{app_id}/duplicate", headers=self.management)
+        self.assertEqual(response.status_code, 201, response.text)
+        clone = response.json()
+        self.assertEqual(clone["app_code"], "example-standard-en-copy")
+        self.assertEqual(clone["name"], "Standard English 副本")
+        self.assertEqual(clone["draft"]["app"]["code"], clone["app_code"])
+        self.assertIsNone(clone["current_release"])
+        resolve = self.client.get(f"/api/v1/robot-apps/{clone['app_id']}", headers=self.management)
+        self.assertEqual(resolve.status_code, 200, resolve.text)
+
     def test_management_and_resolve_authentication_are_separate(self):
         self.assertEqual(self.client.get("/api/v1/robot-apps", headers=self.resolve).status_code, 401)
         no_actor = {"Authorization": "Bearer management-token"}

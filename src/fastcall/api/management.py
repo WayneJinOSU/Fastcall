@@ -4,6 +4,7 @@ from fastcall.api.dependencies import get_uow, management_actor
 from fastcall.api.requests import (
     CreateAppRequest,
     DraftRequest,
+    DuplicateAppRequest,
     EnabledRequest,
     PublishRequest,
     RevisionRequest,
@@ -35,6 +36,12 @@ def list_apps(uow=Depends(get_uow), actor=Depends(management_actor)):
 @router.post("/api/v1/robot-apps", status_code=201)
 def create_app(payload: CreateAppRequest, uow=Depends(get_uow), actor=Depends(management_actor)):
     return RobotAppsUseCase(uow).create(payload.app_code, payload.name, payload.config, actor)
+
+
+@router.post("/api/v1/robot-apps/{app_id}/duplicate", status_code=201)
+def duplicate_app(app_id: str, payload: DuplicateAppRequest | None = None, uow=Depends(get_uow), actor=Depends(management_actor)):
+    name = payload.name if payload is not None else None
+    return RobotAppsUseCase(uow).duplicate(app_id, name, actor)
 
 
 @router.get("/api/v1/robot-apps/{app_id}")

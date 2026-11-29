@@ -1,7 +1,8 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { RobotApp } from '../../api/types';
-import { createApp, listApps, setAppEnabled } from './api';
+import Select from '../../components/ui/Select';
+import { createApp, duplicateApp, listApps, setAppEnabled } from './api';
 
 function shortId(value: string) {
   return `${value.slice(0, 12)}…`;
@@ -60,6 +61,19 @@ export default function AppListPage() {
     }
   }
 
+  async function duplicate(app: RobotApp) {
+    setSubmitting(true);
+    setError('');
+    try {
+      const created = await duplicateApp(app.app_id);
+      navigate(`/apps/${created.app_id}/edit`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '复制应用失败');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   async function submitCreate(event: FormEvent) {
     event.preventDefault();
     setSubmitting(true);
@@ -80,7 +94,7 @@ export default function AppListPage() {
         <div><h1>Robot 应用</h1><p className="description">管理应用草稿、发布版本与启停状态。</p></div>
         <div className="heading-actions">
           <input className="search-input" type="search" aria-label="搜索应用" placeholder="搜索名称或 app_code" value={search} onChange={event => setSearch(event.target.value)} />
-          <select className="select-control" aria-label="状态筛选" value={status} onChange={event => setStatus(event.target.value)}><option value="all">全部状态</option><option value="enabled">已启用</option><option value="disabled">已停用</option><option value="unpublished">未发布</option></select>
+          <Select ariaLabel="状态筛选" value={status} onChange={setStatus} options={[{ value: 'all', label: '全部状态' }, { value: 'enabled', label: '已启用' }, { value: 'disabled', label: '已停用' }, { value: 'unpublished', label: '未发布' }]} />
           <button className="button primary" onClick={() => setCreateOpen(true)}>＋ 新建应用</button>
         </div>
       </section>
@@ -104,7 +118,7 @@ export default function AppListPage() {
                   <div><div className="fact-label">启停状态</div><div className="switch-wrap"><button className={`toggle ${app.enabled ? 'on' : ''}`} role="switch" aria-checked={app.enabled} aria-label={`${app.enabled ? '停用' : '启用'}${app.name}`} disabled={submitting} onClick={() => void toggle(app)} /><span className={app.enabled ? 'status-enabled' : ''}>{app.enabled ? '已启用' : '已停用'}</span></div></div>
                   <div className="fact-time"><div className="fact-label">更新时间</div><div className="fact-value">{formatTime(app.updated_at)}</div></div>
                 </div>
-                <div className="card-footer"><button className="action primary-link" onClick={() => navigate(`/apps/${app.app_id}/edit`)}>编辑配置</button><span className="revision">草稿 r{app.draft_revision}</span></div>
+                <div className="card-footer"><div className="card-actions"><button className="action primary-link" onClick={() => navigate(`/apps/${app.app_id}/edit`)}>编辑配置</button><button className="action" aria-label={`复制应用 ${app.name}`} disabled={submitting} onClick={() => void duplicate(app)}>复制</button></div><span className="revision">草稿 r{app.draft_revision}</span></div>
               </article>
             ))}
           </div>

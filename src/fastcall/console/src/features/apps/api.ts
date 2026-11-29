@@ -18,3 +18,10 @@ export function setAppEnabled(appId: string, enabled: boolean) {
     body: JSON.stringify({ enabled }),
   });
 }
+
+export function duplicateApp(appId: string, name?: string) {
+  return api<RobotApp>(`/robot-apps/${appId}/duplicate`, {
+    method: 'POST',
+    body: JSON.stringify(name ? { name } : {}),
+  });
+}

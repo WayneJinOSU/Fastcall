@@ -85,6 +85,19 @@ class RobotAppsUseCase:
             raise
         return app_view(app)
 
+    def duplicate(self, app_id, name, actor):
+        source = _get_app(self.uow, app_id)
+        name = (name or "").strip() or f"{source.name} 副本"
+        base_code = source.app_code[:112]
+        app_code = f"{base_code}-copy"
+        suffix = 2
+        while self.uow.apps.get_by_code(app_code):
+            app_code = f"{base_code}-copy-{suffix}"
+            suffix += 1
+        draft = copy.deepcopy(source.draft_json)
+        draft["app"] = {"code": app_code, "name": name}
+        return self.create(app_code, name, draft, actor)
+
     def update_draft(self, app_id, revision, config, actor):
         try:
             app = _get_app(self.uow, app_id, lock=True)

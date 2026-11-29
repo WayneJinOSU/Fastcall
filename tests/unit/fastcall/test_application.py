@@ -42,6 +42,22 @@ class ApplicationTests(unittest.TestCase):
         report = self.apps.validate(self.app["app_id"], revision, self.validator)
         return self.publication.publish(self.app["app_id"], revision, report["config_hash"], "publisher")
 
+    def test_duplicate_app_copies_draft_with_new_identity(self):
+        clone = self.apps.duplicate(self.app["app_id"], None, "editor")
+        self.assertNotEqual(clone["app_id"], self.app["app_id"])
+        self.assertEqual(clone["app_code"], "example-standard-en-copy")
+        self.assertEqual(clone["name"], "Standard English 副本")
+        self.assertEqual(clone["draft_revision"], 1)
+        self.assertIsNone(clone["current_release"])
+        self.assertEqual(clone["draft"]["app"], {"code": clone["app_code"], "name": clone["name"]})
+        self.assertEqual(clone["draft"]["prompt"], valid_config()["prompt"])
+        self.assertEqual(clone["draft"]["llm"], valid_config()["llm"])
+
+        second = self.apps.duplicate(self.app["app_id"], "Custom Name", "editor")
+        self.assertEqual(second["app_code"], "example-standard-en-copy-2")
+        self.assertEqual(second["name"], "Custom Name")
+        self.assertEqual(second["draft"]["app"]["code"], second["app_code"])
+
     def test_draft_optimistic_lock(self):
         with self.assertRaises(RobotConfigError) as caught:
             self.apps.update_draft(self.app["app_id"], 2, valid_config(), "editor")

@@ -1,4 +1,5 @@
 import { AppConfig, CapabilityCatalog } from '../../api/types';
+import Select, { SelectOption } from '../../components/ui/Select';
 
 const COUNTRY_NAMES: Record<string, string> = {
   US: '美国', MX: '墨西哥', PK: '巴基斯坦', PH: '菲律宾', VN: '越南', IN: '印度',
@@ -42,6 +43,11 @@ export default function RuntimeSection({ config, catalog, onChange, readOnly }: 
   const customVoice = ttsProvider.voice_input === 'custom' || (catalogOrCustomVoice && !selectedTtsVoice);
   const ttsLanguages = customVoice ? modelLanguages(ttsProvider, ttsModel) : selectedTtsVoice?.languages || [];
   const speedRange = ttsProvider.speed_range || { min: 0.5, max: 2 };
+  const ttsVoiceOptions: SelectOption[] = [
+    ...ttsVoices.map((voice: any) => ({ value: String(voice.voice_id), label: voiceLabel(voice) })),
+    ...(catalogOrCustomVoice ? [{ value: '', label: '自定义 Voice ID' }] : []),
+    ...(catalogOrCustomVoice && customVoice && config.tts?.voice_id ? [{ value: String(config.tts?.voice_id), label: '当前自定义音色' }] : []),
+  ];
 
   function changeModel(modelKey: string) {
     const selected = catalog.runtime_profiles.find(item => `${item.provider}:${item.model}` === modelKey);
@@ -129,7 +135,7 @@ export default function RuntimeSection({ config, catalog, onChange, readOnly }: 
     <section className="editor-card form-card">
       <div className="editor-card-head"><div><span className="editor-card-title">Chat 模型</span><span className="editor-card-subtitle">Runtime 由服务端精确派生</span></div></div>
       <div className="form-grid two">
-        <label>Provider / Model<select disabled={readOnly} value={`${config.llm.provider}:${config.llm.model}`} onChange={event => changeModel(event.target.value)}><option value="">请选择模型</option>{catalog.runtime_profiles.filter(item => item.enabled).map(item => <option key={`${item.provider}:${item.model}`} value={`${item.provider}:${item.model}`}>{item.provider} / {item.model}{item.remote_runtime_supported ? '' : '（不可发布）'}</option>)}</select></label>
+        <label>Provider / Model<Select disabled={readOnly} value={`${config.llm.provider}:${config.llm.model}`} onChange={changeModel} options={[{ value: '', label: '请选择模型' }, ...catalog.runtime_profiles.filter(item => item.enabled).map(item => ({ value: `${item.provider}:${item.model}`, label: `${item.provider} / ${item.model}${item.remote_runtime_supported ? '' : '（不可发布）'}` }))]} /></label>
         {!isRealtime && <NumberField label="timeout_ms" value={Number(config.llm.timeout_ms || 6000)} readOnly={readOnly} onChange={value => onChange({ ...config, llm: { ...config.llm, timeout_ms: value } })} />}
         {!isRealtime && <NumberField label="temperature" step="0.1" value={Number(config.llm.temperature ?? 0.7)} readOnly={readOnly} onChange={value => onChange({ ...config, llm: { ...config.llm, temperature: value } })} />}
         {!isRealtime && <NumberField label="top_p" step="0.1" value={Number(config.llm.top_p ?? 0.9)} readOnly={readOnly} onChange={value => onChange({ ...config, llm: { ...config.llm, top_p: value } })} />}
@@ -140,23 +146,23 @@ export default function RuntimeSection({ config, catalog, onChange, readOnly }: 
     </section>
     {!isRealtime && config.asr && config.tts && <>
       <section className="editor-card form-card"><div className="editor-card-head"><div><span className="editor-card-title">{PROVIDER_NAMES[String(config.asr.provider)] || config.asr.provider} ASR</span><span className="editor-card-subtitle">厂商、模型与语言联动；音频格式由通话链路固定</span></div></div><div className="form-grid two">
-        <label>厂商<select aria-label="ASR 厂商" disabled={readOnly} value={String(config.asr.provider)} onChange={event => changeAsrProvider(event.target.value)}>{Object.entries(catalog.asr).filter(([, provider]: [string, any]) => provider.enabled).map(([name]) => <option key={name} value={name}>{PROVIDER_NAMES[name] || name}</option>)}</select></label>
-        <label>模型<select aria-label="ASR 模型" disabled={readOnly} value={asrModel} onChange={event => changeAsrModel(event.target.value)}>{enabledModels(asrProvider).map(model => <option key={model}>{model}</option>)}</select></label>
-        <label>语言<select aria-label="ASR 语言" disabled={readOnly} value={String(config.asr.language)} onChange={event => updateBlock('asr', 'language', event.target.value)}>{modelLanguages(asrProvider, asrModel).map((language: string) => <option key={language}>{language}</option>)}</select></label>
+        <label>厂商<Select ariaLabel="ASR 厂商" disabled={readOnly} value={String(config.asr.provider)} onChange={changeAsrProvider} options={Object.entries(catalog.asr).filter(([, provider]: [string, any]) => provider.enabled).map(([name]) => ({ value: name, label: PROVIDER_NAMES[name] || name }))} /></label>
+        <label>模型<Select ariaLabel="ASR 模型" disabled={readOnly} value={asrModel} onChange={changeAsrModel} options={enabledModels(asrProvider).map(model => ({ value: model, label: model }))} /></label>
+        <label>语言<Select ariaLabel="ASR 语言" disabled={readOnly} value={String(config.asr.language)} onChange={value => updateBlock('asr', 'language', value)} options={modelLanguages(asrProvider, asrModel).map((language: string) => ({ value: language, label: language }))} /></label>
       </div></section>
       <section className="editor-card form-card"><div className="editor-card-head"><div><span className="editor-card-title">{PROVIDER_NAMES[String(config.tts.provider)] || config.tts.provider} TTS</span><span className="editor-card-subtitle">选择播放模型、音色、语言与语速</span></div></div><div className="form-grid two">
-        <label>厂商<select aria-label="TTS 厂商" disabled={readOnly} value={String(config.tts.provider)} onChange={event => changeTtsProvider(event.target.value)}>{Object.entries(catalog.tts).filter(([, provider]: [string, any]) => provider.enabled).map(([name]) => <option key={name} value={name}>{PROVIDER_NAMES[name] || name}</option>)}</select></label>
-        <label>模型<select aria-label="TTS 模型" disabled={readOnly} value={ttsModel} onChange={event => changeTtsModel(event.target.value)}>{enabledModels(ttsProvider).map(model => <option key={model}>{model}</option>)}</select></label>
-        {(!customVoice || catalogOrCustomVoice) && <label>音色<select aria-label="TTS 音色" disabled={readOnly} value={String(config.tts.voice_id)} onChange={event => changeTtsVoice(event.target.value)}>{ttsVoices.map((voice: any) => <option key={voice.voice_id} value={voice.voice_id}>{voiceLabel(voice)}</option>)}{catalogOrCustomVoice && <option value="">自定义 Voice ID</option>}{catalogOrCustomVoice && customVoice && config.tts.voice_id && <option value={String(config.tts.voice_id)}>当前自定义音色</option>}</select></label>}
+        <label>厂商<Select ariaLabel="TTS 厂商" disabled={readOnly} value={String(config.tts.provider)} onChange={changeTtsProvider} options={Object.entries(catalog.tts).filter(([, provider]: [string, any]) => provider.enabled).map(([name]) => ({ value: name, label: PROVIDER_NAMES[name] || name }))} /></label>
+        <label>模型<Select ariaLabel="TTS 模型" disabled={readOnly} value={ttsModel} onChange={changeTtsModel} options={enabledModels(ttsProvider).map(model => ({ value: model, label: model }))} /></label>
+        {(!customVoice || catalogOrCustomVoice) && <label>音色<Select ariaLabel="TTS 音色" disabled={readOnly} value={String(config.tts.voice_id)} onChange={changeTtsVoice} options={ttsVoiceOptions} /></label>}
         {customVoice && <label>Voice ID<input aria-label="TTS Voice ID" readOnly={readOnly} value={String(config.tts.voice_id || '')} placeholder="输入账号可用的 Voice ID" onChange={event => updateBlock('tts', 'voice_id', event.target.value)} /></label>}
-        <label>语言<select aria-label="TTS 语言" disabled={readOnly} value={String(config.tts.language)} onChange={event => updateBlock('tts', 'language', event.target.value)}>{ttsLanguages.map((language: string) => <option key={language}>{language}</option>)}</select></label>
+        <label>语言<Select ariaLabel="TTS 语言" disabled={readOnly} value={String(config.tts.language)} onChange={value => updateBlock('tts', 'language', value)} options={ttsLanguages.map((language: string) => ({ value: language, label: language }))} /></label>
         <NumberField label="语速" step="0.1" min={speedRange.min} max={speedRange.max} value={Number(config.tts.speed)} readOnly={readOnly} onChange={value => updateBlock('tts', 'speed', value)} />
       </div></section>
     </>}
     {isRealtime && config.realtime && <section className="editor-card form-card"><div className="editor-card-head"><span className="editor-card-title">Realtime</span></div><div className="form-grid two">
-      <label>转录模型<select disabled={readOnly} value={String(config.realtime.transcription_model)} onChange={event => updateBlock('realtime', 'transcription_model', event.target.value)}>{catalog.realtime.transcription_models.map((model: string) => <option key={model}>{model}</option>)}</select></label>
-      <label>音色<select disabled={readOnly} value={String(config.realtime.voice_id)} onChange={event => updateBlock('realtime', 'voice_id', event.target.value)}>{catalog.realtime.voices.map((voice: any) => <option key={voice.voice_id} value={voice.voice_id}>{voiceLabel(voice)}</option>)}</select></label>
-      <label>语言<select disabled={readOnly} value={String(config.realtime.language)} onChange={event => updateBlock('realtime', 'language', event.target.value)}>{catalog.realtime.voices.find((voice: any) => voice.voice_id === config.realtime?.voice_id)?.languages.map((language: string) => <option key={language}>{language}</option>)}</select></label>
+      <label>转录模型<Select disabled={readOnly} value={String(config.realtime.transcription_model)} onChange={value => updateBlock('realtime', 'transcription_model', value)} options={catalog.realtime.transcription_models.map((model: string) => ({ value: model, label: model }))} /></label>
+      <label>音色<Select disabled={readOnly} value={String(config.realtime.voice_id)} onChange={value => updateBlock('realtime', 'voice_id', value)} options={catalog.realtime.voices.map((voice: any) => ({ value: String(voice.voice_id), label: voiceLabel(voice) }))} /></label>
+      <label>语言<Select disabled={readOnly} value={String(config.realtime.language)} onChange={value => updateBlock('realtime', 'language', value)} options={(catalog.realtime.voices.find((voice: any) => voice.voice_id === config.realtime?.voice_id)?.languages || []).map((language: string) => ({ value: language, label: language }))} /></label>
       <label className="checkbox-field"><input type="checkbox" disabled={readOnly} checked={Boolean(config.realtime.noise_reduction)} onChange={event => updateBlock('realtime', 'noise_reduction', event.target.checked)} />noise_reduction</label>
       <label>turn_detection.type<input readOnly={readOnly} value={String(typeof config.realtime.turn_detection === 'object' && config.realtime.turn_detection ? config.realtime.turn_detection.type || 'server_vad' : 'server_vad')} onChange={event => onChange({ ...config, realtime: { ...config.realtime, turn_detection: { type: event.target.value } } })} /></label>
     </div></section>}

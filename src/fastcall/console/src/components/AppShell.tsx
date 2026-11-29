@@ -7,13 +7,13 @@ function Icon({ name }: { name: 'tasks' | 'reports' | 'apps' }) {
   return <svg viewBox="0 0 24 24" fill="none"><rect x="4" y="4" width="6" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.7"/><rect x="14" y="4" width="6" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.7"/><rect x="4" y="14" width="6" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.7"/><rect x="14" y="14" width="6" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.7"/></svg>;
 }
 
-function breadcrumb(pathname: string) {
-  if (pathname.startsWith('/reports/agent')) return ['技术观测', '通话技术分析'];
-  if (pathname.startsWith('/apps/')) return ['Robot 应用', '编辑配置'];
-  if (pathname === '/apps') return ['机器人配置', 'Robot 应用'];
-  if (pathname.startsWith('/calls/')) return ['外呼任务', 'Call 详情'];
-  if (pathname.startsWith('/tasks/')) return ['外呼任务', '任务详情'];
-  return ['外呼运营', '外呼任务'];
+function breadcrumb(pathname: string): { label: string; to?: string }[] {
+  if (pathname.startsWith('/reports/agent')) return [{ label: '技术观测' }, { label: '通话技术分析' }];
+  if (pathname.startsWith('/apps/')) return [{ label: 'Robot 应用', to: '/apps' }, { label: '编辑配置' }];
+  if (pathname === '/apps') return [{ label: '机器人配置' }, { label: 'Robot 应用' }];
+  if (pathname.startsWith('/calls/')) return [{ label: '外呼任务', to: '/tasks' }, { label: 'Call 详情' }];
+  if (pathname.startsWith('/tasks/')) return [{ label: '外呼任务', to: '/tasks' }, { label: '任务详情' }];
+  return [{ label: '外呼运营' }, { label: '外呼任务', to: '/tasks' }];
 }
 
 export default function AppShell({ children, actorId }: { children: ReactNode; actorId: string }) {
@@ -31,7 +31,7 @@ export default function AppShell({ children, actorId }: { children: ReactNode; a
       <div className="sidebar-foot"><span className="avatar">{actorId.slice(0, 1).toUpperCase()}</span><div><div className="workspace-name">{actorId}</div><div className="workspace-role">Fastcall Workspace</div></div></div>
     </aside>
     <main className="main">
-      <header className="topbar">{crumbs.map((crumb, index) => <span key={crumb} className="breadcrumb-item">{index > 0 && <span className="separator">/</span>}{index === crumbs.length - 1 ? <strong>{crumb}</strong> : crumb}</span>)}<span className="topbar-right">Console</span></header>
+      <header className="topbar">{crumbs.map((crumb, index) => <span key={crumb.label} className="breadcrumb-item">{index > 0 && <span className="separator">/</span>}{index === crumbs.length - 1 ? <strong>{crumb.label}</strong> : crumb.to ? <Link className="breadcrumb-link" to={crumb.to}>{crumb.label}</Link> : crumb.label}</span>)}<span className="topbar-right">Console</span></header>
       {children}
     </main>
   </div>;
