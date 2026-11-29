@@ -1,9 +1,15 @@
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
+
+import datetime
 
 from fastcall_core.domain.calling_windows import is_within_calling_window
 from fastcall_core.domain.calls import CallStatus, DialPhase, SessionState
 from fastcall_core.domain.errors import RobotConfigError
-from fastcall_core.domain.outbound_tasks import ContactStatus, TaskStatus
+from fastcall_core.domain.outbound_tasks import (
+    ContactStatus,
+    TERMINAL_CONTACT_STATUSES,
+    TaskStatus,
+)
 from fastcall_core.infrastructure.orm import RobotAppModel
 from fastcall_core.infrastructure.outbound_orm import (
     OutboundCallModel,
@@ -58,6 +64,57 @@ class SqlAlchemySchedulerRepository:
             )
         ).scalars().all()
         return [_to_record(OutboundTaskRecord, model) for model in models]
+
+    def list_completable_tasks(self):
+        nonterminal = select(TaskContactModel.id).where(
+            TaskContactModel.task_id == OutboundTaskModel.id,
+            TaskContactModel.status.not_in([status.value for status in TERMINAL_CONTACT_STATUSES]),
+        )
+        models = self.session.execute(
+            select(OutboundTaskModel).where(
+                OutboundTaskModel.status == TaskStatus.RUNNING.value,
+                ~nonterminal.exists(),
+            )
+        ).scalars().all()
+        return [_to_record(OutboundTaskRecord, model) for model in models]
+
+    def list_deadline_exceeded_tasks(self, hard_stop_before):
+        models = self.session.execute(
+            select(OutboundTaskModel).where(
+                OutboundTaskModel.status.in_([TaskStatus.RUNNING.value, TaskStatus.PAUSED.value]),
+                OutboundTaskModel.scheduled_end_at.is_not(None),
+                OutboundTaskModel.scheduled_end_at <= hard_stop_before,
+            )
+        ).scalars().all()
+        return [_to_record(OutboundTaskRecord, model) for model in models]
+
+    def list_stale_active_calls(
+        self, now, *, pre_answer_timeout_sec, answered_timeout_sec, talking_timeout_sec, limit=50,
+    ):
+        pre_answer_before = now - datetime.timedelta(seconds=pre_answer_timeout_sec)
+        answered_before = now - datetime.timedelta(seconds=answered_timeout_sec)
+        talking_before = now - datetime.timedelta(seconds=talking_timeout_sec)
+        models = self.session.execute(
+            select(OutboundCallModel).where(or_(
+                and_(
+                    OutboundCallModel.status == CallStatus.DIALING.value,
+                    func.coalesce(OutboundCallModel.dialing_at, OutboundCallModel.created_at) <= pre_answer_before,
+                ),
+                and_(
+                    OutboundCallModel.status == CallStatus.RINGING.value,
+                    func.coalesce(OutboundCallModel.ringing_at, OutboundCallModel.dialing_at, OutboundCallModel.created_at) <= pre_answer_before,
+                ),
+                and_(
+                    OutboundCallModel.status == CallStatus.ANSWERED.value,
+                    func.coalesce(OutboundCallModel.answered_at, OutboundCallModel.created_at) <= answered_before,
+                ),
+                and_(
+                    OutboundCallModel.status == CallStatus.TALKING.value,
+                    func.coalesce(OutboundCallModel.conversation_started_at, OutboundCallModel.answered_at, OutboundCallModel.created_at) <= talking_before,
+                ),
+            )).order_by(OutboundCallModel.created_at).limit(limit)
+        ).scalars().all()
+        return [_to_record(OutboundCallRecord, model) for model in models]
 
     def list_expired_reservations(self, now):
         models = self.session.execute(

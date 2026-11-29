@@ -339,6 +339,14 @@ class SqlAlchemyCallEventRepository:
             ).limit(1).with_for_update()
         ).scalar_one_or_none() is not None
 
+    def has_event_id(self, source, event_id):
+        return self.session.execute(
+            select(CallEventModel.id).where(
+                CallEventModel.source == source,
+                CallEventModel.event_id == event_id,
+            ).limit(1).with_for_update()
+        ).scalar_one_or_none() is not None
+
 
 class SqlAlchemyWebhookDeliveryRepository:
     def __init__(self, session):

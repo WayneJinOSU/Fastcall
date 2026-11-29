@@ -13,7 +13,13 @@ from fastcall_core.domain.calling_windows import (
     window_bounds,
 )
 from fastcall_core.infrastructure.orm import Base, RobotAppModel, RobotAppVersionModel
-from fastcall_core.infrastructure.outbound_orm import TaskContactModel
+from fastcall_core.infrastructure.outbound_orm import (
+    CallEventModel,
+    OutboundCallModel,
+    OutboundTaskModel,
+    TaskContactModel,
+    WebhookDeliveryModel,
+)
 from fastcall.infrastructure.security import PhoneHmac, SecretCodec
 from fastcall.infrastructure.unit_of_work import SqlAlchemyUnitOfWork
 from tests.unit.fastcall.fixtures import valid_config
@@ -152,6 +158,150 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(contact.status, "pending")
         self.assertEqual(contact.retry_count, 0)
         self.assertEqual(self.uow.results.call_history("contact_1")["call_count"], 0)
+
+    def test_scheduler_completes_task_with_only_terminal_contacts(self):
+        contact = self.uow.session.get(TaskContactModel, "contact_1")
+        contact.status = "succeeded"
+        contact.finished_at = NOW
+        self.uow.commit()
+
+        async def scenario():
+            dispatcher = FakeDispatcher()
+            await self._scheduler(dispatcher).scan_once()
+            self.uow.session.expire_all()
+            task = self.uow.tasks.get("task_1")
+            self.assertEqual(task.status, "completed")
+            self.assertIsNotNone(task.completed_at)
+            self.assertEqual(dispatcher.calls, [])
+            await self._scheduler(FakeDispatcher()).scan_once()
+
+        asyncio.run(scenario())
+
+    def test_deadline_within_grace_stops_new_dials_without_cancelling(self):
+        task = self.uow.session.get(OutboundTaskModel, "task_1")
+        task.scheduled_end_at = NOW - datetime.timedelta(seconds=1)
+        self.uow.commit()
+
+        async def scenario():
+            dispatcher = FakeDispatcher()
+            await self._scheduler(dispatcher).scan_once()
+            self.uow.session.expire_all()
+            self.assertEqual(self.uow.tasks.get("task_1").status, "running")
+            self.assertEqual(self.uow.contacts.get("contact_1").status, "pending")
+            self.assertEqual(dispatcher.calls, [])
+
+        asyncio.run(scenario())
+
+    def test_deadline_plus_grace_force_cancels_task_with_reason(self):
+        task = self.uow.session.get(OutboundTaskModel, "task_1")
+        task.scheduled_end_at = NOW - datetime.timedelta(seconds=601)
+        task.callback_url = "https://example.com/cb"
+        self.uow.commit()
+
+        async def scenario():
+            dispatcher = FakeDispatcher()
+            await self._scheduler(dispatcher).scan_once()
+            self.uow.session.expire_all()
+            self.assertEqual(self.uow.tasks.get("task_1").status, "cancelled")
+            self.assertEqual(self.uow.contacts.get("contact_1").status, "cancelled")
+            self.assertEqual(dispatcher.calls, [])
+            events = self.uow.session.query(CallEventModel).all()
+            self.assertEqual(events, [])
+            deliveries = self.uow.session.query(WebhookDeliveryModel).all()
+            self.assertEqual(len(deliveries), 2)
+            cancelled = next(d for d in deliveries if d.event_type == "task.cancelled")
+            self.assertEqual(cancelled.payload_json["reason"], "TASK_DEADLINE_EXCEEDED")
+
+        asyncio.run(scenario())
+
+    def _make_talking_call(self, conversation_started_at):
+        self.uow.calls.reserve("contact_1", "call_1", "origin_1", NOW, NOW + datetime.timedelta(seconds=30))
+        model = self.uow.session.get(OutboundCallModel, "call_1")
+        model.status = "talking"
+        model.conversation_started_at = conversation_started_at
+        self.uow.commit()
+
+    def test_watchdog_enqueues_hangup_before_force_finalize(self):
+        self._make_talking_call(NOW - datetime.timedelta(seconds=3650))
+
+        async def scenario():
+            await self._scheduler(FakeDispatcher()).scan_once()
+            self.uow.session.expire_all()
+            call = self.uow.calls.get("call_1")
+            self.assertEqual(call.status, "talking")
+            events = self.uow.session.query(CallEventModel).all()
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0].event_type, "call.hangup_requested")
+            self.assertEqual(events[0].call_id, "call_1")
+            self.assertEqual(events[0].process_status, "pending")
+
+        asyncio.run(scenario())
+
+    def test_watchdog_force_finalizes_after_grace(self):
+        self._make_talking_call(NOW - datetime.timedelta(seconds=4000))
+
+        async def scenario():
+            scheduler = self._scheduler(FakeDispatcher())
+            await scheduler.scan_once()
+            self.uow.session.expire_all()
+            # 首次扫描即使已超过 grace，也只先持久化挂断事件，不直接 finalize
+            self.assertEqual(self.uow.calls.get("call_1").status, "talking")
+            self.assertEqual(self.uow.session.query(CallEventModel).count(), 1)
+            await scheduler.scan_once()
+            self.uow.session.expire_all()
+            call = self.uow.calls.get("call_1")
+            self.assertEqual(call.status, "failed")
+            self.assertEqual(call.result_code, "WATCHDOG_TIMEOUT")
+            self.assertEqual(call.termination_reason, "WATCHDOG_TIMEOUT")
+            self.assertEqual(self.uow.contacts.get("contact_1").status, "failed")
+            self.assertEqual(self.uow.tasks.get("task_1").status, "completed")
+            # 两次扫描只产生一条 watchdog 事件
+            self.assertEqual(self.uow.session.query(CallEventModel).count(), 1)
+
+        asyncio.run(scenario())
+
+    def test_watchdog_new_state_version_requires_new_hangup_event(self):
+        self._make_talking_call(NOW - datetime.timedelta(seconds=4000))
+
+        async def scenario():
+            scheduler = self._scheduler(FakeDispatcher())
+            await scheduler.scan_once()
+            self.uow.session.expire_all()
+            self.assertEqual(self.uow.calls.get("call_1").status, "talking")
+            self.assertEqual(self.uow.session.query(CallEventModel).count(), 1)
+            model = self.uow.session.get(OutboundCallModel, "call_1")
+            model.state_version += 1
+            self.uow.commit()
+            await scheduler.scan_once()
+            self.uow.session.expire_all()
+            # 旧版本事件不能顶替新状态的挂断前提：先写当前版本事件，不 finalize
+            self.assertEqual(self.uow.calls.get("call_1").status, "talking")
+            self.assertEqual(self.uow.session.query(CallEventModel).count(), 2)
+            await scheduler.scan_once()
+            self.uow.session.expire_all()
+            self.assertEqual(self.uow.calls.get("call_1").status, "failed")
+            self.assertEqual(self.uow.session.query(CallEventModel).count(), 2)
+
+        asyncio.run(scenario())
+
+    def test_watchdog_leaves_recent_talking_and_checking_calls_alone(self):
+        self._make_talking_call(NOW - datetime.timedelta(seconds=60))
+        self.uow.session.add(OutboundCallModel(
+            id="call_check", task_id="task_1", contact_id="contact_1", call_no=99,
+            status="checking", robot_version_id="version_1", config_hash="sha256:test", origination_uuid="origin_check",
+            claim_generation=0, session_state="unclaimed", dial_phase="prepared",
+            state_version=1, created_at=NOW - datetime.timedelta(hours=5),
+        ))
+        self.uow.commit()
+
+        async def scenario():
+            await self._scheduler(FakeDispatcher()).scan_once()
+            self.uow.session.expire_all()
+            self.assertEqual(self.uow.calls.get("call_1").status, "talking")
+            self.assertEqual(self.uow.calls.get("call_check").status, "checking")
+            self.assertEqual(self.uow.session.query(CallEventModel).count(), 0)
+
+        asyncio.run(scenario())
 
 
 if __name__ == "__main__":

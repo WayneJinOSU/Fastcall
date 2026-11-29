@@ -52,13 +52,29 @@ class ReconcileHangupsUseCase:
         for instruction in instructions:
             outcome = self.uow_factory()
             try:
-                call = outcome.calls.get(instruction.call_id)
+                observed_status = instruction.payload_json.get("observed_status")
+                expected_version = instruction.payload_json.get("expected_state_version")
+                if observed_status:
+                    # 看门狗指令持 Call 行锁执行，覆盖状态检查到 kill_channel 的窗口，
+                    # 防止挂断期间 CHANNEL_* 事件把通话推进到新状态。
+                    call = outcome.calls.get_for_update(instruction.call_id)
+                else:
+                    call = outcome.calls.get(instruction.call_id)
                 if call is None:
                     raise RobotConfigError("OUTBOUND_CALL_NOT_FOUND", "Outbound call not found")
                 if call.status in TERMINAL_HANGUP_STATUSES:
                     outcome.hangup.mark_processed(instruction.id, self.owner, self.clock())
                     outcome.commit()
                     results.append((instruction.id, "processed"))
+                    continue
+                if observed_status and (
+                    call.status != observed_status or call.state_version != expected_version
+                ):
+                    # 看门狗指令只在通话仍处于触发时状态才有效；状态已推进则丢弃，
+                    # 避免挂断已恢复正常的通话。deadline/人工取消不带此栅栏。
+                    outcome.hangup.mark_processed(instruction.id, self.owner, self.clock())
+                    outcome.commit()
+                    results.append((instruction.id, "stale"))
                     continue
                 await HangupCallUseCase(outcome, self.gateway).execute(call.id)
                 outcome.hangup.defer(instruction.id, self.owner, self.clock())

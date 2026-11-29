@@ -1,9 +1,14 @@
 import asyncio
 import datetime
+import hashlib
+import json
 import logging
 
 from fastcall_core.application.dto import new_id, utcnow
 from fastcall_core.application.reservations import ReleaseUnauthorizedReservationUseCase
+from fastcall_core.application.call_results import CompleteTaskUseCase, FinalizeCallUseCase
+from fastcall_core.application.outbound_ports import CallEventRecord
+from fastcall.application.task_control import CancelTaskUseCase
 
 
 logger = logging.getLogger(__name__)
@@ -14,6 +19,9 @@ class DialScheduler:
         self, uow_factory, dispatcher, secret_codec, phone_hmac, *,
         global_max_concurrent=50, global_calls_per_minute=60,
         reservation_timeout_sec=30, scan_interval_sec=0.5, clock=utcnow,
+        deadline_grace_sec=600,
+        watchdog_pre_answer_timeout_sec=300, watchdog_answered_timeout_sec=600,
+        watchdog_talking_timeout_sec=3600, watchdog_grace_sec=120, watchdog_batch_limit=50,
     ):
         self.uow_factory = uow_factory
         self.dispatcher = dispatcher
@@ -24,6 +32,12 @@ class DialScheduler:
         self.reservation_timeout_sec = reservation_timeout_sec
         self.scan_interval_sec = scan_interval_sec
         self.clock = clock
+        self.deadline_grace_sec = deadline_grace_sec
+        self.watchdog_pre_answer_timeout_sec = watchdog_pre_answer_timeout_sec
+        self.watchdog_answered_timeout_sec = watchdog_answered_timeout_sec
+        self.watchdog_talking_timeout_sec = watchdog_talking_timeout_sec
+        self.watchdog_grace_sec = watchdog_grace_sec
+        self.watchdog_batch_limit = watchdog_batch_limit
 
     def _hmac_versions(self, uow, contact):
         phone = self.secret_codec.decrypt(
@@ -49,9 +63,135 @@ class DialScheduler:
         finally:
             uow.close()
 
+    def complete_finished_tasks(self, now):
+        uow = self.uow_factory()
+        try:
+            for task in uow.scheduling.list_completable_tasks():
+                try:
+                    completed = CompleteTaskUseCase(uow, self.clock).execute(task.id, now=now, commit=False)
+                    if completed is not None:
+                        logger.info("Task completed by scheduler: task_id=%s", task.id)
+                    uow.commit()
+                except Exception:
+                    uow.rollback()
+                    logger.exception("Failed to complete task_id=%s", task.id)
+        finally:
+            uow.close()
+
+    async def stop_deadline_exceeded_tasks(self, now):
+        hard_stop_before = now - datetime.timedelta(seconds=self.deadline_grace_sec)
+        uow = self.uow_factory()
+        try:
+            expired = uow.scheduling.list_deadline_exceeded_tasks(hard_stop_before)
+        finally:
+            uow.close()
+        for task in expired:
+            uow = self.uow_factory()
+            try:
+                logger.warning(
+                    "Task deadline+grace exceeded; force stopping task_id=%s end_at=%s",
+                    task.id, task.scheduled_end_at,
+                )
+                # hangup_client=None：挂断只写 call.hangup_requested 持久化队列，
+                # 由 Adapter 对账执行，扫描循环里不做网络调用。
+                await CancelTaskUseCase(uow, None, self.clock).execute(
+                    task.id, task.state_version, reason="TASK_DEADLINE_EXCEEDED"
+                )
+            except Exception:
+                uow.rollback()
+                logger.exception("Failed to stop deadline-exceeded task_id=%s", task.id)
+            finally:
+                uow.close()
+
+    def _watchdog_timeouts(self):
+        return {
+            "dialing": self.watchdog_pre_answer_timeout_sec,
+            "ringing": self.watchdog_pre_answer_timeout_sec,
+            "answered": self.watchdog_answered_timeout_sec,
+            "talking": self.watchdog_talking_timeout_sec,
+        }
+
+    @staticmethod
+    def _stage_time(call):
+        if call.status == "talking":
+            return call.conversation_started_at or call.answered_at or call.created_at
+        if call.status == "answered":
+            return call.answered_at or call.created_at
+        if call.status == "ringing":
+            return call.ringing_at or call.dialing_at or call.created_at
+        if call.status == "dialing":
+            return call.dialing_at or call.created_at
+        return call.created_at
+
+    def _enqueue_watchdog_hangup(self, uow, call, now):
+        payload = {
+            "task_id": call.task_id, "contact_id": call.contact_id,
+            "call_id": call.id, "reason": "WATCHDOG_TIMEOUT",
+            "observed_status": call.status, "expected_state_version": call.state_version,
+        }
+        payload_hash = hashlib.sha256(json.dumps(
+            payload, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")).hexdigest()
+        uow.call_events.enqueue(CallEventRecord(
+            id=new_id("evt"), source="fastcall",
+            event_id=f"call.hangup_requested:watchdog:{call.id}:{call.state_version}",
+            event_type="call.hangup_requested", task_id=call.task_id,
+            contact_id=call.contact_id, call_id=call.id, occurred_at=now,
+            received_at=now, payload_json=payload, payload_hash=payload_hash,
+            process_status="pending", process_owner=None, process_lease_until=None,
+            process_attempts=0, next_process_at=now, processed_at=None, last_error=None,
+        ))
+
+    async def watchdog_stale_calls(self, now):
+        uow = self.uow_factory()
+        try:
+            stale = uow.scheduling.list_stale_active_calls(
+                now,
+                pre_answer_timeout_sec=self.watchdog_pre_answer_timeout_sec,
+                answered_timeout_sec=self.watchdog_answered_timeout_sec,
+                talking_timeout_sec=self.watchdog_talking_timeout_sec,
+                limit=self.watchdog_batch_limit,
+            )
+        finally:
+            uow.close()
+        timeouts = self._watchdog_timeouts()
+        for call in stale:
+            stage_time = self._stage_time(call)
+            timeout = timeouts.get(call.status, self.watchdog_pre_answer_timeout_sec)
+            grace_deadline = stage_time + datetime.timedelta(seconds=timeout + self.watchdog_grace_sec)
+            uow = self.uow_factory()
+            try:
+                hangup_event_id = f"call.hangup_requested:watchdog:{call.id}:{call.state_version}"
+                hangup_requested = uow.call_events.has_event_id("fastcall", hangup_event_id)
+                if grace_deadline <= now and hangup_requested:
+                    logger.warning(
+                        "Watchdog force finalizing call_id=%s task_id=%s status=%s stage_time=%s",
+                        call.id, call.task_id, call.status, stage_time,
+                    )
+                    FinalizeCallUseCase(uow, self.clock).execute(
+                        call.id, "failed", "WATCHDOG_TIMEOUT", "failed",
+                        expected_state_version=call.state_version,
+                        termination_reason="WATCHDOG_TIMEOUT",
+                    )
+                elif not hangup_requested:
+                    logger.warning(
+                        "Watchdog requesting hangup for stale call_id=%s status=%s stage_time=%s",
+                        call.id, call.status, stage_time,
+                    )
+                    self._enqueue_watchdog_hangup(uow, call, now)
+                uow.commit()
+            except Exception:
+                uow.rollback()
+                logger.exception("Watchdog handling failed call_id=%s", call.id)
+            finally:
+                uow.close()
+
     async def scan_once(self):
         self.recover_expired_reservations()
         now = self.clock()
+        self.complete_finished_tasks(now)
+        await self.stop_deadline_exceeded_tasks(now)
+        await self.watchdog_stale_calls(now)
         created = []
         task_uow = self.uow_factory()
         try:

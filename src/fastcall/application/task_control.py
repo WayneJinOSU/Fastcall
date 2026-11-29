@@ -19,7 +19,7 @@ class CancelTaskUseCase:
         self.hangup_client = hangup_client
         self.clock = clock
 
-    async def execute(self, task_id, expected_state_version, hangup_active=True):
+    async def execute(self, task_id, expected_state_version, hangup_active=True, reason="TASK_CANCELLED"):
         now = self.clock()
         try:
             task = self.uow.tasks.transition_status(
@@ -35,7 +35,7 @@ class CancelTaskUseCase:
                             call.id, "cancelled", "CANCELLED", "cancelled",
                             commit=False, revision_event=False,
                             expected_state_version=call.state_version,
-                            termination_reason="TASK_CANCELLED",
+                            termination_reason=reason,
                         )
                         continue
                     active_call_ids.append(call.id)
@@ -76,7 +76,7 @@ class CancelTaskUseCase:
                     aggregate_revision=task.result_revision, task_id=task.id,
                     contact_id=None, call_id=None, event_type="task.cancelled",
                     endpoint_url=task.callback_url,
-                    payload_json=_task_event_payload(task, counts), status="pending",
+                    payload_json={**_task_event_payload(task, counts), "reason": reason}, status="pending",
                     delivery_owner=None, delivery_lease_until=None, attempt_count=0,
                     next_delivery_at=now, last_http_status=None, last_error=None,
                     delivered_at=None, created_at=now,
