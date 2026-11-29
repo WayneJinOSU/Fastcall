@@ -39,7 +39,8 @@ describe('AgentReportsPage', () => {
     expect(screen.queryByText('技术记录明细')).not.toBeInTheDocument();
     expect(screen.getAllByText('50.0%').length).toBeGreaterThan(0);
     expect(screen.getByText('3 轮')).toBeInTheDocument();
-    expect(screen.getByRole('combobox', { name: 'Robot' })).toHaveTextContent('legacy-robot');
+    fireEvent.click(screen.getByLabelText('Robot'));
+    expect(screen.getByRole('option', { name: 'legacy-robot' })).toBeInTheDocument();
     const query = vi.mocked(getAgentDaily).mock.calls[0][0];
     expect(query.start_at).toEqual(expect.any(String));
     expect(query.end_at).toEqual(expect.any(String));
@@ -53,7 +54,8 @@ describe('AgentReportsPage', () => {
     expect(screen.getByText('P50')).toBeInTheDocument();
     expect(screen.getAllByText('300 ms').length).toBeGreaterThan(0);
     vi.mocked(getAgentSummary).mockRejectedValueOnce(new Error('analysis failed'));
-    fireEvent.change(screen.getByRole('combobox', { name: 'Robot' }), { target: { value: 'legacy-robot' } });
+    fireEvent.click(screen.getByLabelText('Robot'));
+    fireEvent.click(screen.getByRole('option', { name: 'legacy-robot' }));
     expect(await screen.findByText('analysis failed')).toBeInTheDocument();
     expect(screen.queryByText('50.0%')).not.toBeInTheDocument();
   });
@@ -69,8 +71,10 @@ describe('AgentReportsPage', () => {
   it('preserves Robot and mode filters when refreshing the time boundary', async () => {
     render(<MemoryRouter><AgentReportsPage /></MemoryRouter>);
     await screen.findByRole('heading', { name: '通话技术分析' });
-    fireEvent.change(screen.getByRole('combobox', { name: 'Robot' }), { target: { value: 'legacy-robot' } });
-    fireEvent.change(screen.getByRole('combobox', { name: 'Bot 模式' }), { target: { value: 'standard' } });
+    fireEvent.click(screen.getByLabelText('Robot'));
+    fireEvent.click(screen.getByRole('option', { name: 'legacy-robot' }));
+    fireEvent.click(screen.getByLabelText('Bot 模式'));
+    fireEvent.click(screen.getByRole('option', { name: 'standard' }));
     await waitFor(() => expect(getAgentDaily).toHaveBeenCalledWith(expect.objectContaining({ robot_code: 'legacy-robot', bot_mode: 'standard' }), expect.any(AbortSignal)));
     fireEvent.click(screen.getByRole('button', { name: '刷新' }));
     await waitFor(() => expect(getAgentDaily).toHaveBeenLastCalledWith(expect.objectContaining({ robot_code: 'legacy-robot', bot_mode: 'standard' }), expect.any(AbortSignal)));

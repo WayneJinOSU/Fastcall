@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import EmptyState from '../../components/ui/EmptyState';
 import ErrorState from '../../components/ui/ErrorState';
 import Pagination from '../../components/ui/Pagination';
+import Select from '../../components/ui/Select';
 import { formatDateTime, shortId } from '../../utils/datetime';
 import { formatNumber } from '../../utils/numbers';
 import { listApps } from '../apps/api';
@@ -94,8 +95,8 @@ export default function TaskListPage() {
     <section className="heading"><div><h1>外呼任务</h1><p className="description">监控任务执行进度、联系人状态与每一次呼叫。</p></div><div className="heading-actions"><button className="button" aria-label="刷新任务" onClick={() => setReload(value => value + 1)}>刷新</button></div></section>
     <form className="tasks-filterbar" onSubmit={submitSearch}>
       <input className="search-input" type="search" aria-label="搜索任务" placeholder="搜索任务名称或客户任务 ID" value={search} onChange={event => setSearch(event.target.value)} />
-      <select className="select-control" aria-label="任务状态" value={searchParams.get('status') || ''} onChange={event => changeFilters({ status: event.target.value })}><option value="">全部状态</option>{Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
-      <select className="select-control" aria-label="Robot 筛选" value={searchParams.get('robot_app_id') || ''} onChange={event => changeFilters({ robot_app_id: event.target.value })}><option value="">全部 Robot</option>{apps.map(app => <option key={app.app_id} value={app.app_id}>{app.name}</option>)}</select>
+      <Select ariaLabel="任务状态" value={searchParams.get('status') || ''} onChange={value => changeFilters({ status: value })} options={[{ value: '', label: '全部状态' }, ...Object.entries(statusLabels).map(([value, label]) => ({ value, label }))]} />
+      <Select ariaLabel="Robot 筛选" value={searchParams.get('robot_app_id') || ''} onChange={value => changeFilters({ robot_app_id: value })} options={[{ value: '', label: '全部 Robot' }, ...apps.map(app => ({ value: app.app_id, label: app.name }))]} />
       <button className="button" type="submit">查询</button>
       <span className="filter-note">筛选条件将随分页保持</span>
     </form>

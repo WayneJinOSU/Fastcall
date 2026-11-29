@@ -16,7 +16,7 @@ function breadcrumb(pathname: string): { label: string; to?: string }[] {
   return [{ label: '外呼运营' }, { label: '外呼任务', to: '/tasks' }];
 }
 
-export default function AppShell({ children, actorId }: { children: ReactNode; actorId: string }) {
+export default function AppShell({ children, actorId, onLogout }: { children: ReactNode; actorId: string; onLogout: () => void }) {
   const location = useLocation();
   const crumbs = breadcrumb(location.pathname);
   const navClass = ({ isActive }: { isActive: boolean }) => `nav-item ${isActive ? 'active' : ''}`;
@@ -28,7 +28,7 @@ export default function AppShell({ children, actorId }: { children: ReactNode; a
         <div className="nav-section"><div className="nav-label">技术观测</div><NavLink className={navClass} to="/reports/agent"><Icon name="reports" />通话技术分析</NavLink></div>
         <div className="nav-section"><div className="nav-label">机器人配置</div><NavLink className={navClass} to="/apps"><Icon name="apps" />Robot 应用</NavLink></div>
       </nav>
-      <div className="sidebar-foot"><span className="avatar">{actorId.slice(0, 1).toUpperCase()}</span><div><div className="workspace-name">{actorId}</div><div className="workspace-role">Fastcall Workspace</div></div></div>
+      <div className="sidebar-foot"><span className="avatar">{actorId.slice(0, 1).toUpperCase()}</span><div><div className="workspace-name">{actorId}</div><div className="workspace-role">Fastcall Workspace</div></div><button className="logout-button" aria-label="退出登录" title="退出登录" onClick={onLogout}><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M15 4h4a1.5 1.5 0 0 1 1.5 1.5v13A1.5 1.5 0 0 1 19 20h-4M10 8l-4 4 4 4M6 12h11" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg></button></div>
     </aside>
     <main className="main">
       <header className="topbar">{crumbs.map((crumb, index) => <span key={crumb.label} className="breadcrumb-item">{index > 0 && <span className="separator">/</span>}{index === crumbs.length - 1 ? <strong>{crumb.label}</strong> : crumb.to ? <Link className="breadcrumb-link" to={crumb.to}>{crumb.label}</Link> : crumb.label}</span>)}<span className="topbar-right">Console</span></header>

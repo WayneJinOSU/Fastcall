@@ -36,10 +36,19 @@ export default function App() {
     setSession(value);
   }
 
+  async function logout() {
+    try {
+      await api('/logout', { method: 'POST' });
+    } finally {
+      setCsrfToken('');
+      setSession(null);
+    }
+  }
+
   if (loading) return <div className="page-loading">正在加载控制台…</div>;
   if (!session) return <LoginPage onLogin={login} />;
 
-  return <AppShell actorId={session.actor_id}><Routes>
+  return <AppShell actorId={session.actor_id} onLogout={() => void logout()}><Routes>
     <Route path="/tasks" element={<TaskListPage />} />
     <Route path="/tasks/:taskId" element={<TaskDetailPage />} />
     <Route path="/calls/:callId" element={<CallDetailPage />} />
