@@ -8,6 +8,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from fastcall.api.console.auth import hash_password
+from fastcall.application.console_users import seed_console_owner
 from fastcall_core.infrastructure.orm import Base, RobotConfigAuditLogModel
 from fastcall.infrastructure.unit_of_work import SqlAlchemyUnitOfWork
 from fastcall.main import create_app
@@ -30,6 +31,9 @@ class ConsoleApiTests(unittest.TestCase):
             validate_startup=False,
         )
         self.client = TestClient(self.app)
+        seed_uow = SqlAlchemyUnitOfWork(self.sessions())
+        seed_console_owner(settings, seed_uow)
+        seed_uow.close()
 
     def tearDown(self):
         self.engine.dispose()

@@ -16,7 +16,7 @@ function breadcrumb(pathname: string): { label: string; to?: string }[] {
   return [{ label: '外呼运营' }, { label: '外呼任务', to: '/tasks' }];
 }
 
-export default function AppShell({ children, actorId, onLogout }: { children: ReactNode; actorId: string; onLogout: () => void }) {
+export default function AppShell({ children, actorId, onLogout, role }: { children: ReactNode; actorId: string; onLogout: () => void; role?: string }) {
   const location = useLocation();
   const crumbs = breadcrumb(location.pathname);
   const navClass = ({ isActive }: { isActive: boolean }) => `nav-item ${isActive ? 'active' : ''}`;
@@ -27,6 +27,7 @@ export default function AppShell({ children, actorId, onLogout }: { children: Re
         <div className="nav-section"><div className="nav-label">外呼运营</div><NavLink className={navClass} to="/tasks"><Icon name="tasks" />外呼任务</NavLink></div>
         <div className="nav-section"><div className="nav-label">技术观测</div><NavLink className={navClass} to="/reports/agent"><Icon name="reports" />通话技术分析</NavLink></div>
         <div className="nav-section"><div className="nav-label">机器人配置</div><NavLink className={navClass} to="/apps"><Icon name="apps" />Robot 应用</NavLink></div>
+        {role === 'owner' && <div className="nav-section"><div className="nav-label">系统管理</div><NavLink className={navClass} to="/users"><Icon name="apps" />账号管理</NavLink></div>}
       </nav>
       <div className="sidebar-foot"><span className="avatar">{actorId.slice(0, 1).toUpperCase()}</span><div><div className="workspace-name">{actorId}</div><div className="workspace-role">Fastcall Workspace</div></div><button className="logout-button" aria-label="退出登录" title="退出登录" onClick={onLogout}><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M15 4h4a1.5 1.5 0 0 1 1.5 1.5v13A1.5 1.5 0 0 1 19 20h-4M10 8l-4 4 4 4M6 12h11" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg></button></div>
     </aside>

@@ -8,6 +8,7 @@ from fastcall.api.console.static import register_console_static, verify_console_
 from fastcall.api.errors import register_error_handlers
 from fastcall.api.routes import register_routes
 from fastcall.application.task_control import CancelTaskUseCase
+from fastcall.application.console_users import LoginRateLimiter, seed_console_owner
 from fastcall.application.voice_test import VoiceTestSessionStore
 from fastcall.application.webhooks import result_changed_events_enabled
 from fastcall.capabilities.loader import load_catalog
@@ -57,6 +58,11 @@ def create_app(
             finally:
                 uow.close()
         app.state.ready = True
+        uow = app.state.uow_factory()
+        try:
+            seed_console_owner(settings, uow)
+        finally:
+            uow.close()
         try:
             yield
         finally:
@@ -70,6 +76,7 @@ def create_app(
     app.state.catalog = load_catalog()
     app.state.ready = False
     app.state.voice_test_sessions = VoiceTestSessionStore()
+    app.state.login_rate_limiter = LoginRateLimiter()
     app.state.secret_codec = secret_codec
     app.state.media_runtime = media_runtime
     app.state.phone_hmac = phone_hmac

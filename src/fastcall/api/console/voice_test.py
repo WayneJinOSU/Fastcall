@@ -6,7 +6,9 @@ import websockets
 from fastapi import APIRouter, Depends, Request, WebSocket
 
 from fastcall.api.console.auth import (
-    console_write_session,
+    COOKIE_NAME,
+    authenticate_token,
+    console_admin_write_session,
     decode_session_token,
 )
 from fastcall.api.dependencies import get_uow
@@ -25,7 +27,7 @@ def create_voice_test_session(
     payload: VoiceTestSessionRequest,
     request: Request,
     uow=Depends(get_uow),
-    session=Depends(console_write_session),
+    session=Depends(console_admin_write_session),
 ):
     return VoiceTestUseCase(
         uow,
@@ -78,17 +80,23 @@ async def _agent_to_client(client: WebSocket, agent):
 
 @router.websocket("/voice-test/{session_id}/ws")
 async def voice_test_websocket(websocket: WebSocket, session_id: str, ticket: str = ""):
-    await websocket.accept()
     settings = websocket.app.state.settings
+    if settings.console_origin and websocket.headers.get("origin", "") != settings.console_origin:
+        await websocket.close(code=1008)
+        return
+    uow = websocket.app.state.uow_factory()
+    try:
+        console = authenticate_token(
+            websocket.cookies.get(COOKIE_NAME, ""), uow, settings.console_session_secret
+        )
+    finally:
+        uow.close()
+    await websocket.accept()
     store = websocket.app.state.voice_test_sessions
     session = None
     agent = None
     tasks = []
     try:
-        console = decode_session_token(
-            websocket.cookies.get("fastcall_console_session", ""),
-            settings.console_session_secret,
-        )
         session = store.claim(session_id, ticket, console.actor)
         try:
             agent = await websockets.connect(

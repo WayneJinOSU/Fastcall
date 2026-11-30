@@ -3,6 +3,7 @@ from fastcall.infrastructure.event_worker_repository import SqlAlchemyEventWorke
 from fastcall.infrastructure.query_repository import SqlAlchemyOutboundQueryRepository
 from fastcall.infrastructure.repositories import (
     SqlAlchemyAuditLogRepository,
+    SqlAlchemyConsoleUserRepository,
     SqlAlchemyRobotAppRepository,
     SqlAlchemyRobotReleaseRepository,
     SqlAlchemyRobotVersionRepository,
@@ -30,3 +31,4 @@ class SqlAlchemyUnitOfWork(SqlAlchemyOutboundUnitOfWork):
         self.task_control = SqlAlchemyTaskControlRepository(session)
         self.webhook_worker = SqlAlchemyWebhookWorkerRepository(session)
         self.event_worker = SqlAlchemyEventWorkerRepository(session)
+        self.console_users = SqlAlchemyConsoleUserRepository(session)

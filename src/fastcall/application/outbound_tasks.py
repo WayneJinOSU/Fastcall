@@ -39,7 +39,7 @@ class OutboundTasksUseCase:
         self.clock = clock
         self.sip_enabled = sip_enabled
 
-    def create(self, customer_task_id, data, created_by="openapi"):
+    def create(self, customer_task_id, data, created_by="openapi", commit=True):
         now = self.clock()
         app = self.uow.apps.get_by_code(data["robot_code"])
         if app is None:
@@ -74,6 +74,8 @@ class OutboundTasksUseCase:
             if all(getattr(existing, key) == value for key, value in values.items()):
                 return task_view(existing)
             raise RobotConfigError("OUTBOUND_TASK_EXISTS", "customer_task_id has different content")
+        if end and end <= now:
+            raise RobotConfigError("INVALID_TASK_SCHEDULE", "Task end must be in the future")
         task = OutboundTaskRecord(
             id=new_id("task"), robot_version_id=None, config_hash=None,
             status=TaskStatus.DRAFT.value, health_status="healthy",
@@ -83,8 +85,21 @@ class OutboundTasksUseCase:
             **values,
         )
         self.uow.tasks.add(task)
-        self.uow.commit()
+        if commit:
+            self.uow.commit()
         return task_view(task)
+
+    def create_with_contacts(self, customer_task_id, data, items, created_by="console", variable_definitions=None):
+        task = self.create(customer_task_id, data, created_by=created_by, commit=False)
+        try:
+            result = self.import_contacts(
+                task["task_id"], items, commit=False, variable_definitions=variable_definitions
+            )
+            self.uow.commit()
+        except Exception:
+            self.uow.rollback()
+            raise
+        return task, result
 
     def get(self, task_id):
         task = self.uow.tasks.get(task_id)
@@ -92,13 +107,15 @@ class OutboundTasksUseCase:
             raise RobotConfigError("OUTBOUND_TASK_NOT_FOUND", "Outbound task not found")
         return task_view(task, self.uow.results.contact_status_counts(task_id))
 
-    def import_contacts(self, task_id, items):
+    def import_contacts(self, task_id, items, commit=True, variable_definitions=None):
         task = self.uow.tasks.get_for_update(task_id)
         if task is None:
             raise RobotConfigError("OUTBOUND_TASK_NOT_FOUND", "Outbound task not found")
         if task.status not in (TaskStatus.DRAFT.value, TaskStatus.SCHEDULED.value):
             raise RobotConfigError("CONTACTS_IMMUTABLE", "Contacts cannot change after task start")
         app = self.uow.apps.get(task.robot_app_id)
+        if variable_definitions is None:
+            variable_definitions = app.draft_json.get("variables")
         accepted = []
         duplicates = []
         batch_phones = set()
@@ -106,7 +123,7 @@ class OutboundTasksUseCase:
         now = self.clock()
         for item in items:
             phone = normalize_e164(item["phone"], task.default_country_code)
-            variables = validate_contact_variables(app.draft_json.get("variables"), item.get("variables"))
+            variables = validate_contact_variables(variable_definitions, item.get("variables"))
             hmacs = self.phone_hmac.all_versions(phone)
             active_hmac = self.phone_hmac.sign(phone)
             existing = self.uow.contacts.get_by_customer_id(task_id, item["customer_contact_id"])
@@ -145,7 +162,8 @@ class OutboundTasksUseCase:
             batch_phones.add(active_hmac)
             accepted.append(contact_view(contact, {"call_count": 0, "last_call_id": None}))
             next_seq += 1
-        self.uow.commit()
+        if commit:
+            self.uow.commit()
         return {"accepted_contacts": accepted, "duplicate_contacts": duplicates}
 
     def start(self, task_id, expected_state_version):
@@ -154,6 +172,8 @@ class OutboundTasksUseCase:
         task = self.uow.tasks.get_for_update(task_id)
         if task is None:
             raise RobotConfigError("OUTBOUND_TASK_NOT_FOUND", "Outbound task not found")
+        if task.scheduled_end_at and task.scheduled_end_at <= self.clock():
+            raise RobotConfigError("INVALID_TASK_SCHEDULE", "Task end time has already passed")
         if self.uow.queries.next_import_seq(task_id) == 1:
             raise RobotConfigError("CONTACTS_REQUIRED", "At least one contact is required")
         app = self.uow.apps.get(task.robot_app_id)

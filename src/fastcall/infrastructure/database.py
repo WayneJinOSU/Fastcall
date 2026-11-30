@@ -16,11 +16,13 @@ REQUIRED_TABLES = {
     "webhook_delivery",
     "scheduler_state",
     "outbound_call_analysis",
+    "console_user",
 }
 REQUIRED_COLUMNS = {
     "outbound_task": {"origin"},
     "outbound_call": {"mock_browser_uuid", "claim_generation", "dial_phase"},
     "outbound_call_analysis": {"business_result"},
+    "console_user": {"id", "email", "password_hash", "display_name", "role", "status", "auth_version", "created_at", "updated_at"},
 }
 
 

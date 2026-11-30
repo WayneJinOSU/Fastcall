@@ -26,6 +26,7 @@ class Settings:
     console_admin_actor_id: str = ""
     console_admin_password_hash: str = ""
     console_session_secret: str = ""
+    console_origin: str = ""
     collection_agent_ws_url: str = "ws://127.0.0.1:8765/ws-v2"
     collection_agent_http_url: str = "http://127.0.0.1:8765"
     adapter_internal_url: str = "http://127.0.0.1:8767"
@@ -49,6 +50,7 @@ class Settings:
             console_admin_actor_id=os.getenv("FASTCALL_CONSOLE_ADMIN_ACTOR_ID", "").strip(),
             console_admin_password_hash=os.getenv("FASTCALL_CONSOLE_ADMIN_PASSWORD_HASH", "").strip(),
             console_session_secret=os.getenv("FASTCALL_CONSOLE_SESSION_SECRET", "").strip(),
+            console_origin=os.getenv("FASTCALL_CONSOLE_ORIGIN", "").strip(),
             collection_agent_ws_url=(
                 os.getenv("COLLECTION_AGENT_WS_URL", "ws://127.0.0.1:8765/ws-v2").strip()
             ),
@@ -79,8 +81,8 @@ class Settings:
             raise RuntimeError("All Fast-Call API tokens are required")
         if len(set(tokens)) != len(tokens):
             raise RuntimeError("All Fast-Call API tokens must be different")
-        if not self.console_admin_actor_id or not self.console_admin_password_hash:
-            raise RuntimeError("Console administrator identity and password hash are required")
+        # console_admin_actor_id/password_hash 仅在 console_user 空表初始化时需要，
+        # 由 lifespan 的 seed_console_owner 强制；表非空后这两个环境变量被忽略。
         if len(self.console_session_secret) < 32:
             raise RuntimeError("Console session secret must be at least 32 characters")
         if not self.sip_enabled:

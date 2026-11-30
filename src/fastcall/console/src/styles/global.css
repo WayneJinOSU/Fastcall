@@ -270,3 +270,6 @@ h1 { margin: 0; font-size: 25px; letter-spacing: -.03em; line-height: 34px; }
 .logout-button { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; margin-left: auto; padding: 0; color: var(--tertiary); background: transparent; border: none; border-radius: 6px; cursor: pointer; }
 .logout-button:hover { color: #175cd3; background: #f2f5fa; }
 .logout-button svg { width: 16px; height: 16px; }
+.file-input-hidden { display: none; }
+.upload-row { display: flex; align-items: center; gap: 12px; padding: 4px 0; }
+.file-name { color: var(--secondary); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

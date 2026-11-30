@@ -92,6 +92,8 @@ export interface CapabilityCatalog {
 export interface ConsoleSession {
   actor_id: string;
   csrf_token: string;
+  role?: string;
+  display_name?: string;
 }
 
 export interface OutboundCall {

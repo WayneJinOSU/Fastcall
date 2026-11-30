@@ -21,7 +21,7 @@ def _local_time(value):
 def validate_calling_windows(windows, excluded_dates=(), timezone="UTC"):
     try:
         ZoneInfo(timezone)
-    except (ZoneInfoNotFoundError, TypeError) as error:
+    except (ZoneInfoNotFoundError, TypeError, ValueError) as error:
         raise RobotConfigError("INVALID_TIMEZONE", "Unknown IANA timezone") from error
     if not isinstance(windows, list):
         raise RobotConfigError("INVALID_CALLING_WINDOW", "calling_windows must be a list")

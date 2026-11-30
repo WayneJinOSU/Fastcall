@@ -6,6 +6,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from fastcall.api.console.auth import hash_password
+from fastcall.application.console_users import seed_console_owner
 from fastcall_core.application.dto import utcnow
 from fastcall_core.domain.errors import RobotConfigError
 from fastcall_core.infrastructure.orm import Base
@@ -68,6 +69,9 @@ class ConsoleOutboundApiTests(unittest.TestCase):
             agent_report_client=self.agent,
         )
         self.client = TestClient(self.app)
+        seed_uow = SqlAlchemyUnitOfWork(self.sessions())
+        seed_console_owner(settings, seed_uow)
+        seed_uow.close()
         self.management = {"Authorization": "Bearer management-token", "X-Actor-Id": "user-1"}
         self.open = {"Authorization": "Bearer open-token"}
         login = self.client.post(
@@ -128,6 +132,141 @@ class ConsoleOutboundApiTests(unittest.TestCase):
         uow.calls.reserve(contact.id, "call_1", "origin_1", utcnow(), utcnow())
         uow.commit()
         uow.close()
+
+    def test_console_import_preview_and_create_with_import(self):
+        content = "phone,customer_contact_id,user_name\n+12025550101,c1,Alice\n+12025550102,,Bob\n".encode()
+        preview = self.client.post(
+            "/console/api/v1/outbound-tasks/import-preview",
+            headers=self.write,
+            data={"robot_code": "example-standard-en", "default_country_code": "1"},
+            files={"file": ("contacts.csv", content, "text/csv")},
+        )
+        self.assertEqual(preview.status_code, 200, preview.text)
+        body = preview.json()
+        self.assertEqual(body["valid_count"], 2)
+        self.assertEqual(body["errors"], [])
+        self.assertEqual(body["sample"][0]["phone_last4"], "0101")
+        self.assertNotIn("phone", body["sample"][0])
+
+        created = self.client.post(
+            "/console/api/v1/outbound-tasks",
+            headers=self.write,
+            data={
+                "name": "Console Campaign", "robot_code": "example-standard-en",
+                "default_country_code": "1", "scheduled_end_at": "2030-01-01T00:00:00+08:00",
+            },
+            files={"file": ("contacts.csv", content, "text/csv")},
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        task = created.json()
+        self.assertEqual(task["imported_contacts"], 2)
+        self.assertNotIn("callback_secret_ref", task)
+        self.assertEqual(task["status"], "draft")
+        contacts = self.client.get(f"/console/api/v1/outbound-tasks/{task['task_id']}/contacts").json()
+        self.assertEqual(len(contacts["items"]), 2)
+
+    def test_console_create_rejects_invalid_rows_without_writes(self):
+        content = "phone,user_name\nbad-phone,Alice\n".encode()
+        created = self.client.post(
+            "/console/api/v1/outbound-tasks",
+            headers=self.write,
+            data={"name": "Bad Campaign", "robot_code": "example-standard-en"},
+            files={"file": ("contacts.csv", content, "text/csv")},
+        )
+        self.assertEqual(created.status_code, 422, created.text)
+        self.assertEqual(created.json()["error"]["code"], "IMPORT_VALIDATION_FAILED")
+        self.assertEqual(created.json()["error"]["details"]["errors"][0]["code"], "PHONE_INVALID")
+        tasks = self.client.get("/console/api/v1/outbound-tasks").json()
+        self.assertEqual(tasks["items"], [])
+
+    def test_console_create_rejects_unpublished_robot(self):
+        config = valid_config()
+        config["app"] = {"code": "unpublished-app", "name": "Unpublished"}
+        self.client.post("/api/v1/robot-apps", headers=self.management, json={
+            "app_code": "unpublished-app", "name": "Unpublished", "config": config,
+        })
+        content = "phone,user_name\n+12025550101,Alice\n".encode()
+        created = self.client.post(
+            "/console/api/v1/outbound-tasks",
+            headers=self.write,
+            data={"name": "Campaign", "robot_code": "unpublished-app"},
+            files={"file": ("contacts.csv", content, "text/csv")},
+        )
+        self.assertEqual(created.status_code, 409, created.text)
+
+    def test_console_create_uses_published_variables_not_draft(self):
+        app_id = self.client.get("/api/v1/robot-apps", headers=self.management).json()["items"][0]["app_id"]
+        changed = valid_config()
+        changed["variables"] = [{"key": "other_name", "type": "string", "required": True}]
+        draft = self.client.put(
+            f"/api/v1/robot-apps/{app_id}/draft", headers=self.management,
+            json={"draft_revision": 1, "config": changed},
+        )
+        self.assertEqual(draft.status_code, 200, draft.text)
+        content = "phone,user_name\n+12025550101,Alice\n".encode()
+        created = self.client.post(
+            "/console/api/v1/outbound-tasks",
+            headers=self.write,
+            data={"name": "Campaign", "robot_code": "example-standard-en"},
+            files={"file": ("contacts.csv", content, "text/csv")},
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertEqual(created.json()["imported_contacts"], 1)
+
+    def test_console_create_rejects_invalid_timezone_and_callback(self):
+        content = "phone,user_name\n+12025550101,Alice\n".encode()
+        for bad_timezone in ("Not/AZone", "Asia//Shanghai"):
+            created = self.client.post(
+                "/console/api/v1/outbound-tasks",
+                headers=self.write,
+                data={
+                    "name": "Campaign", "robot_code": "example-standard-en",
+                    "timezone": bad_timezone, "scheduled_start_at": "2030-01-01T10:00:00",
+                },
+                files={"file": ("contacts.csv", content, "text/csv")},
+            )
+            self.assertEqual(created.status_code, 422, f"{bad_timezone}: {created.text}")
+            self.assertEqual(created.json()["error"]["code"], "INVALID_TIMEZONE")
+
+        created = self.client.post(
+            "/console/api/v1/outbound-tasks",
+            headers=self.write,
+            data={
+                "name": "Campaign", "robot_code": "example-standard-en",
+                "callback_url": "https://example.test/cb",
+            },
+            files={"file": ("contacts.csv", content, "text/csv")},
+        )
+        self.assertEqual(created.status_code, 422, created.text)
+        self.assertIn("回调", created.json()["error"]["message"])
+
+    def test_console_create_rejects_blank_name(self):
+        content = "phone,user_name\n+12025550101,Alice\n".encode()
+        created = self.client.post(
+            "/console/api/v1/outbound-tasks",
+            headers=self.write,
+            data={"name": "   ", "robot_code": "example-standard-en"},
+            files={"file": ("contacts.csv", content, "text/csv")},
+        )
+        self.assertEqual(created.status_code, 422, created.text)
+
+    def test_create_with_import_rolls_back_on_import_failure(self):
+        from unittest.mock import patch
+        from fastcall.application.outbound_tasks import OutboundTasksUseCase
+        content = "phone,user_name\n+12025550101,Alice\n".encode()
+        with patch.object(
+            OutboundTasksUseCase, "import_contacts",
+            side_effect=RobotConfigError("VARIABLE_VALIDATION_FAILED", "boom"),
+        ):
+            created = self.client.post(
+                "/console/api/v1/outbound-tasks",
+                headers=self.write,
+                data={"name": "Campaign", "robot_code": "example-standard-en"},
+                files={"file": ("contacts.csv", content, "text/csv")},
+            )
+        self.assertEqual(created.status_code, 422, created.text)
+        tasks = self.client.get("/console/api/v1/outbound-tasks").json()
+        self.assertEqual(tasks["items"], [])
 
     def test_read_models_are_aggregated_and_sanitized(self):
         task = self._create_task()

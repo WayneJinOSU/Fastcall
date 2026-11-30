@@ -198,13 +198,7 @@ http://localhost:8080/console/
 Generated Console password for admin: <Console随机密码>
 ```
 
-使用 `admin` 和该密码登录。如果忘记复制，不能从 `.env.compose` 的哈希中找回明文，直接在宿主机项目根目录重设：
-
-```bash
-FASTCALL_CONSOLE_ADMIN_PASSWORD='<新的强密码>' ./scripts/bootstrap_compose.sh
-```
-
-然后使用 `admin` 和刚设置的新密码登录。接着按下面内容创建一个**不使用联系人变量**的首验 Robot：
+使用 `admin` 和该密码登录。忘记密码时由管理员在控制台"账号管理"页重置（新密码只显示一次）。注意：环境变量管理员只在用户表为空时初始化，已有库升级需先执行 `console_user` 建表 DDL，不能再用 `FASTCALL_CONSOLE_ADMIN_PASSWORD` 重设。接着按下面内容创建一个**不使用联系人变量**的首验 Robot：
 
 1. 在“Robot 应用”中点击“新建应用”，名称填 `SIP Demo English`，点击“创建并编辑”。系统会自动生成 `app_code`。
 2. 在“Prompt 与变量”中填写 system prompt，不添加任何变量：

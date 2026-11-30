@@ -126,7 +126,7 @@ class OutboundApiTests(unittest.TestCase):
         self.assertIsNotNone(started.json()["robot_version_id"])
         self.assertEqual(self._import(task["task_id"], [
             {"customer_contact_id": "c3", "phone": "+12025550103", "variables": {"user_name": "C"}}
-        ]).status_code, 400)
+        ]).status_code, 409)
         paused = self.client.post(
             f"/openapi/v1/outbound-tasks/{task['task_id']}/pause", headers=self.open,
             json={"expected_state_version": started.json()["state_version"]},

@@ -137,7 +137,7 @@ cp deploy/compose.env.example deploy/.env.compose
 
 启动器生成缺失的凭据、Console 证书和带正确 SAN 的 WSS 证书，并启动 Compose。首次生成的 Console 与 SIP 密码会打印，后续重启复用已保存的凭据和证书。启动完成后还会输出 SIP 注册域、WSS 地址和联系人号码。
 
-Console 用户名为 `admin`。如果忘记复制首次随机密码，在宿主机项目根目录执行 `FASTCALL_CONSOLE_ADMIN_PASSWORD='<新的强密码>' ./scripts/bootstrap_compose.sh` 重设；`.env.compose` 中只有哈希，不能找回原明文密码。
+Console 用户名为 `admin`。忘记密码时由管理员在控制台"账号管理"页重置（新密码只显示一次）；首次启动的环境变量管理员只在用户表为空时初始化，之后不再作为登录回退。已有数据库升级时需先手工执行 `deploy/mysql/fastcall_current_schema.sql` 中的 `console_user` 建表 DDL，否则 schema 校验会拒绝启动。
 
 本机访问：
 

@@ -25,3 +25,11 @@ export function duplicateApp(appId: string, name?: string) {
     body: JSON.stringify(name ? { name } : {}),
   });
 }
+
+export function getApp(appId: string) {
+  return api<RobotApp & { draft: { variables?: { key: string; type?: string }[] } }>(`/robot-apps/${appId}`);
+}
+
+export function getAppVersion(appId: string, versionId: string) {
+  return api<{ app_config: { variables?: { key: string; type?: string }[] } }>(`/robot-apps/${appId}/versions/${versionId}`);
+}

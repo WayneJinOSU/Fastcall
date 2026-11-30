@@ -1,5 +1,7 @@
 from sqlalchemy import func, select
 
+from fastcall_core.application.dto import utcnow
+
 from fastcall.application.ports import (
     AuditEntry,
     RobotAppRecord,
@@ -7,6 +9,7 @@ from fastcall.application.ports import (
     RobotVersionRecord,
 )
 from fastcall_core.infrastructure.orm import (
+    ConsoleUserModel,
     RobotAppModel,
     RobotAppVersionModel,
     RobotConfigAuditLogModel,
@@ -171,4 +174,42 @@ class SqlAlchemyAuditLogRepository:
 
     def append(self, entry: AuditEntry):
         self.session.add(RobotConfigAuditLogModel(**entry.__dict__))
+        self.session.flush()
+
+
+class SqlAlchemyConsoleUserRepository:
+    def __init__(self, session):
+        self.session = session
+
+    def list(self):
+        return self.session.execute(
+            select(ConsoleUserModel).order_by(ConsoleUserModel.created_at, ConsoleUserModel.id)
+        ).scalars().all()
+
+    def get(self, user_id):
+        return self.session.get(ConsoleUserModel, user_id)
+
+    def get_for_update(self, user_id):
+        return self.session.execute(
+            select(ConsoleUserModel).where(ConsoleUserModel.id == user_id).with_for_update()
+        ).scalar_one_or_none()
+
+    def get_by_email(self, email):
+        return self.session.execute(
+            select(ConsoleUserModel).where(ConsoleUserModel.email == email)
+        ).scalar_one_or_none()
+
+    def count_active_owners(self, for_update=False):
+        query = select(func.count(ConsoleUserModel.id)).where(
+            ConsoleUserModel.role == "owner", ConsoleUserModel.status == "active"
+        )
+        if for_update:
+            query = query.with_for_update()
+        return self.session.execute(query).scalar() or 0
+
+    def add(self, user):
+        self.session.add(user)
+
+    def save(self, user):
+        user.updated_at = utcnow()
         self.session.flush()

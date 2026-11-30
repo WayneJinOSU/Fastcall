@@ -7,6 +7,8 @@ import LoginPage from './components/LoginPage';
 import AppListPage from './features/apps/AppListPage';
 import AppEditorPage from './features/editor/AppEditorPage';
 import TaskListPage from './features/tasks/TaskListPage';
+import TaskCreatePage from './features/tasks/TaskCreatePage';
+import UsersPage from './features/users/UsersPage';
 import TaskDetailPage from './features/tasks/TaskDetailPage';
 import CallDetailPage from './features/calls/CallDetailPage';
 import AgentReportsPage from './features/agent-reports/AgentReportsPage';
@@ -48,8 +50,10 @@ export default function App() {
   if (loading) return <div className="page-loading">正在加载控制台…</div>;
   if (!session) return <LoginPage onLogin={login} />;
 
-  return <AppShell actorId={session.actor_id} onLogout={() => void logout()}><Routes>
+  return <AppShell actorId={session.actor_id} role={session.role} onLogout={() => void logout()}><Routes>
     <Route path="/tasks" element={<TaskListPage />} />
+    <Route path="/tasks/new" element={<TaskCreatePage />} />
+    <Route path="/users" element={<UsersPage />} />
     <Route path="/tasks/:taskId" element={<TaskDetailPage />} />
     <Route path="/calls/:callId" element={<CallDetailPage />} />
     <Route path="/reports/agent" element={<AgentReportsPage />} />

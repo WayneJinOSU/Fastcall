@@ -306,3 +306,17 @@ DELIMITER //
 CREATE TRIGGER `robot_config_audit_log_no_delete` BEFORE DELETE ON `robot_config_audit_log` FOR EACH ROW SIGNAL SQLSTATE '45000'
             SET MESSAGE_TEXT = 'Fast-Call records are immutable'//
 DELIMITER ;
+
+CREATE TABLE IF NOT EXISTS `console_user` (
+  `id` varchar(40) NOT NULL,
+  `email` varchar(255) NOT NULL,
+  `password_hash` varchar(255) NOT NULL,
+  `display_name` varchar(255) NOT NULL,
+  `role` varchar(16) NOT NULL,
+  `status` varchar(16) NOT NULL,
+  `auth_version` bigint NOT NULL,
+  `created_at` datetime(6) NOT NULL,
+  `updated_at` datetime(6) NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `email` (`email`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

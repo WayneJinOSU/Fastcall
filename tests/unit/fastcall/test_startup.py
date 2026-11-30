@@ -135,7 +135,7 @@ class SchemaStartupTests(unittest.TestCase):
             "robot_app", "robot_app_version", "robot_release",
             "robot_config_audit_log", "outbound_task", "task_contact",
             "outbound_call", "call_event", "call_blacklist", "webhook_delivery",
-            "scheduler_state", "outbound_call_analysis",
+            "scheduler_state", "outbound_call_analysis", "console_user",
         ]
         with patch("fastcall.infrastructure.database.inspect") as inspector:
             inspector.return_value.get_table_names.return_value = tables
@@ -149,11 +149,12 @@ class SchemaStartupTests(unittest.TestCase):
             "robot_app", "robot_app_version", "robot_release",
             "robot_config_audit_log", "outbound_task", "task_contact",
             "outbound_call", "call_event", "call_blacklist", "webhook_delivery",
-            "scheduler_state", "outbound_call_analysis",
+            "scheduler_state", "outbound_call_analysis", "console_user",
         ]
         columns = {
             "origin", "mock_browser_uuid", "claim_generation", "dial_phase",
             "business_result",
+            "email", "password_hash", "display_name", "role", "status", "auth_version", "id", "created_at", "updated_at",
         }
         with patch("fastcall.infrastructure.database.inspect") as inspector:
             inspector.return_value.get_table_names.return_value = tables

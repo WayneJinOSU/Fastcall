@@ -31,3 +31,28 @@ export function runTaskAction(taskId: string, action: TaskAction, expectedVersio
     body: JSON.stringify({ expected_state_version: expectedVersion, ...(action === 'cancel' ? { hangup_active: true } : {}) }),
   });
 }
+
+export interface ImportPreview {
+  total_rows: number;
+  valid_count: number;
+  errors: { row: number; column: string; code: string; message: string }[];
+  duplicates: { row: number; phone_last4: string; first_row: number }[];
+  sample: { row: number; phone_last4: string; customer_contact_id: string | null }[];
+}
+
+export function previewImport(robotCode: string, countryCode: string, file: File) {
+  const form = new FormData();
+  form.append('robot_code', robotCode);
+  form.append('default_country_code', countryCode);
+  form.append('file', file);
+  return api<ImportPreview>('/outbound-tasks/import-preview', { method: 'POST', body: form });
+}
+
+export function createTaskWithImport(fields: Record<string, string>, file: File) {
+  const form = new FormData();
+  Object.entries(fields).forEach(([key, value]) => {
+    if (value) form.append(key, value);
+  });
+  form.append('file', file);
+  return api<OutboundTask & { imported_contacts: number }>('/outbound-tasks', { method: 'POST', body: form });
+}
