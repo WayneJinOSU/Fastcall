@@ -6,6 +6,7 @@ from pipecat.frames.frames import (
     InterruptionFrame,
     TranscriptionFrame,
     VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
 )
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import LLMUserAggregator
@@ -32,7 +33,7 @@ class StandardTurnStrategyTests(unittest.IsolatedAsyncioTestCase):
         task_manager.setup(TaskManagerParams(loop=asyncio.get_running_loop()))
         return task_manager
 
-    async def _controller(self, started):
+    async def _controller(self, started, stopped=None):
         params = _build_user_aggregator_params(allow_interruptions=True)
         controller = UserTurnController(
             user_turn_strategies=params.user_turn_strategies,
@@ -44,6 +45,11 @@ class StandardTurnStrategyTests(unittest.IsolatedAsyncioTestCase):
         @controller.event_handler("on_user_turn_started")
         async def _on_started(controller, strategy, params):
             started.append(params)
+
+        if stopped is not None:
+            @controller.event_handler("on_user_turn_stopped")
+            async def _on_stopped(controller, strategy, params):
+                stopped.append(params)
 
         return controller
 
@@ -92,6 +98,115 @@ class StandardTurnStrategyTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(started), 1)
         self.assertTrue(started[0].enable_interruptions)
+
+    async def test_terminal_final_before_vad_stop_ends_turn_immediately(self):
+        started, stopped = [], []
+        controller = await self._controller(started, stopped)
+        await controller.process_frame(VADUserStartedSpeakingFrame(start_secs=0.3))
+        await controller.process_frame(
+            TranscriptionFrame(
+                text="hello",
+                user_id="user",
+                timestamp="2026-01-01T00:00:00Z",
+                finalized=True,
+            )
+        )
+
+        await controller.process_frame(VADUserStoppedSpeakingFrame(stop_secs=0.5))
+
+        self.assertEqual(len(started), 1)
+        self.assertEqual(len(stopped), 1)
+
+    async def test_terminal_final_after_vad_stop_ends_turn_immediately(self):
+        started, stopped = [], []
+        controller = await self._controller(started, stopped)
+        await controller.process_frame(VADUserStartedSpeakingFrame(start_secs=0.3))
+        await controller.process_frame(
+            InterimTranscriptionFrame(
+                text="hello",
+                user_id="user",
+                timestamp="2026-01-01T00:00:00Z",
+            )
+        )
+        await controller.process_frame(VADUserStoppedSpeakingFrame(stop_secs=0.5))
+        self.assertEqual(stopped, [])
+        await asyncio.sleep(0)
+
+        await controller.process_frame(
+            TranscriptionFrame(
+                text="hello",
+                user_id="user",
+                timestamp="2026-01-01T00:00:00Z",
+                finalized=True,
+            )
+        )
+
+        self.assertEqual(len(stopped), 1)
+
+    async def test_new_interim_after_terminal_disarms_fast_stop(self):
+        started, stopped = [], []
+        controller = await self._controller(started, stopped)
+        await controller.process_frame(VADUserStartedSpeakingFrame(start_secs=0.3))
+        await controller.process_frame(
+            TranscriptionFrame(
+                text="first part",
+                user_id="user",
+                timestamp="2026-01-01T00:00:00Z",
+                finalized=True,
+            )
+        )
+        await controller.process_frame(
+            InterimTranscriptionFrame(
+                text="continued speech",
+                user_id="user",
+                timestamp="2026-01-01T00:00:00Z",
+            )
+        )
+
+        await controller.process_frame(VADUserStoppedSpeakingFrame(stop_secs=0.5))
+
+        self.assertEqual(stopped, [])
+
+    async def test_nonterminal_final_after_terminal_disarms_fast_stop(self):
+        started, stopped = [], []
+        controller = await self._controller(started, stopped)
+        await controller.process_frame(VADUserStartedSpeakingFrame(start_secs=0.3))
+        await controller.process_frame(
+            TranscriptionFrame(
+                text="first part",
+                user_id="user",
+                timestamp="2026-01-01T00:00:00Z",
+                finalized=True,
+            )
+        )
+        await controller.process_frame(
+            TranscriptionFrame(
+                text="continued speech",
+                user_id="user",
+                timestamp="2026-01-01T00:00:00Z",
+            )
+        )
+
+        await controller.process_frame(VADUserStoppedSpeakingFrame(stop_secs=0.5))
+
+        self.assertEqual(stopped, [])
+
+    async def test_nonterminal_final_keeps_timeout_fallback(self):
+        started, stopped = [], []
+        controller = await self._controller(started, stopped)
+        await controller.process_frame(VADUserStartedSpeakingFrame(start_secs=0.3))
+        await controller.process_frame(
+            TranscriptionFrame(
+                text="hello",
+                user_id="user",
+                timestamp="2026-01-01T00:00:00Z",
+            )
+        )
+        await controller.process_frame(VADUserStoppedSpeakingFrame(stop_secs=0.5))
+
+        self.assertEqual(stopped, [])
+        await asyncio.sleep(0.65)
+        self.assertEqual(len(stopped), 1)
 
     async def test_aggregator_interrupts_only_after_transcript(self):
         aggregator = RecordingUserAggregator(

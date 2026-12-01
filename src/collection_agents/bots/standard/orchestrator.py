@@ -61,6 +61,7 @@ from pipecat.frames.frames import (
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
     LLMTextFrame,
+    InterimTranscriptionFrame,
     OutputAudioRawFrame,
     EndFrame,
 )
@@ -95,6 +96,42 @@ def _get_env_bool(name: str, default: bool = False) -> bool:
     return default
 
 
+class FastcallSpeechTimeoutUserTurnStopStrategy(SpeechTimeoutUserTurnStopStrategy):
+    async def _stop_for_terminal_final(self):
+        if (
+            not self._transcript_finalized
+            or self._vad_user_speaking
+            or self._vad_stopped_time is None
+            or not self._text
+        ):
+            return
+        if self._timeout_task:
+            await self.task_manager.cancel_task(self._timeout_task)
+            self._timeout_task = None
+        await self.trigger_user_turn_stopped()
+
+    async def _handle_transcription(self, frame):
+        if not frame.finalized:
+            self._transcript_finalized = False
+        await super()._handle_transcription(frame)
+        if frame.finalized:
+            await self._stop_for_terminal_final()
+
+    async def process_frame(self, frame):
+        if isinstance(frame, InterimTranscriptionFrame) and frame.text.strip():
+            self._transcript_finalized = False
+        await super().process_frame(frame)
+
+    async def _handle_vad_user_stopped_speaking(self, frame):
+        if self._transcript_finalized and self._text:
+            self._vad_user_speaking = False
+            self._stop_secs = frame.stop_secs
+            self._vad_stopped_time = frame.timestamp
+            await self._stop_for_terminal_final()
+            return
+        await super()._handle_vad_user_stopped_speaking(frame)
+
+
 def _build_user_aggregator_params(allow_interruptions: bool):
     return LLMUserAggregatorParams(
         user_turn_strategies=UserTurnStrategies(
@@ -104,7 +141,7 @@ def _build_user_aggregator_params(allow_interruptions: bool):
                     use_interim=True,
                 )
             ],
-            stop=[SpeechTimeoutUserTurnStopStrategy(user_speech_timeout=0.6)],
+            stop=[FastcallSpeechTimeoutUserTurnStopStrategy(user_speech_timeout=0.6)],
         ),
         user_mute_strategies=(
             [FunctionCallUserMuteStrategy()]
