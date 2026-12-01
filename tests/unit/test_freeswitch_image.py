@@ -86,6 +86,13 @@ class ComposeTelephonyTests(unittest.TestCase):
         self.assertIn("pull_policy: build", freeswitch)
         self.assertIn("signalwire_token", freeswitch)
 
+    def test_mysql_healthcheck_waits_for_the_tcp_listener(self):
+        mysql = self.compose.split("  mysql:", 1)[1].split("  fastcall-api:", 1)[0]
+        self.assertIn('"--protocol=TCP"', mysql)
+        self.assertIn('"-h", "127.0.0.1"', mysql)
+        self.assertIn('"-P", "3306"', mysql)
+        self.assertNotIn('"localhost"', mysql)
+
     def test_official_state_paths_and_wss_source_are_used(self):
         for path in (
             "freeswitch-logs:/var/log/freeswitch",
