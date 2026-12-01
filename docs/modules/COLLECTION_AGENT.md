@@ -205,6 +205,11 @@ BI 按固定 Asia/Shanghai 自然日聚合，日界线由 `zoneinfo` 转为 UTC 
 
 - `services/volcengine_stt.py` 使用 `wss://openspeech.bytedance.com/api/v3/sauc/bigmodel` 的 full-client/audio-only 二进制协议，持续发送重采样后的 PCM16LE、单声道、16kHz 音频，并把中间结果和 `definite` 最终结果分别映射为 `InterimTranscriptionFrame` 与 `TranscriptionFrame`。只支持 `X-Api-Key`，不提供 V2 或旧配置别名。
 - `services/volcengine_tts.py` 使用 `wss://openspeech.bytedance.com/api/v3/tts/bidirection`，一条连接内串行执行多个合成 Session，输出 PCM16LE、单声道、8kHz；用户打断发送 `CancelSession`，结束使用 `FinishSession` 和 `FinishConnection`。
+- `services/volcengine_tts.py` 使用 `wss://openspeech.bytedance.com/api/v3/tts/bidirection`，一条连接内串行执行多个合成 Session，输出 PCM16LE、单声道、8kHz；用户打断发送 `CancelSession`，结束使用 `FinishSession` 和 `FinishConnection`。**StartSession 只在开启新 session 时发送，同一 session 的后续文本仅发送 TaskRequest**；服务端 session 结束/取消/失败、用户打断、连接断开时清理 `_session_id` 跟踪，避免同连接重复 StartSession 触发 `session number limit exceeded: 1` 导致多句回复无声。
 - ASR 与 TTS 共用 `VOLCENGINE_API_KEY`，`tts.voice_id` 必填。ASR 的 `provider_config.resource_id` 默认 `volc.seedasr.sauc.duration`，TTS 的 `provider_config.resource_id` 默认 `seed-tts-2.0`。Provider 均配置为 `volcengine`，模型和音色必须在 capability catalog 中启用。
-- `provider_config.url` 可覆盖默认地址，TTS 的 `provider_config.resource_id` 默认 `seed-tts-2.0`。凭据不进入 Robot JSON 或媒体 URL。单元测试覆盖协议、连续音频、最终/中间转写、多 Session 复用、取消和清理；真实火山凭据、国内连通性和延迟尚未验收。
+- `provider_config.url` 可覆盖默认地址。凭据不进入 Robot JSON 或媒体 URL。
+- **ASR 保活**：`keepalive_timeout=2.0`、`keepalive_interval=1.0`，空闲 2 秒即补静音包。否则开场白播放期间（约 10 秒无音频包）会被服务端以 `Timeout waiting next packet` 结束会话，导致用户首句话零转写、机器人静默。
+- 注意：官方文档中 ASR 的 `audio.language` 参数仅流式输入模式（`bigmodel_nostream`）生效；双向流式接口默认模型识别中英文及方言，非中英文外呼需将 `asr.provider_config.url` 覆盖为 nostream 地址并实测。
+- 单元测试覆盖协议、连续音频、最终/中间转写、同 Session 多文本仅一次 StartSession、取消和清理。2026-11-29 已用真实火山凭据通过多通完整四轮对话验收（含优雅挂断与冷启动场景）。
+- 固定语音信箱缓存资源仍只支持 Cartesia，火山 TTS 按既有行为回退实时合成。火山 ASR/TTS 的价格未内置，成本报表在没有价格配置前不得当作供应商账单。
 - 固定语音信箱缓存资源仍只支持 Cartesia，火山 TTS 按既有行为回退实时合成。火山 ASR/TTS 的价格未内置，成本报表在没有价格配置前不得当作供应商账单。

@@ -105,6 +105,15 @@ GET  /openapi/v1/calls/{call_id}
 
 调度专用方法留在 Fast-Call：`list_due`、重试提升、`reserve_dialable` 等。core 的共享 Call 操作不包含这些工作流。共享的未授权释放由 `ReleaseUnauthorizedReservationUseCase` 处理；任务已取消时进入 cancelled 终态而非重新 pending。
 
+### 5.1.1 任务完成、deadline 与在途看门狗
+
+`DialScheduler.scan_once` 每轮按固定顺序执行：恢复过期预留 → 完成扫描 → deadline 处理 → 看门狗 → 正常派发。
+
+- **完成扫描**：`SqlAlchemySchedulerRepository.list_completable_tasks` 用 `NOT EXISTS（未完成联系人）` 选出 running 候选任务，幂等调用 `CompleteTaskUseCase`，进入 completed 并产生 `task.completed` webhook。完成判定不再依赖"必须有通话收尾事件"。
+- **deadline（drain + grace）**：`scheduled_end_at` 到期后 `reserve_dialable` 停止新拨号、重试不再产生；在途通话自然结束后由完成扫描收尾。超过 `deadline + 600s` 宽限仍未结束时，调用 `CancelTaskUseCase` 强制终止，`reason=TASK_DEADLINE_EXCEEDED`（写入 `task.cancelled` webhook payload），挂断只写 `call.hangup_requested` 持久化队列，扫描循环不做网络调用。running 与 paused 任务均纳入到期检查。
+- **在途看门狗（两阶段）**：`list_stale_active_calls` 按阶段计时——dialing/ringing 用 `dialing_at/ringing_at`（默认 300s）、answered 用 `answered_at`（600s）、talking 用 `conversation_started_at`（3600s），不统一使用 `created_at`，避免误杀正常通话。超时先写**版本化**挂断事件 `call.hangup_requested:watchdog:{call_id}:{state_version}`（带 `observed_status` 与 `expected_state_version`)；超过 `timeout + 120s` 且**当前版本**的挂断事件已存在时，才允许 `FinalizeCallUseCase` 强制 `failed/WATCHDOG_TIMEOUT`。每批最多 50 条；`checking` 归 Adapter 独占，`unknown` 不自动关闭。
+- **挂断状态栅栏**：Adapter 的 `ReconcileHangupsUseCase` 对看门狗指令先 `get_for_update` 持 Call 行锁，再核对 `observed_status/expected_state_version`；状态已推进（如 ringing 恢复 talking）则标记 `stale` 并丢弃，不执行 `kill_channel`。行锁覆盖状态检查到实际挂断的竞态窗口。deadline/人工取消不携带该栅栏。
+
 ### 5.2 取消
 
 `CancelTaskUseCase` 的顺序：
@@ -124,6 +133,15 @@ GET  /openapi/v1/calls/{call_id}
 - `FASTCALL_WEBHOOK_ENABLE_RESULT_CHANGED` 默认 false。
 - 关闭时既不新生成也不领取历史 `contact.result_changed`；开启后恢复原事件路径。
 - 重试保持 event ID 和 payload 不变；每次投递生成新 timestamp 并重新计算签名。
+- **对业务系统推送的回调共 4 种**：`contact.completed`（联系人出结果，含 `customer_contact_id`）、`contact.result_changed`（结果被修正，含新旧结果）、`task.completed`（任务完成汇总）、`task.cancelled`（任务取消，含 `reason` 区分人工取消与到期强停）。`call.hangup_requested`、`command.originate`、`call.reviewed` 为内部事件，不对外推送。
+
+### 5.4 控制台任务创建与工单导入
+
+- Console BFF 新增 `POST /console/api/v1/outbound-tasks`（multipart：任务字段 + 工单文件）与 `POST /console/api/v1/outbound-tasks/import-preview`（只预检不落库）。
+- 只允许已发布且启用的机器人；变量定义取**当前发布版本**（不是草稿），与启动时 Resolve 的口径一致。
+- `application/contact_import.py` 负责解析与预检：CSV（先 UTF-8-SIG、再 GB18030）与 XLSX（openpyxl `read_only/data_only`）；保留列 `phone`、`customer_contact_id`；其余列即机器人变量 key；未知/重复/空表头、缺 phone 列直接报错；行级错误带行号/列/错误码；变量显式类型转换后走 `validate_contact_variables`（默认值生效）；全文件重复号码与工单号检测；单文件 500 行上限。
+- `OutboundTasksUseCase.create_with_contacts` 以 `commit=False` 串起创建与导入，单事务提交，失败整体回滚。控制台创建不接受 `callback_url`（回调需 OpenAPI 配置密钥引用）；创建响应剔除 `callback_secret_ref`。
+- 前端 `/tasks/new` 向导：基本信息、起止时间（立即/预约）、模板下载（按发布版变量生成）、上传预检预览（行数/错误/重复/脱敏样例）、高级参数；创建后进详情页手动启动。
 
 ## 6. 事务与依赖规则
 
@@ -207,6 +225,16 @@ Console 现已增加任务列表/详情、联系人、Call、启动/暂停/恢�
 - Session 和浏览器存储不保存内部 Token 或配置草稿。
 - 未认证返回 401，CSRF 失败返回 403。
 - 单管理员配置为 `FASTCALL_CONSOLE_ADMIN_ACTOR_ID`、`FASTCALL_CONSOLE_ADMIN_PASSWORD_HASH`、`FASTCALL_CONSOLE_SESSION_SECRET`；只保存密码哈希，后续可用 SSO 替换认证适配器。
+
+**多账号与角色（2026-11 起）**：
+
+- `console_user` 表存账号（email、password_hash、display_name、role、status、auth_version）；只停用不硬删。
+- 角色：`owner`（账号管理+全部业务）、`admin`（应用/任务/线路管理、语音测试）、`operator`（建任务/导入/启停/报表）、`viewer`（只读）。FastAPI 依赖分层：读接口用 `console_session`，业务写按 `console_operator_write_session`/`console_admin_write_session`，账号管理用 `console_owner_session`（读）与 `console_owner_write_session`（写）。
+- Session token v2 携带 `sub`（用户 id）与 `av`（auth_version），每次请求重新校验用户 active 与版本；角色变更、停用/启用、重置密码均递增 `auth_version`，旧会话立即失效。
+- 登录统一报"账号或密码错误"（不区分不存在/密码错/已停用），不存在账号也执行 dummy PBKDF2 校验；`LoginRateLimiter` 按 IP+邮箱做 15 分钟 5 次失败的单实例内存限流；登录成功换发全新 session 与 CSRF。
+- 邀请与重置密码均由 owner 触发，系统生成随机密码且仅在成功响应中显示一次；不提供自助找回密码流程。最后一名 active owner 不可降级/停用（锁内计数）。
+- 初始化：`seed_console_owner` 在空表时把环境变量管理员迁为首位 owner（幂等）；表非空后环境变量不再作为登录回退；非空表无 active owner 时启动失败。已有库需先执行 `console_user` DDL。
+- WebSocket（语音测试）在 accept 前完成 `authenticate_token` 活性校验；配置 `FASTCALL_CONSOLE_ORIGIN` 后额外校验 Origin。
 
 ### 10.3 编辑器与版本管理
 

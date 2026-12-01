@@ -120,6 +120,7 @@ review 在 Adapter 中完成 gateway 检查、必要挂断、结果修订、事�
 - 即时 `HangupCallUseCase` 对终态幂等返回，非终态必须有实际 `freeswitch_uuid`。
 - 对账只有在 Call 进入 succeeded/failed/cancelled 后才标记 processed；发送 kill 不等于完成。
 - 控制面或 Adapter 崩溃后由持久化指令和过期租约恢复，不重拨、不重复取消。
+- **看门狗指令的状态栅栏（2026-11 起）**：调度器产生的 `call.hangup_requested:watchdog:{call_id}:{state_version}` 携带 `observed_status` 与 `expected_state_version`。对账执行前先 `calls.get_for_update` 持行锁，再核对当前状态/版本；若通话已推进（例如 ringing 恢复 talking）则标记 `stale` 并丢弃，不执行 `kill_channel`。行锁覆盖状态检查到实际挂断的竞态窗口；deadline/人工取消指令不带该字段，不做状态栅栏。
 
 ## 7. ESL 故障处理
 

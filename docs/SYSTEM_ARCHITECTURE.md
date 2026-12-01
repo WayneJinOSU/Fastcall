@@ -115,12 +115,14 @@ src/
 
 ### 6.1 创建与拨号
 
-1. Open API 创建任务并导入加密联系人。
+1. Open API 创建任务并导入加密联系人；控制台 `/tasks/new` 向导也支持创建（CSV/XLSX 导入、全文件预检、创建与导入单事务）。
 2. 启动时固定 Robot 精确版本和配置哈希。
 3. Scheduler 选择到期联系人，检查窗口、禁呼、容量和速率，创建 `reserved` Call。
 4. Scheduler 通过内部 API 请求 Adapter dispatch。
 5. Adapter 在同一事务中再次校验状态、容量、禁呼和拨号授权，提交 `dial_requested_at` 后才发送一次 originate。
 6. 授权结果未知或重启时不自动重发，进入核查或按确定事实恢复。
+
+调度器每轮额外执行兜底：完成扫描（无未完成联系人即 completed）、deadline drain+grace（到期停新拨，超过 600s 宽限强制取消）、在途看门狗（按阶段超时，先写版本化挂断指令，超过 grace 仍无终态才强制 `WATCHDOG_TIMEOUT`；Adapter 对看门狗指令做状态栅栏核对，状态已推进则丢弃）。
 
 ### 6.2 Agent Session 与语音
 
