@@ -123,7 +123,7 @@ check_modules() {
     fi
     local manifest
     manifest="$(docker exec "$CONTAINER" cat /usr/local/share/fastcall-freeswitch/build-manifest.txt)"
-    assert_contains "$manifest" "freeswitch=1.11.4-release-44405182291-795228ad43~bookworm~arm64-1~bookworm+1"
+    assert_contains "$manifest" "freeswitch=1.11.4-release-44405182291-795228ad43~bookworm"
     assert_contains "$manifest" "mod_audio_stream_commit=a25fb1fe530ec6a612d321ff04f70be69b1a257c"
 }
 
@@ -303,8 +303,13 @@ assert register("wrong-test-password") in {401, 403}
 }
 
 cd "$ROOT_DIR"
+SIGNALWIRE_TOKEN_FILE="${SIGNALWIRE_TOKEN_FILE:-$ROOT_DIR/deploy/runtime/signalwire_token}"
+if [[ -z "${SIGNALWIRE_TOKEN:-}" && -s "$SIGNALWIRE_TOKEN_FILE" ]]; then
+    SIGNALWIRE_TOKEN="$(< "$SIGNALWIRE_TOKEN_FILE")"
+    export SIGNALWIRE_TOKEN
+fi
 if [[ -z "${SIGNALWIRE_TOKEN:-}" ]]; then
-    fail "SIGNALWIRE_TOKEN is required as a build secret; it is never stored in Compose service environment"
+    fail "set SIGNALWIRE_TOKEN or save it in $SIGNALWIRE_TOKEN_FILE; it is only a build secret"
 fi
 if [[ -x "$ROOT_DIR/venv/bin/python" ]]; then
     PYTHON="$ROOT_DIR/venv/bin/python"
@@ -329,6 +334,7 @@ docker build \
     --build-arg DEBIAN_IMAGE="$DEBIAN_IMAGE" \
     --build-arg DEBIAN_MIRROR="${FASTCALL_DEBIAN_MIRROR:-http://mirrors.aliyun.com/debian}" \
     --build-arg DEBIAN_SECURITY_MIRROR="${FASTCALL_DEBIAN_SECURITY_MIRROR:-http://mirrors.aliyun.com/debian-security}" \
+    --build-arg FREESWITCH_PACKAGE_VERSION="${FREESWITCH_PACKAGE_VERSION:-}" \
     -f deploy/freeswitch/Dockerfile -t "$IMAGE" .
 docker volume create "$LOG_VOLUME" >/dev/null
 docker volume create "$DB_VOLUME" >/dev/null

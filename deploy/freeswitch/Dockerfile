@@ -1,11 +1,13 @@
 ARG DEBIAN_IMAGE=debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
-ARG FREESWITCH_PACKAGE_VERSION=1.11.4-release-44405182291-795228ad43~bookworm~arm64-1~bookworm+1
+ARG FREESWITCH_RELEASE=1.11.4-release-44405182291-795228ad43
+ARG FREESWITCH_PACKAGE_VERSION=
 ARG MOD_AUDIO_STREAM_COMMIT=a25fb1fe530ec6a612d321ff04f70be69b1a257c
 
 FROM ${DEBIAN_IMAGE} AS module-build
 
 ARG DEBIAN_MIRROR=http://deb.debian.org/debian
 ARG DEBIAN_SECURITY_MIRROR=http://deb.debian.org/debian-security
+ARG FREESWITCH_RELEASE
 ARG FREESWITCH_PACKAGE_VERSION
 ARG MOD_AUDIO_STREAM_COMMIT
 ENV DEBIAN_FRONTEND=noninteractive
@@ -20,6 +22,10 @@ RUN --mount=type=secret,id=signalwire_token,required=true \
     apt-get install -y --no-install-recommends ca-certificates curl; \
     mkdir -p /etc/apt/auth.conf.d; \
     token="$(cat /run/secrets/signalwire_token)"; \
+    if [ -z "$token" ]; then \
+        printf 'The signalwire_token build secret is empty; provide a non-empty build secret before building.\n' >&2; \
+        exit 1; \
+    fi; \
     curl -fsSL --retry 3 --user "signalwire:${token}" \
         -o /usr/share/keyrings/signalwire-freeswitch-repo.gpg \
         https://freeswitch.signalwire.com/repo/deb/debian-release/signalwire-freeswitch-repo.gpg; \
@@ -29,13 +35,28 @@ RUN --mount=type=secret,id=signalwire_token,required=true \
     echo 'deb [signed-by=/usr/share/keyrings/signalwire-freeswitch-repo.gpg] https://freeswitch.signalwire.com/repo/deb/debian-release/ bookworm main' \
         > /etc/apt/sources.list.d/freeswitch.list; \
     apt-get update; \
-    printf 'FreeSWITCH build architecture: %s\n' "$(dpkg --print-architecture)"; \
+    architecture="$(dpkg --print-architecture)"; \
+    printf 'FreeSWITCH build architecture: %s\n' "$architecture"; \
     apt-cache policy freeswitch; \
     apt-cache madison freeswitch || true; \
-    apt-cache show freeswitch | grep -E '^(Package|Version|Filename):'; \
+    package_version="${FREESWITCH_PACKAGE_VERSION}"; \
+    if [ -z "$package_version" ]; then \
+        package_version="$(apt-cache madison freeswitch | awk -v prefix="${FREESWITCH_RELEASE}~bookworm" 'index($3, prefix) == 1 {print $3}' | sort -u)"; \
+    fi; \
+    if [ -z "$package_version" ] || [ "$(printf '%s\n' "$package_version" | wc -l)" -ne 1 ]; then \
+        printf 'Expected exactly one %s package for %s; set FREESWITCH_PACKAGE_VERSION explicitly.\n' "${FREESWITCH_RELEASE}" "$architecture" >&2; \
+        exit 1; \
+    fi; \
+    package_architecture="$(apt-cache show "freeswitch=${package_version}" | awk '/^Architecture:/{print $2}' | sort -u)"; \
+    if [ "$package_architecture" != "$architecture" ]; then \
+        printf 'FreeSWITCH package architecture %s does not match %s.\n' "$package_architecture" "$architecture" >&2; \
+        exit 1; \
+    fi; \
+    printf 'FreeSWITCH package version: %s\n' "$package_version"; \
+    apt-cache show "freeswitch=${package_version}" | grep -E '^(Package|Version|Architecture|Filename):'; \
     apt-get install -y --no-install-recommends \
-        "freeswitch=${FREESWITCH_PACKAGE_VERSION}" \
-        "libfreeswitch-dev=${FREESWITCH_PACKAGE_VERSION}" \
+        "freeswitch=${package_version}" \
+        "libfreeswitch-dev=${package_version}" \
         cmake g++ make pkg-config git libssl-dev libspeexdsp-dev libopus-dev; \
     rm -rf /var/lib/apt/lists/*
 
@@ -57,6 +78,7 @@ FROM ${DEBIAN_IMAGE}
 ARG DEBIAN_IMAGE
 ARG DEBIAN_MIRROR=http://deb.debian.org/debian
 ARG DEBIAN_SECURITY_MIRROR=http://deb.debian.org/debian-security
+ARG FREESWITCH_RELEASE
 ARG FREESWITCH_PACKAGE_VERSION
 ARG MOD_AUDIO_STREAM_COMMIT
 ENV DEBIAN_FRONTEND=noninteractive
@@ -71,6 +93,10 @@ RUN --mount=type=secret,id=signalwire_token,required=true \
     apt-get install -y --no-install-recommends ca-certificates curl; \
     mkdir -p /etc/apt/auth.conf.d; \
     token="$(cat /run/secrets/signalwire_token)"; \
+    if [ -z "$token" ]; then \
+        printf 'The signalwire_token build secret is empty; provide a non-empty build secret before building.\n' >&2; \
+        exit 1; \
+    fi; \
     curl -fsSL --retry 3 --user "signalwire:${token}" \
         -o /usr/share/keyrings/signalwire-freeswitch-repo.gpg \
         https://freeswitch.signalwire.com/repo/deb/debian-release/signalwire-freeswitch-repo.gpg; \
@@ -80,23 +106,38 @@ RUN --mount=type=secret,id=signalwire_token,required=true \
     echo 'deb [signed-by=/usr/share/keyrings/signalwire-freeswitch-repo.gpg] https://freeswitch.signalwire.com/repo/deb/debian-release/ bookworm main' \
         > /etc/apt/sources.list.d/freeswitch.list; \
     apt-get update; \
-    printf 'FreeSWITCH build architecture: %s\n' "$(dpkg --print-architecture)"; \
+    architecture="$(dpkg --print-architecture)"; \
+    printf 'FreeSWITCH build architecture: %s\n' "$architecture"; \
     apt-cache policy freeswitch; \
     apt-cache madison freeswitch || true; \
-    apt-cache show freeswitch | grep -E '^(Package|Version|Filename):'; \
+    package_version="${FREESWITCH_PACKAGE_VERSION}"; \
+    if [ -z "$package_version" ]; then \
+        package_version="$(apt-cache madison freeswitch | awk -v prefix="${FREESWITCH_RELEASE}~bookworm" 'index($3, prefix) == 1 {print $3}' | sort -u)"; \
+    fi; \
+    if [ -z "$package_version" ] || [ "$(printf '%s\n' "$package_version" | wc -l)" -ne 1 ]; then \
+        printf 'Expected exactly one %s package for %s; set FREESWITCH_PACKAGE_VERSION explicitly.\n' "${FREESWITCH_RELEASE}" "$architecture" >&2; \
+        exit 1; \
+    fi; \
+    package_architecture="$(apt-cache show "freeswitch=${package_version}" | awk '/^Architecture:/{print $2}' | sort -u)"; \
+    if [ "$package_architecture" != "$architecture" ]; then \
+        printf 'FreeSWITCH package architecture %s does not match %s.\n' "$package_architecture" "$architecture" >&2; \
+        exit 1; \
+    fi; \
+    printf 'FreeSWITCH package version: %s\n' "$package_version"; \
+    apt-cache show "freeswitch=${package_version}" | grep -E '^(Package|Version|Architecture|Filename):'; \
     apt-get install -y --no-install-recommends \
         python3 \
-        "freeswitch=${FREESWITCH_PACKAGE_VERSION}" \
-        "freeswitch-conf-vanilla=${FREESWITCH_PACKAGE_VERSION}" \
-        "freeswitch-mod-cdr-csv=${FREESWITCH_PACKAGE_VERSION}" \
-        "freeswitch-mod-commands=${FREESWITCH_PACKAGE_VERSION}" \
-        "freeswitch-mod-console=${FREESWITCH_PACKAGE_VERSION}" \
-        "freeswitch-mod-dialplan-xml=${FREESWITCH_PACKAGE_VERSION}" \
-        "freeswitch-mod-dptools=${FREESWITCH_PACKAGE_VERSION}" \
-        "freeswitch-mod-event-socket=${FREESWITCH_PACKAGE_VERSION}" \
-        "freeswitch-mod-logfile=${FREESWITCH_PACKAGE_VERSION}" \
-        "freeswitch-mod-opus=${FREESWITCH_PACKAGE_VERSION}" \
-        "freeswitch-mod-sofia=${FREESWITCH_PACKAGE_VERSION}"; \
+        "freeswitch=${package_version}" \
+        "freeswitch-conf-vanilla=${package_version}" \
+        "freeswitch-mod-cdr-csv=${package_version}" \
+        "freeswitch-mod-commands=${package_version}" \
+        "freeswitch-mod-console=${package_version}" \
+        "freeswitch-mod-dialplan-xml=${package_version}" \
+        "freeswitch-mod-dptools=${package_version}" \
+        "freeswitch-mod-event-socket=${package_version}" \
+        "freeswitch-mod-logfile=${package_version}" \
+        "freeswitch-mod-opus=${package_version}" \
+        "freeswitch-mod-sofia=${package_version}"; \
     rm -rf /var/lib/apt/lists/*
 
 COPY --from=module-build /usr/lib/freeswitch/mod/mod_audio_stream.so /usr/lib/freeswitch/mod/mod_audio_stream.so

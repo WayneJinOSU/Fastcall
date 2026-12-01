@@ -123,6 +123,63 @@ class SipSettingsTests(unittest.TestCase):
             bootstrap_compose.sip_settings({**trunk, "FASTCALL_SIP_ENABLED": "false"})
 
 
+class SignalWireTokenTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.token_file = Path(self.temporary_directory.name) / "runtime/signalwire_token"
+        self.patch = patch.object(
+            bootstrap_compose, "SIGNALWIRE_TOKEN_FILE", self.token_file
+        )
+        self.patch.start()
+
+    def tearDown(self):
+        self.patch.stop()
+        self.temporary_directory.cleanup()
+
+    def test_environment_token_has_priority_and_is_not_saved(self):
+        self.token_file.parent.mkdir()
+        self.token_file.write_text("saved-token\n")
+        with patch.dict(
+            os.environ, {"SIGNALWIRE_TOKEN": " environment-token "}, clear=True
+        ):
+            bootstrap_compose.ensure_signalwire_token()
+            self.assertEqual(os.environ["SIGNALWIRE_TOKEN"], "environment-token")
+        self.assertEqual(self.token_file.read_text(), "saved-token\n")
+
+    def test_saved_token_is_reused_with_private_permissions(self):
+        self.token_file.parent.mkdir()
+        self.token_file.write_text("saved-token\n")
+        self.token_file.chmod(0o644)
+        with patch.dict(os.environ, {}, clear=True):
+            bootstrap_compose.ensure_signalwire_token()
+            self.assertEqual(os.environ["SIGNALWIRE_TOKEN"], "saved-token")
+        self.assertEqual(stat.S_IMODE(self.token_file.stat().st_mode), 0o600)
+
+    def test_interactive_token_is_hidden_saved_and_reused(self):
+        with patch.dict(os.environ, {}, clear=True), patch.object(
+            bootstrap_compose.sys.stdin, "isatty", return_value=True
+        ), patch.object(
+            bootstrap_compose.getpass, "getpass", return_value="prompted-token"
+        ):
+            bootstrap_compose.ensure_signalwire_token()
+        self.assertEqual(self.token_file.read_text(), "prompted-token\n")
+        self.assertEqual(stat.S_IMODE(self.token_file.stat().st_mode), 0o600)
+        with patch.dict(os.environ, {}, clear=True), patch.object(
+            bootstrap_compose.sys.stdin, "isatty", return_value=False
+        ), patch.object(
+            bootstrap_compose.getpass, "getpass", side_effect=AssertionError
+        ):
+            bootstrap_compose.ensure_signalwire_token()
+            self.assertEqual(os.environ["SIGNALWIRE_TOKEN"], "prompted-token")
+
+    def test_noninteractive_deployment_requires_env_or_saved_token(self):
+        with patch.dict(os.environ, {}, clear=True), patch.object(
+            bootstrap_compose.sys.stdin, "isatty", return_value=False
+        ), self.assertRaisesRegex(RuntimeError, "SIGNALWIRE_TOKEN"):
+            bootstrap_compose.ensure_signalwire_token()
+        self.assertFalse(self.token_file.exists())
+
+
 class BootstrapMainTests(unittest.TestCase):
     def test_main_writes_wss_registration_configuration(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -136,18 +193,33 @@ class BootstrapMainTests(unittest.TestCase):
                 "FASTCALL_SIP_ENABLED=true\n"
                 "FREESWITCH_EXTERNAL_IP=192.168.1.104\n"
                 "FREESWITCH_LOCAL_PASSWORD=\n"
+                "MYSQL_ROOT_PASSWORD=existing-mysql-password\n"
+                "FASTCALL_CONSOLE_ADMIN_PASSWORD_HASH="
+                "pbkdf2_sha256$310000$existing-salt$existing-digest\n"
             )
             with patch.object(bootstrap_compose, "ROOT", root), patch.object(
                 bootstrap_compose, "ENV_FILE", env_file
             ), patch.object(bootstrap_compose, "ensure_tls") as ensure_tls, patch.object(
                 bootstrap_compose.subprocess, "run"
-            ) as run, patch.dict(os.environ, {}, clear=True):
+            ) as run, patch.dict(
+                os.environ, {"SIGNALWIRE_TOKEN": "test-token"}, clear=True
+            ):
                 bootstrap_compose.main()
-            values = bootstrap_compose.read_env(env_file)
+                values = bootstrap_compose.read_env(env_file)
             self.assertEqual(values["FREESWITCH_DOMAIN"], "192.168.1.104")
             self.assertEqual(values["FREESWITCH_LOCAL_USER"], "8615908280801")
             self.assertGreaterEqual(len(values["FREESWITCH_LOCAL_PASSWORD"]), 12)
             self.assertEqual(values["FREESWITCH_WSS_PORT"], "7443")
+            self.assertEqual(values["MYSQL_ROOT_PASSWORD"], "existing-mysql-password")
+            self.assertEqual(
+                values["FASTCALL_CONSOLE_ADMIN_PASSWORD_HASH"],
+                "pbkdf2_sha256$310000$existing-salt$existing-digest",
+            )
+            self.assertIn(
+                "FASTCALL_CONSOLE_ADMIN_PASSWORD_HASH="
+                "pbkdf2_sha256$$310000$$existing-salt$$existing-digest\n",
+                env_file.read_text(),
+            )
             self.assertTrue(
                 values["FASTCALL_DEBIAN_IMAGE"].startswith(
                     "debian:bookworm-slim@sha256:"
@@ -157,6 +229,16 @@ class BootstrapMainTests(unittest.TestCase):
             command = run.call_args.args[0]
             self.assertIn("docker", command)
             self.assertIn("up", command)
+
+    def test_main_requires_a_nonempty_signalwire_build_secret(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            bootstrap_compose,
+            "SIGNALWIRE_TOKEN_FILE",
+            Path(directory) / "missing-token",
+        ), patch.dict(os.environ, {}, clear=True), patch.object(
+            bootstrap_compose.sys.stdin, "isatty", return_value=False
+        ), self.assertRaisesRegex(RuntimeError, "SIGNALWIRE_TOKEN"):
+            bootstrap_compose.main()
 
 
 class EnsureTlsTests(unittest.TestCase):

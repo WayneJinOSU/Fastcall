@@ -11,7 +11,7 @@
 2. 先记录 `git status --short`、目标测试和全量单元测试基线；保留用户已有修改，不覆盖、不提交、不回退无关文件。
 3. 按阶段实施和验收，不一次性同时修改 Dockerfile、Sofia、NAT、Adapter、Agent 和数据库。
 4. 遇到本文的 BLOCKER 或关键契约不清时停止扩大修改，报告阻塞；不得自行缩小验收口径后宣称生产可上线。
-5. 不读取、打印或提交 `.env`、`deploy/.env.compose`、Provider 密钥、SignalWire Token、运营商密码或完整电话号码。
+5. 不读取、打印或提交 `.env`、`deploy/.env.compose`、Provider 密钥、运营商密码或完整电话号码。唯一例外是项目明确决定公开共享、仅用于 FreeSWITCH 官方仓库下载的 `deploy/runtime/signalwire_token`。
 6. 未经用户明确要求，不执行 git commit/push/reset/rebase，不对真实生产线路发起呼叫。
 
 ## 2. 最终决策
@@ -140,8 +140,8 @@
 - `mod_audio_stream.so` 必须安装到实际模块目录，`module_exists mod_audio_stream` 必须成功。
 - 构建模块时使用与运行镜像完全相同的 Debian 发行版、CPU 架构、FreeSWITCH 包版本、头文件和库。
 - 优先使用与运行包同版本的官方开发包；若必须取匹配头文件，只能在构建阶段使用，最终运行核心仍必须来自官方预编译包。
-- 固定基础镜像 digest、精确包版本和模块 commit，记录包清单及 SHA-256；不得使用会漂移的 `latest` 或未固定 apt 版本作为已验证制品。
-- SignalWire Token 只通过构建 secret 使用，不进入 Dockerfile ARG、镜像层、构建日志、Compose env 或文档。
+- 固定基础镜像 digest、FreeSWITCH 发布版本和模块 commit；构建按当前架构解析该发布版本的唯一官方包并校验架构，可通过 `FREESWITCH_PACKAGE_VERSION` 锁定完整包版本。记录解析后的包清单及 SHA-256；不得使用会漂移的 `latest` 或不相关的 apt 版本作为已验证制品。
+- 项目明确共享仅用于 FreeSWITCH 官方仓库下载的 `deploy/runtime/signalwire_token`，允许 Git 跟踪以支持一键安装。启动器优先使用终端 `SIGNALWIRE_TOKEN`，否则读取该共享文件并将权限修正为 `0600`。Token 只通过构建 secret 使用，不进入 Dockerfile ARG、镜像层、构建日志、`.env.compose`、服务环境或文档；其他密钥仍不得提交。
 
 ## 8. 配置契约
 

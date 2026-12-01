@@ -126,7 +126,7 @@ cp deploy/compose.env.example deploy/.env.compose
 - 配置实际 Provider 密钥。
 - 外部 Agent 必须与 Compose 使用相同的 `FASTCALL_AGENT_TOKEN`。
 - 生产保持 `APP_ENV=prod`、`FASTCALL_SIP_ENABLED=true` 和 `FREESWITCH_DIAL_MODE=gateway`，并填写运营商 `FREESWITCH_SIP_GATEWAY`、`FREESWITCH_SIP_HOST` 与实际 `FREESWITCH_EXTERNAL_IP`；缺少任一 Trunk 配置都会拒绝启动。
-- 构建 FreeSWITCH 前在终端设置 `SIGNALWIRE_TOKEN`，Compose 仅将它作为 BuildKit secret 使用；不要写入 `.env.compose`、Dockerfile 或服务环境。
+- 仓库显式提供共享的 FreeSWITCH 仓库访问 Token：`deploy/runtime/signalwire_token`，用于免交互一键安装。启动器读取后会将权限修正为 `0600`；也可提前在终端设置 `SIGNALWIRE_TOKEN`，环境变量优先且不会写入该文件。Token 仅作为 BuildKit secret 使用，不要写入 `.env.compose`、Dockerfile 或服务环境。
 - 单个内部测试账号可用 `FREESWITCH_LOCAL_USER` 修改，`FREESWITCH_LOCAL_PASSWORD` 留空即可自动生成强密码。它只用于 WSS/App 测试，不参与生产 originate 路由。
 
 ### 4. 启动
@@ -135,7 +135,7 @@ cp deploy/compose.env.example deploy/.env.compose
 ./scripts/bootstrap_compose.sh
 ```
 
-启动器生成缺失的凭据、Console 证书和带正确 SAN 的 WSS 证书，并启动 Compose。首次生成的 Console 与 SIP 密码会打印，后续重启复用已保存的凭据和证书。启动完成后还会输出 SIP 注册域、WSS 地址和联系人号码。
+启动器生成缺失的凭据、Console 证书和带正确 SAN 的 WSS 证书，将配置值中的 `$` 按 Compose 规则转义，并启动 Compose。首次生成的 Console 与 SIP 密码会打印，后续重启复用已保存的凭据和证书。启动完成后还会输出 SIP 注册域、WSS 地址和联系人号码。
 
 Console 用户名为 `admin`。忘记密码时由管理员在控制台"账号管理"页重置（新密码只显示一次）；首次启动的环境变量管理员只在用户表为空时初始化，之后不再作为登录回退。已有数据库升级时需先手工执行 `deploy/mysql/fastcall_current_schema.sql` 中的 `console_user` 建表 DDL，否则 schema 校验会拒绝启动。
 
@@ -145,7 +145,7 @@ Console 用户名为 `admin`。忘记密码时由管理员在控制台"账号管
 http://localhost:8080/console/
 ```
 
-HTTPS 地址为 `https://fastcall.internal:8443/console/`。本机使用前需在 hosts 文件中添加 `127.0.0.1 fastcall.internal`，并可选择信任 `deploy/runtime/tls/ca.crt` 作为本地 CA。`deploy/runtime/` 和 `deploy/.env.compose` 均已被 Git 忽略。
+HTTPS 地址为 `https://fastcall.internal:8443/console/`。本机使用前需在 hosts 文件中添加 `127.0.0.1 fastcall.internal`，并可选择信任 `deploy/runtime/tls/ca.crt` 作为本地 CA。除共享的 `deploy/runtime/signalwire_token` 外，`deploy/runtime/` 其他内容和 `deploy/.env.compose` 均被 Git 忽略。
 
 ## 配置文件与环境变量
 
@@ -160,7 +160,7 @@ HTTPS 地址为 `https://fastcall.internal:8443/console/`。本机使用前需�
 | `deploy/mysql/agent_current_schema.sql` | Collection Agent 当前 MySQL 数据库结构 |
 | `deploy/caddy/Caddyfile` | Console HTTP/HTTPS 反向代理 |
 | `deploy/freeswitch/` | 统一 FreeSWITCH 镜像的构建文件、Sofia/媒体配置及启动模板 |
-| `deploy/runtime/` | 启动器生成的内部 TLS 证书和私钥，已被 Git 忽略 |
+| `deploy/runtime/` | 启动器生成的内部 TLS 证书和私钥；仅共享的 `signalwire_token` 被 Git 跟踪，其他内容均忽略 |
 | 根目录 `.env` | 本地或独立进程运行的配置；Compose 启动时也可作为补充来源，但不是首选配置入口 |
 
 启动器按“进程环境变量 > `deploy/.env.compose` > 根目录 `.env`”读取配置，补全默认值和缺失凭据后，将 Compose 实际使用的完整配置写回 `deploy/.env.compose`。
@@ -260,6 +260,7 @@ Provider 变量只传给 Agent，不会注入 Fast-Call、Adapter 或 FreeSWITCH
 | `FASTCALL_HTTPS_PORT` | `8443` | Console HTTPS 端口；对外访问时需配置主机防火墙 |
 | `FASTCALL_DEBIAN_IMAGE` | 固定 digest 的 Debian 12 | Docker Hub 不可达时可改为使用同一 digest 的镜像代理地址 |
 | `FASTCALL_DEBIAN_MIRROR` / `FASTCALL_DEBIAN_SECURITY_MIRROR` | Debian 官方源 | 构建 FreeSWITCH 时可选的 Debian 软件源与安全更新源 |
+| `FREESWITCH_PACKAGE_VERSION` | 空 | 空值按当前 amd64/arm64 架构解析固定发布版本的唯一官方包；填写构建日志中的完整版本可进一步锁定制品 |
 
 ### 自动生成的凭据
 
@@ -272,7 +273,7 @@ Provider 变量只传给 Agent，不会注入 Fast-Call、Adapter 或 FreeSWITCH
 
 客户 Webhook 的 `callback_secret_ref` 与 secret 映射需通过 `FASTCALL_WEBHOOK_SECRETS_JSON` 自行配置，启动器只保留已有映射，不会自动创建客户 secret。
 
-**不要在重启或升级时重新生成并覆盖这些凭据。** 否则 Console 会话会失效，外部 Agent 或调用方可能认证失败，历史加密数据也可能无法解密。请安全备份 `deploy/.env.compose`，不要提交它或 `deploy/runtime/`，也不要把真实值写入 `deploy/compose.env.example`。
+**不要在重启或升级时重新生成并覆盖这些凭据。** 否则 Console 会话会失效，外部 Agent 或调用方可能认证失败，历史加密数据也可能无法解密。请安全备份 `deploy/.env.compose` 和 `deploy/runtime/`；除明确共享的 `signalwire_token` 外，不要提交其中的真实凭据，也不要把真实值写入 `deploy/compose.env.example`。
 
 ## 生产运营商线路与内部 SIP App 测试
 

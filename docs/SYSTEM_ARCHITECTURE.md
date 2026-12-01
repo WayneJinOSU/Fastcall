@@ -215,10 +215,10 @@ Fast-Call 与 Agent 分别使用 `deploy/mysql/fastcall_current_schema.sql` 和 
 ## 12. 基础设施与运维约束
 
 - FreeSWITCH 负责 SIP 注册、拨号、接听、挂机、CDR 和电话音频。统一镜像由 `deploy/freeswitch/Dockerfile` 构建，加载 Sofia 和 `mod_audio_stream`；Mock loopback 与 direct-playback 补丁已移除。`APP_ENV=prod` 的 originate 始终使用 `sofia/gateway/{gateway}/{callee}`，不查询或回退到 SIP App 注册路由；非生产保留显式 user/默认测试路由。
-- 镜像使用 Debian 12 和 SignalWire 官方预编译 FreeSWITCH/Sofia 包，不再从源码编译 PCRE、spandsp、Sofia 或 FreeSWITCH 核心。基础镜像 digest、FreeSWITCH ARM64 包 `1.11.4-release-44405182291-795228ad43~bookworm~arm64-1~bookworm+1` 和未打补丁的 `mod-audio-stream` commit `a25fb1fe530ec6a612d321ff04f70be69b1a257c` 固定；模块在相同发行版、架构和官方开发包的独立阶段构建。媒体模块需满足 AGPL-3.0 或商业许可。
+- 镜像使用 Debian 12 和 SignalWire 官方预编译 FreeSWITCH/Sofia 包，不再从源码编译 PCRE、spandsp、Sofia 或 FreeSWITCH 核心。基础镜像 digest、FreeSWITCH 发布版本 `1.11.4-release-44405182291-795228ad43` 和未打补丁的 `mod-audio-stream` commit `a25fb1fe530ec6a612d321ff04f70be69b1a257c` 固定；构建按当前 amd64/arm64 架构解析该发布版本的唯一官方包并校验架构，也可用 `FREESWITCH_PACKAGE_VERSION` 锁定完整包版本。模块在相同发行版、架构和官方开发包的独立阶段构建。媒体模块需满足 AGPL-3.0 或商业许可。
 - 官方包目录为配置 `/etc/freeswitch`、日志 `/var/log/freeswitch`、DB/state `/var/lib/freeswitch`、模块 `/usr/lib/freeswitch/mod`、PID/runtime `/run/freeswitch`。WSS 证书从只读 `/run/fastcall-wss-certs` 复制到 `/etc/freeswitch/certs`，镜像内保存无敏感信息的完整包清单、架构、模块 commit 和 SHA-256。
 - SIP 是当前唯一电话能力。生产必须启用 SIP，配置 Trunk gateway/host、external IP、ESL 强密码及 `FREESWITCH_DIAL_MODE=gateway`；bootstrap、FreeSWITCH、Fast-Call 和 Adapter 按各自职责执行门禁。本地 SIP 账号和密码由 `FREESWITCH_LOCAL_USER`、`FREESWITCH_LOCAL_PASSWORD` 渲染为唯一的内部测试用户。WSS 常开为 `:7443`，bootstrap 生成与 `FREESWITCH_DOMAIN` 匹配的证书或复用已有公共证书。
-- SignalWire Token 只通过 Docker BuildKit secret `signalwire_token` 使用，不进入 Dockerfile ARG、服务环境或最终镜像。ESL 必须显式配置非默认强密码，Compose ACL 只允许 Adapter 地址且不向宿主机发布 8021。共享网络命名空间仅属于旧 POC，不是统一镜像的默认拓扑。
+- 共享的 FreeSWITCH 仓库访问 Token 显式保存在受 Git 跟踪的 `deploy/runtime/signalwire_token`，用于一键安装；启动器读取后将权限修正为 `0600`。终端 `SIGNALWIRE_TOKEN` 可优先覆盖且不写入文件。Token 只通过 Docker BuildKit secret `signalwire_token` 使用，不进入 Dockerfile ARG、服务环境或最终镜像。ESL 必须显式配置非默认强密码，Compose ACL 只允许 Adapter 地址且不向宿主机发布 8021。共享网络命名空间仅属于旧 POC，不是统一镜像的默认拓扑。
 - `scripts/test_freeswitch_image.sh` 是不发布宿主机端口的镜像级冒烟，覆盖生产负向门禁、官方路径、模块、ESL 认证、SIP 配置渲染、WSS/TLS、真实 SIP REGISTER 摘要认证和错误密码拒绝；它不替代真实运营商 SIP/RTP、双向媒体或 Adapter/Agent 全链路验收。
 - Fast-Call 与 Agent schema 均只由 SQL 文件管理：全新空库分别使用 `deploy/mysql/fastcall_current_schema.sql` 和 `agent_current_schema.sql`。Compose 不注册 `fastcall-migrate` 或 `agent-init`，不在服务启动时自动迁移。项目只保留当前 SQL 快照，旧库需在项目外备份并自行完成结构升级。
 - Provider 密钥留在各服务部署环境，不进入 Robot 配置 JSON、审计、Webhook 或文档。

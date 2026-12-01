@@ -1,4 +1,5 @@
 import base64
+import getpass
 import hashlib
 import ipaddress
 import json
@@ -7,11 +8,13 @@ from pathlib import Path
 import re
 import secrets
 import subprocess
+import sys
 from urllib.parse import urlsplit, urlunsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 DEPLOY = ROOT / "deploy"
 ENV_FILE = DEPLOY / ".env.compose"
+SIGNALWIRE_TOKEN_FILE = DEPLOY / "runtime/signalwire_token"
 TLS_DIR = DEPLOY / "runtime/tls"
 PROVIDER_KEYS = (
     "DEEPGRAM_API_KEY", "CARTESIA_API_KEY", "ELEVENLABS_API_KEY",
@@ -292,7 +295,37 @@ def sip_settings(source):
     }
 
 
+def ensure_signalwire_token():
+    token = os.environ.get("SIGNALWIRE_TOKEN", "").strip()
+    if token:
+        os.environ["SIGNALWIRE_TOKEN"] = token
+        return
+    if SIGNALWIRE_TOKEN_FILE.exists():
+        token = SIGNALWIRE_TOKEN_FILE.read_text().strip()
+        if not token:
+            raise RuntimeError(f"{SIGNALWIRE_TOKEN_FILE} is empty")
+        SIGNALWIRE_TOKEN_FILE.chmod(0o600)
+    elif sys.stdin.isatty():
+        token = getpass.getpass("SignalWire Token (hidden input): ").strip()
+        if token:
+            SIGNALWIRE_TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+            descriptor = os.open(
+                SIGNALWIRE_TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600
+            )
+            with os.fdopen(descriptor, "w") as token_file:
+                token_file.write(token + "\n")
+            SIGNALWIRE_TOKEN_FILE.chmod(0o600)
+            print(f"SignalWire Token saved to {SIGNALWIRE_TOKEN_FILE}", flush=True)
+    if not token:
+        raise RuntimeError(
+            f"Export SIGNALWIRE_TOKEN or save it in {SIGNALWIRE_TOKEN_FILE}; "
+            "it is used only as a Docker build secret"
+        )
+    os.environ["SIGNALWIRE_TOKEN"] = token
+
+
 def main():
+    ensure_signalwire_token()
     source = read_env(ROOT / ".env")
     source.update(read_env(ENV_FILE))
     source.update(os.environ)
@@ -317,6 +350,7 @@ def main():
         "FASTCALL_DATABASE_URL": fastcall_db,
         "AGENT_DATABASE_URL": agent_db,
         "FASTCALL_IMAGE": source.get("FASTCALL_IMAGE", "fastcall:dev"),
+        "FREESWITCH_PACKAGE_VERSION": source.get("FREESWITCH_PACKAGE_VERSION", ""),
         "FASTCALL_ADAPTER_IMAGE": source.get("FASTCALL_ADAPTER_IMAGE", "fastcall-adapter:dev"),
         "FREESWITCH_IMAGE": source.get("FREESWITCH_IMAGE", "fastcall-freeswitch:dev"),
         "COLLECTION_AGENT_IMAGE": source.get("COLLECTION_AGENT_IMAGE", "collection-agent:stable"),
@@ -343,6 +377,8 @@ def main():
     }
     generated_sip_password = not source.get("FREESWITCH_LOCAL_PASSWORD")
     result.update(sip_settings({**source, "APP_ENV": result["APP_ENV"]}))
+    if source.get("MYSQL_ROOT_PASSWORD"):
+        result["MYSQL_ROOT_PASSWORD"] = source["MYSQL_ROOT_PASSWORD"]
     for key in PROVIDER_KEYS:
         if source.get(key):
             result[key] = source[key]

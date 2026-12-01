@@ -24,6 +24,7 @@ x-fastcall-environment: &fastcall-environment
 services:
   freeswitch:
     image: ${FREESWITCH_IMAGE}
+    pull_policy: build
     build:
       context: ..
       dockerfile: deploy/freeswitch/Dockerfile
@@ -31,6 +32,7 @@ services:
         DEBIAN_IMAGE: ${FASTCALL_DEBIAN_IMAGE:-debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc}
         DEBIAN_MIRROR: ${FASTCALL_DEBIAN_MIRROR:-http://deb.debian.org/debian}
         DEBIAN_SECURITY_MIRROR: ${FASTCALL_DEBIAN_SECURITY_MIRROR:-http://deb.debian.org/debian-security}
+        FREESWITCH_PACKAGE_VERSION: ${FREESWITCH_PACKAGE_VERSION:-}
       secrets:
         - signalwire_token
     environment:
@@ -73,6 +75,7 @@ services:
     profiles: [internal-agent]
     platform: linux/amd64
     image: ${COLLECTION_AGENT_IMAGE}
+    pull_policy: build
     build:
       context: ..
       dockerfile: deploy/Dockerfile-collection-agent
@@ -112,6 +115,7 @@ services:
 
   adapter:
     image: ${FASTCALL_ADAPTER_IMAGE}
+    pull_policy: build
     build:
       context: ..
       dockerfile: deploy/Dockerfile-fastcall-adapter
@@ -172,6 +176,7 @@ services:
 
   fastcall-api:
     image: ${FASTCALL_IMAGE}
+    pull_policy: build
     build:
       context: ..
       dockerfile: deploy/Dockerfile-fastcall
@@ -196,6 +201,7 @@ services:
 
   fastcall-scheduler:
     image: ${FASTCALL_IMAGE}
+    pull_policy: never
     command: ["python", "-m", "fastcall.scheduler_main"]
     depends_on:
       adapter:
@@ -211,6 +217,7 @@ services:
 
   fastcall-webhook:
     image: ${FASTCALL_IMAGE}
+    pull_policy: never
     command: ["python", "-m", "fastcall.webhook_main"]
     depends_on:
       fastcall-api:

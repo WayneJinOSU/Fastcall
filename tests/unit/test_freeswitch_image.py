@@ -14,19 +14,17 @@ class FreeSwitchImageTests(unittest.TestCase):
     def test_core_and_sofia_come_from_pinned_official_packages(self):
         self.assertIn("debian:bookworm-slim@sha256:", self.dockerfile)
         self.assertIn(
-            'ARG FREESWITCH_PACKAGE_VERSION='
-            '1.11.4-release-44405182291-795228ad43~bookworm~arm64-1~bookworm+1',
+            "ARG FREESWITCH_RELEASE=1.11.4-release-44405182291-795228ad43",
             self.dockerfile,
         )
-        self.assertIn('"freeswitch=${FREESWITCH_PACKAGE_VERSION}"', self.dockerfile)
-        self.assertIn(
-            '"freeswitch-mod-sofia=${FREESWITCH_PACKAGE_VERSION}"',
-            self.dockerfile,
-        )
-        self.assertIn(
-            '"libfreeswitch-dev=${FREESWITCH_PACKAGE_VERSION}"',
-            self.dockerfile,
-        )
+        self.assertIn("ARG FREESWITCH_PACKAGE_VERSION=\n", self.dockerfile)
+        self.assertIn('package_version="${FREESWITCH_PACKAGE_VERSION}"', self.dockerfile)
+        self.assertIn('architecture="$(dpkg --print-architecture)"', self.dockerfile)
+        self.assertIn('index($3, prefix) == 1 {print $3}', self.dockerfile)
+        self.assertIn('apt-cache show "freeswitch=${package_version}"', self.dockerfile)
+        self.assertIn('"freeswitch=${package_version}"', self.dockerfile)
+        self.assertIn('"freeswitch-mod-sofia=${package_version}"', self.dockerfile)
+        self.assertIn('"libfreeswitch-dev=${package_version}"', self.dockerfile)
         for source_build in (
             "PCRE_VERSION", "SPANDSP_COMMIT", "SOFIA_SIP_COMMIT",
             "FREESWITCH_SHA256", "./configure", "git apply",
@@ -65,7 +63,14 @@ class FreeSwitchImageTests(unittest.TestCase):
         )
         self.assertIsNone(re.search(r"^ARG .*TOKEN", self.dockerfile, re.MULTILINE))
         self.assertNotIn("SIGNALWIRE_TOKEN", self.dockerfile)
+        self.assertIn("The signalwire_token build secret is empty", self.dockerfile)
         self.assertIn("test ! -e /etc/apt/auth.conf.d/freeswitch.conf", self.dockerfile)
+
+    def test_only_the_shared_signalwire_token_is_trackable_in_runtime(self):
+        rules = (ROOT / "deploy/.gitignore").read_text().splitlines()
+        self.assertIn("runtime/*", rules)
+        self.assertIn("!runtime/signalwire_token", rules)
+        self.assertNotIn("runtime/", rules)
 
 
 class ComposeTelephonyTests(unittest.TestCase):
@@ -77,6 +82,8 @@ class ComposeTelephonyTests(unittest.TestCase):
         self.assertIn("APP_ENV: ${APP_ENV}", freeswitch)
         self.assertIn("DEBIAN_IMAGE: ${FASTCALL_DEBIAN_IMAGE:-debian:bookworm-slim@sha256:", freeswitch)
         self.assertIn("FREESWITCH_DIAL_MODE: ${FREESWITCH_DIAL_MODE:-gateway}", freeswitch)
+        self.assertIn("FREESWITCH_PACKAGE_VERSION: ${FREESWITCH_PACKAGE_VERSION:-}", freeswitch)
+        self.assertIn("pull_policy: build", freeswitch)
         self.assertIn("signalwire_token", freeswitch)
 
     def test_official_state_paths_and_wss_source_are_used(self):
