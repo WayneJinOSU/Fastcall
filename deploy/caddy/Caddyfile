@@ -1,9 +1,4 @@
-{
-	auto_https off
-}
-
-https://{$FASTCALL_DOMAIN} {
-	tls /etc/caddy/tls/server.crt /etc/caddy/tls/server.key
+app.fastercall.app {
 	reverse_proxy fastcall-api:8766
 }
 
