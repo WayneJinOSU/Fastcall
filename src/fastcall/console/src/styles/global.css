@@ -123,7 +123,7 @@ h1 { margin: 0; font-size: 25px; letter-spacing: -.03em; line-height: 34px; }
 .variables-table td { height: 44px; padding: 0 9px; border-top: 1px solid #f0f2f5; }
 .variables-table input[type="checkbox"], .form-grid input[type="checkbox"] { width: 15px; height: 15px; padding: 0; }
 .inline-empty { padding: 30px; color: var(--tertiary); text-align: center; }
-.form-card { padding-bottom: 15px; }
+.form-card { padding-bottom: 15px; overflow: visible; }
 .form-grid { display: grid; gap: 0 14px; padding: 0 15px; }
 .form-grid.two { grid-template-columns: repeat(2,minmax(0,1fr)); }
 .form-grid.three { grid-template-columns: repeat(3,minmax(0,1fr)); }
