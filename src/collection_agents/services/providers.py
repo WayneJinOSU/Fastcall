@@ -1,10 +1,14 @@
 import asyncio
+import hashlib
+import json
 import logging
 import os
 from types import MethodType
 
 from openai import APITimeoutError
 from deepgram import LiveOptions
+from pipecat.frames.frames import InterimTranscriptionFrame, TranscriptionFrame
+from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.assemblyai.models import AssemblyAIConnectionParams
 from pipecat.services.assemblyai.stt import AssemblyAISTTService
 from pipecat.services.azure.llm import AzureLLMService
@@ -178,6 +182,110 @@ def _create_vosk_stt_service(asr_config, robot_code, robot_name, grammar):
     return VoskSTTService(model_path=model_path, sample_rate=8000, grammar=grammar)
 
 
+def _deepgram_result_metadata(result):
+    alternatives = getattr(result.channel, "alternatives", []) or []
+    alternative = alternatives[0] if alternatives else None
+    transcript = str(getattr(alternative, "transcript", "") or "") if alternative else ""
+    normalized_text = transcript.strip()
+    words = list(getattr(alternative, "words", None) or []) if alternative else []
+
+    def word_value(word, key):
+        return word.get(key) if isinstance(word, dict) else getattr(word, key, None)
+
+    start = float(result.start)
+    duration = float(result.duration)
+    return {
+        "start": start,
+        "duration": duration,
+        "end": start + duration,
+        "is_final": bool(result.is_final),
+        "speech_final": bool(getattr(result, "speech_final", False)),
+        "from_finalize": bool(getattr(result, "from_finalize", False)),
+        "text_length": len(normalized_text),
+        "text_sha256": (
+            hashlib.sha256(normalized_text.encode()).hexdigest()[:12]
+            if normalized_text else ""
+        ),
+        "word_count": len(words),
+        "first_word_start": word_value(words[0], "start") if words else None,
+        "last_word_end": word_value(words[-1], "end") if words else None,
+    }
+
+
+class FastcallDeepgramSTTService(DeepgramSTTService):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._final_windows = {}
+        self._final_texts = {}
+        self._terminal_text = None
+
+    async def _on_message(self, *args, **kwargs):
+        result = kwargs.get("result")
+        if result is not None:
+            try:
+                metadata = _deepgram_result_metadata(result)
+                logging.info(
+                    "deepgram_asr_result %s",
+                    json.dumps(metadata, separators=(",", ":")),
+                )
+            except Exception as exc:
+                logging.warning(
+                    "deepgram_asr_result_metadata_failed type=%s", type(exc).__name__
+                )
+        await super()._on_message(*args, **kwargs)
+
+    async def push_frame(self, frame, direction=FrameDirection.DOWNSTREAM):
+        if isinstance(frame, (TranscriptionFrame, InterimTranscriptionFrame)):
+            try:
+                metadata = _deepgram_result_metadata(frame.result)
+                start = metadata["start"]
+                end = metadata["end"]
+                text_key = metadata["text_sha256"]
+                is_final = metadata["is_final"]
+                from_finalize = metadata["from_finalize"]
+                previous_end = self._final_windows.get(start)
+                drop_reason = None
+                if is_final and from_finalize and text_key == self._terminal_text:
+                    drop_reason = "finalize_echo"
+                elif (
+                    is_final
+                    and previous_end is not None
+                    and end <= previous_end + 0.001
+                    and self._final_texts.get(start) == text_key
+                ):
+                    drop_reason = "duplicate_final"
+                elif not is_final and previous_end is not None and end <= previous_end + 0.001:
+                    drop_reason = "stale_interim"
+                if drop_reason:
+                    if from_finalize:
+                        self._finalize_requested = False
+                        self._finalize_pending = False
+                    logging.info(
+                        "deepgram_asr_gate action=drop reason=%s metadata=%s",
+                        drop_reason,
+                        json.dumps(metadata, separators=(",", ":")),
+                    )
+                    return
+                if is_final:
+                    self._final_windows[start] = max(end, previous_end or end)
+                    self._final_texts[start] = text_key
+                    self._terminal_text = text_key if metadata["speech_final"] else None
+                    if metadata["speech_final"]:
+                        frame.finalized = True
+                    if len(self._final_windows) > 128:
+                        oldest = next(iter(self._final_windows))
+                        self._final_windows.pop(oldest, None)
+                        self._final_texts.pop(oldest, None)
+                else:
+                    self._terminal_text = None
+            except Exception as exc:
+                logging.warning(
+                    "deepgram_asr_gate action=pass reason=metadata_error type=%s",
+                    type(exc).__name__,
+                )
+        await super().push_frame(frame, direction)
+
+
 def _create_deepgram_stt_service(asr_config, robot_code, robot_name, grammar):
     provider = resolve_stt_provider(asr_config, robot_code)
     live_options = _asr_provider_params(asr_config)
@@ -193,7 +301,7 @@ def _create_deepgram_stt_service(asr_config, robot_code, robot_name, grammar):
     )
     live_options.setdefault("endpointing", 100)
     live_options.setdefault("smart_format", False)
-    return DeepgramSTTService(
+    return FastcallDeepgramSTTService(
         api_key=os.environ.get("DEEPGRAM_API_KEY"),
         live_options=LiveOptions(**live_options),
     )

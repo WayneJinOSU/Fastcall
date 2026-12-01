@@ -185,7 +185,7 @@ class STTFactoryContractTests(unittest.TestCase):
         self.assertIs(service, expected)
         self.assertEqual(calls, [(config, "robot-1", "Robot", ["yes"])])
 
-    @patch("collection_agents.services.providers.DeepgramSTTService")
+    @patch("collection_agents.services.providers.FastcallDeepgramSTTService")
     def test_copilot_preserves_deepgram_smart_format(self, factory):
         create_copilot_stt_service({"provider": "deepgram", "locale": "en-US"})
 
