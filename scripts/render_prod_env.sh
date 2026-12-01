@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+
+rand() { openssl rand -hex 32; }
+MYSQL_PWD="$(openssl rand -hex 16)"
+
+cat > deploy/.env.compose <<EOF
+APP_ENV=prod
+
+FREESWITCH_EXTERNAL_IP=67.216.193.82
+FREESWITCH_DOMAIN=sip.fastercall.app
+FREESWITCH_ESL_PASSWORD=$(rand)
+FREESWITCH_LOCAL_PASSWORD=$(rand)
+FREESWITCH_WSS_PORT=7443
+
+FASTCALL_DATABASE_URL=mysql+pymysql://root:${MYSQL_PWD}@mysql:3306/fastcall
+AGENT_DATABASE_URL=mysql+pymysql://root:${MYSQL_PWD}@mysql:3306/fastcall_agent
+MYSQL_ROOT_PASSWORD=${MYSQL_PWD}
+
+FASTCALL_MANAGEMENT_TOKEN=$(rand)
+FASTCALL_RESOLVE_TOKEN=$(rand)
+FASTCALL_OPENAPI_TOKEN=$(rand)
+FASTCALL_ADMIN_TOKEN=$(rand)
+FASTCALL_ADAPTER_TOKEN=$(rand)
+FASTCALL_AGENT_TOKEN=$(rand)
+FASTCALL_MEDIA_TOKEN=$(rand)
+
+FASTCALL_SIP_ENABLED=true
+FREESWITCH_DIAL_MODE=gateway
+FREESWITCH_SIP_GATEWAY=
+FREESWITCH_SIP_HOST=
+FREESWITCH_SIP_PORT=5060
+FREESWITCH_SIP_REGISTER=false
+FREESWITCH_SIP_TRANSPORT=udp
+
+VOLCENGINE_API_KEY=
+DEEPSEEK_API_KEY=
+
+COLLECTION_AGENT_IMAGE=collection-agent:stable
+FASTCALL_IMAGE=fastcall:dev
+FASTCALL_ADAPTER_IMAGE=fastcall-adapter:dev
+FREESWITCH_IMAGE=fastcall-freeswitch:dev
+FASTCALL_HTTP_PORT=8080
+FASTCALL_HTTPS_PORT=8443
+EOF
+
+echo "已生成 deploy/.env.compose"
+echo "请补充 VOLCENGINE_API_KEY / DEEPSEEK_API_KEY，以及 FREESWITCH_SIP_* 运营商参数"
