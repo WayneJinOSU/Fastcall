@@ -14,14 +14,21 @@ from sqlalchemy import (
     UniqueConstraint,
 )
 
+from fastcall_core.domain.tenancy import DEFAULT_ORGANIZATION_ID, DEFAULT_TENANT_ID
 from fastcall_core.infrastructure.orm import Base
 
 
 class OutboundTaskModel(Base):
     __tablename__ = "outbound_task"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "customer_task_id", name="uq_task_tenant_customer_id"),
+        Index("ix_task_tenant_status", "tenant_id", "status", "created_at"),
+    )
 
     id = Column(String(40), primary_key=True)
-    customer_task_id = Column(String(128), nullable=False, unique=True)
+    organization_id = Column(String(40), nullable=False, server_default=DEFAULT_ORGANIZATION_ID)
+    tenant_id = Column(String(40), nullable=False, server_default=DEFAULT_TENANT_ID)
+    customer_task_id = Column(String(128), nullable=False)
     name = Column(String(255), nullable=False)
     robot_app_id = Column(String(40), ForeignKey("robot_app.id"), nullable=True)
     robot_version_id = Column(String(40), ForeignKey("robot_app_version.id"), nullable=True)
@@ -66,6 +73,8 @@ class TaskContactModel(Base):
     )
 
     id = Column(String(40), primary_key=True)
+    organization_id = Column(String(40), nullable=False, server_default=DEFAULT_ORGANIZATION_ID)
+    tenant_id = Column(String(40), nullable=False, server_default=DEFAULT_TENANT_ID)
     task_id = Column(String(40), ForeignKey("outbound_task.id"), nullable=False)
     customer_contact_id = Column(String(128), nullable=False)
     import_seq = Column(BigInteger(), nullable=False)
@@ -78,6 +87,7 @@ class TaskContactModel(Base):
     status = Column(String(32), nullable=False)
     retry_count = Column(Integer(), nullable=False)
     active_call_id = Column(String(40), nullable=True)
+    pending_failover_from_call_id = Column(String(40), nullable=True)
     next_call_at = Column(DateTime(6), nullable=True)
     final_result_code = Column(String(64), nullable=True)
     last_error_code = Column(String(64), nullable=True)
@@ -94,14 +104,25 @@ class OutboundCallModel(Base):
         UniqueConstraint("contact_id", "call_no", name="uq_call_contact_no"),
         UniqueConstraint("origination_uuid", name="uq_call_origination_uuid"),
         UniqueConstraint("freeswitch_uuid", name="uq_call_freeswitch_uuid"),
+        UniqueConstraint("failover_from_call_id", name="uq_call_failover_parent"),
+        CheckConstraint("route_attempt_no IN (1, 2)", name="ck_call_route_attempt"),
         Index("ix_call_status", "status"),
         Index("ix_call_task_status", "task_id", "status"),
         Index("ix_call_contact_no", "contact_id", "call_no"),
+        Index("ix_call_tenant_trunk_status", "tenant_id", "trunk_id", "status", "created_at"),
+        Index("ix_call_trunk_status", "trunk_id", "status", "created_at"),
+        Index("ix_call_tenant_status", "tenant_id", "status", "created_at"),
     )
 
     id = Column(String(40), primary_key=True)
+    organization_id = Column(String(40), nullable=False, server_default=DEFAULT_ORGANIZATION_ID)
+    tenant_id = Column(String(40), nullable=False, server_default=DEFAULT_TENANT_ID)
     task_id = Column(String(40), ForeignKey("outbound_task.id"), nullable=False)
     contact_id = Column(String(40), ForeignKey("task_contact.id"), nullable=False)
+    trunk_id = Column(String(40), nullable=True)
+    failover_from_call_id = Column(String(40), nullable=True)
+    route_attempt_no = Column(Integer(), nullable=False, server_default="1")
+    failover_reason = Column(String(64), nullable=True)
     call_no = Column(Integer(), nullable=False)
     status = Column(String(32), nullable=False)
     result_code = Column(String(64), nullable=True)
@@ -122,6 +143,7 @@ class OutboundCallModel(Base):
     check_deadline_at = Column(DateTime(6), nullable=True)
     answered_by_human = Column(Boolean(), nullable=True)
     raw_hangup_cause = Column(String(64), nullable=True)
+    raw_sip_status = Column(String(3), nullable=True)
     hangup_source = Column(String(64), nullable=True)
     failure_code = Column(String(64), nullable=True)
     failure_message = Column(String(1024), nullable=True)
@@ -177,6 +199,8 @@ class CallBlacklistModel(Base):
     )
 
     id = Column(String(40), primary_key=True)
+    organization_id = Column(String(40), nullable=False, server_default=DEFAULT_ORGANIZATION_ID)
+    tenant_id = Column(String(40), nullable=True)
     phone_ciphertext = Column(LargeBinary(), nullable=False)
     encryption_key_version = Column(String(64), nullable=False)
     phone_hmac = Column(String(64), nullable=False)
@@ -203,6 +227,8 @@ class WebhookDeliveryModel(Base):
     )
 
     id = Column(String(40), primary_key=True)
+    organization_id = Column(String(40), nullable=False, server_default=DEFAULT_ORGANIZATION_ID)
+    tenant_id = Column(String(40), nullable=False, server_default=DEFAULT_TENANT_ID)
     event_id = Column(String(255), nullable=False)
     aggregate_type = Column(String(32), nullable=False)
     aggregate_id = Column(String(40), nullable=False)

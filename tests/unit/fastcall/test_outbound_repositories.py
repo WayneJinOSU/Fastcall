@@ -256,6 +256,31 @@ class OutboundRepositoryTests(unittest.TestCase):
         ))
         with self.assertRaises(RobotConfigError):
             repository.is_blocked([], NOW)
+    def test_blacklist_scope_matches_organization_shared_and_tenant_only(self):
+        from fastcall_core.infrastructure.outbound_orm import CallBlacklistModel
+        rows = (
+            ("shared", "a", "org-1", None),
+            ("tenant-a", "b", "org-1", "tenant-a"),
+            ("tenant-b", "c", "org-1", "tenant-b"),
+            ("other-org", "d", "org-2", None),
+        )
+        for row_id, hmac, org_id, tenant_id in rows:
+            self.uow.session.add(CallBlacklistModel(
+                id=row_id, organization_id=org_id, tenant_id=tenant_id,
+                phone_ciphertext=b"encrypted", encryption_key_version="v1",
+                phone_hmac=hmac * 64, hmac_key_version="v1", source="test", reason=None,
+                effective_at=NOW, expires_at=None, created_by="test", created_at=NOW,
+            ))
+        self.uow.session.flush()
+        repository = SqlAlchemyCallBlacklistRepository(self.uow.session)
+        hmacs = [(value * 64, "v1") for value in "abcd"]
+        self.assertTrue(repository.is_blocked(hmacs[:1], NOW, "org-1", "tenant-a"))
+        self.assertTrue(repository.is_blocked(hmacs[1:2], NOW, "org-1", "tenant-a"))
+        self.assertFalse(repository.is_blocked(hmacs[2:3], NOW, "org-1", "tenant-a"))
+        self.assertTrue(repository.is_blocked(hmacs[2:3], NOW, "org-1", "tenant-b"))
+        self.assertFalse(repository.is_blocked(hmacs[1:2], NOW, "org-1", "tenant-b"))
+        self.assertTrue(repository.is_blocked(hmacs[3:], NOW, "org-2", "tenant-a"))
+        self.assertFalse(repository.is_blocked(hmacs[:1], NOW, "org-2", "tenant-a"))
 
 
 if __name__ == "__main__":

@@ -8,8 +8,8 @@
 
 | 组件 | 解决的问题 |
 |---|---|
-| **Fast-Call 控制面** | Robot 配置与不可变版本、联系人加密导入、任务调度、呼叫窗口、并发与速率、禁呼、重试、结果查询和 Webhook 通知 |
-| **Fast-Call Adapter** | 单次 originate 授权、FreeSWITCH ESL、Agent Session、双向媒体、通话终态、通道核查与挂断 |
+| **Fast-Call 控制面** | 单 Organization 多 Tenant、成员与凭据、Robot 版本、联系人加密导入、多 Trunk 自动选路、任务调度、禁呼、重试、结果查询和 Webhook 通知 |
+| **Fast-Call Adapter** | 按 Call 固定 Trunk 的单次 originate、FreeSWITCH ESL、多 Gateway 健康与熔断恢复、Agent Session、双向媒体、通话终态与挂断 |
 | **Collection Agent** | STT/LLM/TTS 语音交互、打断、无响应、语音信箱，以及通话指标、转写和分析的独立落库 |
 | **统一 FreeSWITCH** | 承载正式 Sofia gateway、运营商线路与常开的内部 SIP App/WSS 测试入口 |
 
@@ -17,6 +17,7 @@ Fast-Call 不负责生成 AI 对话，Collection Agent 不管理 Task、Contact�
 
 ## 核心能力
 
+- **多团队与线路池**：单 Organization 多 Tenant，普通账号同一时间只属于一个 Tenant 并只有一个角色，Organization owner 可跨团队并显式转移账号；公司级 Trunk 按 Tenant grant 自动选路，明确技术故障最多换线一次。
 - **任务与外呼闭环**：创建任务、导入联系人、调度拨号、接听、对话、终态、重试和通知。
 - **Robot 配置管理**：草稿、校验、发布、精确版本固定和回滚。
 - **运营控制**：呼叫时间窗、并发、速率、重试额度、禁呼和任务取消。
@@ -111,7 +112,7 @@ mysql -h 127.0.0.1 -u fastcall -p fastcall < deploy/mysql/fastcall_current_schem
 mysql -h 127.0.0.1 -u agent -p collection_agents < deploy/mysql/agent_current_schema.sql
 ```
 
-项目只维护当前 SQL 快照，不提供旧库自动升级。只有全新空库执行上述导入；既有数据库应先备份，再确认其结构与当前快照一致。
+只有全新空库执行上述导入。前 Tenant 旧库不提供启动时自动升级：备份后分别显式执行 `deploy/mysql/fastcall_tenant_upgrade.sql` 与 `deploy/mysql/agent_tenant_upgrade.sql`，再按文档校验归属和执行 Agent 回填；其他旧库仍需先核对实际结构，不能直接套用该一次性脚本。
 
 ### 3. 填写部署配置
 
@@ -128,6 +129,8 @@ cp deploy/compose.env.example deploy/.env.compose
 - 生产保持 `APP_ENV=prod`、`FASTCALL_SIP_ENABLED=true` 和 `FREESWITCH_DIAL_MODE=gateway`，并填写运营商 `FREESWITCH_SIP_GATEWAY`、`FREESWITCH_SIP_HOST` 与实际 `FREESWITCH_EXTERNAL_IP`；缺少任一 Trunk 配置都会拒绝启动。
 - 仓库显式提供共享的 FreeSWITCH 仓库访问 Token：`deploy/runtime/signalwire_token`，用于免交互一键安装。启动器读取后会将权限修正为 `0600`；也可提前在终端设置 `SIGNALWIRE_TOKEN`，环境变量优先且不会写入该文件。Token 仅作为 BuildKit secret 使用，不要写入 `.env.compose`、Dockerfile 或服务环境。
 - 单个内部测试账号可用 `FREESWITCH_LOCAL_USER` 修改，`FREESWITCH_LOCAL_PASSWORD` 留空即可自动生成强密码。它只用于 WSS/App 测试，不参与生产 originate 路由。
+- 多团队功能默认关闭：`FASTCALL_TENANT_RBAC_ENABLED=false`、`FASTCALL_TENANT_CREATION_MODE=disabled`、`FASTCALL_AUTO_ROUTING_ENABLED=false`。测试环境可设 `APP_ENV=test` 与 `FASTCALL_TENANT_CREATION_MODE=test`；生产灰度只允许服务端 allowlist，完成容量门禁前不得设置 `ga`。
+- 多 Gateway 使用 `FASTCALL_SIP_INVENTORY_JSON` 统一描述非 Secret endpoint；`FASTCALL_SIP_CREDENTIALS_JSON` 只进入 FreeSWITCH。显式空 inventory 会拒绝启动，不能用它绕过生产 Gateway 门禁。
 
 ### 4. 启动
 
@@ -291,17 +294,17 @@ WSS、7443 和单个测试账号随 SIP 能力常开，但不是生产用户入�
 
 ## 当前边界
 
-- 当前目标是单副本、可控并发的小规模部署，不包含多租户、预测式外呼、多 Adapter ownership 或多活高可用。
+- 当前目标是单副本、可控并发的小规模部署，支持单 Organization 多 Tenant，不包含多 Organization、预测式外呼、多 Adapter ownership 或多活高可用。
 - Console 已覆盖任务查看与控制、Call/Agent 分析；任务创建及名单导入目前主要通过 Open API。
 
 **近期新增能力（2026-11）**：
 
 - 控制台新建任务向导（`/tasks/new`）：导入 CSV/XLSX 工单（模板下载、全文件预检、带行号错误清单、重复检测）、选择已发布机器人、设定发起/结束时间、创建后手动启动；创建与导入为单事务。
-- 控制台账号管理（仅 owner）：邀请账号、角色分配（owner/admin/operator/viewer）、停用/启用、重置密码（随机新密码仅显示一次）；角色变更与停用即时撤销会话。
+- 控制台账号与 Tenant 管理（仅 owner）：创建未分配账号、创建并加入、显式分配/转移、停用/启用、重置密码（随机新密码仅显示一次）；普通账号同一时间仅一个 active Tenant 和一个角色，角色变更与转移即时撤销会话。
 - 任务生命周期兜底：完成扫描、deadline drain+grace 强制收工、在途卡死通话的两阶段看门狗（版本化挂断指令 + Adapter 状态栅栏与行锁）。
 - 能力目录：火山引擎 43 个 TTS 音色与 5 个 ASR 语种纳入应用管理校验。
 - 控制台新增应用复制、统一下拉组件、面包屑返回与左下角退出登录。
-- 仅支持全新数据库或已处于当前结构的数据库，不提供历史自动迁移。
+- 全新数据库使用当前 SQL 快照；前 Tenant 与单身份旧库提供显式一次性升级脚本，不在服务启动时自动迁移。
 - Collection Agent 使用由 Compose 构建的镜像或外部实例；Provider 的实际可用性仍需在目标环境验证。
 
 ## 许可证

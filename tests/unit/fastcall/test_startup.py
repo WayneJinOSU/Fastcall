@@ -103,6 +103,19 @@ class FakeDialect:
     name = "mysql"
 
 
+class FakeResult:
+    def __init__(self, statement):
+        self.statement = str(statement)
+
+    def scalar_one_or_none(self):
+        if "GENERATION_EXPRESSION" in self.statement:
+            return "case when `status` = 'active' then `user_id` else NULL end"
+        return "STORED GENERATED"
+
+    def scalar_one(self):
+        return 0
+
+
 class FakeConnection:
     def __enter__(self):
         return self
@@ -111,7 +124,7 @@ class FakeConnection:
         return None
 
     def execute(self, statement):
-        return None
+        return FakeResult(statement)
 
 
 class FakeEngine:
@@ -132,7 +145,9 @@ class SchemaStartupTests(unittest.TestCase):
     def test_missing_required_columns_are_rejected(self):
         database = Database(FakeEngine(), None)
         tables = [
-            "robot_app", "robot_app_version", "robot_release",
+            "organization", "tenant", "organization_membership", "tenant_membership",
+            "api_credential", "webhook_credential", "sip_trunk", "tenant_trunk_grant",
+            "sip_trunk_health", "robot_app", "robot_app_version", "robot_release",
             "robot_config_audit_log", "outbound_task", "task_contact",
             "outbound_call", "call_event", "call_blacklist", "webhook_delivery",
             "scheduler_state", "outbound_call_analysis", "console_user",
@@ -146,20 +161,29 @@ class SchemaStartupTests(unittest.TestCase):
     def test_complete_mysql_schema_is_accepted(self):
         database = Database(FakeEngine(), None)
         tables = [
-            "robot_app", "robot_app_version", "robot_release",
+            "organization", "tenant", "organization_membership", "tenant_membership",
+            "api_credential", "webhook_credential", "sip_trunk", "tenant_trunk_grant",
+            "sip_trunk_health", "robot_app", "robot_app_version", "robot_release",
             "robot_config_audit_log", "outbound_task", "task_contact",
             "outbound_call", "call_event", "call_blacklist", "webhook_delivery",
             "scheduler_state", "outbound_call_analysis", "console_user",
         ]
         columns = {
             "origin", "mock_browser_uuid", "claim_generation", "dial_phase",
-            "business_result",
+            "organization_id", "tenant_id", "trunk_id", "failover_from_call_id",
+            "route_attempt_no", "failover_reason", "raw_sip_status",
+            "pending_failover_from_call_id", "business_result", "active_user_id",
+            "token_ciphertext", "token_key_version", "token_suffix", "active_main_tenant_id",
             "email", "password_hash", "display_name", "role", "status", "auth_version", "id", "created_at", "updated_at",
         }
         with patch("fastcall.infrastructure.database.inspect") as inspector:
             inspector.return_value.get_table_names.return_value = tables
             inspector.return_value.get_columns.side_effect = lambda table: [
                 {"name": name} for name in columns
+            ]
+            inspector.return_value.get_indexes.return_value = [
+                {"name": "uq_tenant_membership_active_user", "unique": True, "column_names": ["active_user_id"]},
+                {"name": "uq_api_credential_active_main", "unique": True, "column_names": ["active_main_tenant_id"]},
             ]
             database.verify()
 

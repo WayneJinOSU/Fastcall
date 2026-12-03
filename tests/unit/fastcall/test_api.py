@@ -10,7 +10,7 @@ from fastcall.infrastructure.unit_of_work import SqlAlchemyUnitOfWork
 from fastcall.main import create_app
 from fastcall.settings import Settings
 
-from tests.unit.fastcall.fixtures import valid_config
+from tests.unit.fastcall.fixtures import seed_primary_credential, valid_config
 
 
 class ApiTests(unittest.TestCase):
@@ -30,6 +30,9 @@ class ApiTests(unittest.TestCase):
             validate_startup=False,
         )
         self.client = TestClient(app)
+        seed_uow = SqlAlchemyUnitOfWork(self.sessions())
+        seed_primary_credential(seed_uow)
+        seed_uow.close()
         self.management = {"Authorization": "Bearer management-token", "X-Actor-Id": "user-1"}
         self.resolve = {"Authorization": "Bearer resolve-token"}
 

@@ -129,7 +129,9 @@ class CallCheckUseCase:
                 "evidence_ref": request["evidence_ref"], "changed_at": isoformat(now),
             }
             self.uow.webhook_deliveries.enqueue(WebhookDeliveryRecord(
-                id=new_id("wh"), event_id=f"contact.result_changed:{contact.id}:{contact.result_revision}",
+                id=new_id("wh"),
+                organization_id=task.organization_id, tenant_id=task.tenant_id,
+                event_id=f"contact.result_changed:{contact.id}:{contact.result_revision}",
                 aggregate_type="contact", aggregate_id=contact.id,
                 aggregate_revision=contact.result_revision, task_id=task.id,
                 contact_id=contact.id, call_id=call_id, event_type="contact.result_changed",

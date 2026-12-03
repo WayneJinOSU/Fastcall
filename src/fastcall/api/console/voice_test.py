@@ -33,6 +33,7 @@ def create_voice_test_session(
         uow,
         ValidateConfigUseCase(request.app.state.catalog),
         request.app.state.voice_test_sessions,
+        session.scope,
     ).create(app_id, payload.draft_revision, payload.variables, session.actor)
 
 
@@ -87,7 +88,8 @@ async def voice_test_websocket(websocket: WebSocket, session_id: str, ticket: st
     uow = websocket.app.state.uow_factory()
     try:
         console = authenticate_token(
-            websocket.cookies.get(COOKIE_NAME, ""), uow, settings.console_session_secret
+            websocket.cookies.get(COOKIE_NAME, ""), uow, settings.console_session_secret,
+            settings.tenant_rbac_enabled,
         )
     finally:
         uow.close()
@@ -97,7 +99,9 @@ async def voice_test_websocket(websocket: WebSocket, session_id: str, ticket: st
     agent = None
     tasks = []
     try:
-        session = store.claim(session_id, ticket, console.actor)
+        session = store.claim(
+            session_id, ticket, console.actor, console.tenant_id
+        )
         try:
             agent = await websockets.connect(
                 settings.collection_agent_ws_url,

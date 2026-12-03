@@ -26,10 +26,11 @@ class SqlAlchemyCallResultRepository:
         failure_code=None, failure_message=None, termination_reason=None,
         answered_by_human=None, session_failed=False, retry_at=None,
         raw_hangup_cause=None, expected_state_version=None, reviewed_by=None,
-        review_evidence_ref=None, review_note=None,
+        review_evidence_ref=None, review_note=None, raw_sip_status=None,
+        failover_reason=None, contact_only=False,
     ):
         task, contact, call = self.aggregate._lock_aggregate(
-            call_id, allow_terminal_task=True
+            call_id, allow_terminal_task=True, allow_pending_failover=contact_only
         )
         target = CallStatus(target)
         contact_target = ContactStatus(contact_target)
@@ -43,9 +44,20 @@ class SqlAlchemyCallResultRepository:
             raise RobotConfigError("STALE_CLAIM_GENERATION", "Claim generation is not current")
         if expected_state_version is not None and call.state_version != expected_state_version:
             raise RobotConfigError("STATE_VERSION_CONFLICT", "Call state version does not match")
-        validate_call_transition(call.status, target)
+        if not contact_only:
+            validate_call_transition(call.status, target)
         validate_contact_transition(contact.status, contact_target)
-        if contact.active_call_id != call_id:
+        if contact_only:
+            if (
+                call.status not in {CallStatus.SUCCEEDED.value, CallStatus.FAILED.value, CallStatus.CANCELLED.value}
+                or contact.status != ContactStatus.PENDING_FAILOVER.value
+                or contact.pending_failover_from_call_id != call_id
+                or contact.active_call_id is not None
+            ):
+                raise RobotConfigError(
+                    "INVALID_FAILOVER_CONTINUATION", "Contact has no matching pending failover"
+                )
+        elif contact.active_call_id != call_id:
             raise RobotConfigError("ACTIVE_CALL_MISMATCH", "Contact active_call_id does not match")
         duration = None
         if call.answered_at is not None:
@@ -68,7 +80,12 @@ class SqlAlchemyCallResultRepository:
         }
         if session_failed:
             values["session_state"] = SessionState.FAILED.value
-        _compare_and_set(
+        if raw_sip_status is not None:
+            values["raw_sip_status"] = raw_sip_status
+        if failover_reason is not None:
+            values["failover_reason"] = failover_reason
+        if not contact_only:
+            _compare_and_set(
             self.session,
             OutboundCallModel,
             call_id,
@@ -90,6 +107,10 @@ class SqlAlchemyCallResultRepository:
             "last_error_code": failure_code,
             "updated_at": now,
         }
+        if contact_target == ContactStatus.PENDING_FAILOVER:
+            contact_values["pending_failover_from_call_id"] = call_id
+        elif contact.status == ContactStatus.PENDING_FAILOVER.value or contact_only:
+            contact_values["pending_failover_from_call_id"] = None
         if retry_at is not None:
             contact_values["retry_count"] = contact.retry_count + 1
         if contact_target in TERMINAL_CONTACT_STATUSES:
@@ -98,16 +119,21 @@ class SqlAlchemyCallResultRepository:
                 "result_revision": contact.result_revision + 1,
                 "finished_at": contact.finished_at or now,
             })
+        contact_conditions = [TaskContactModel.status == contact.status]
+        if contact_only:
+            contact_conditions.extend([
+                TaskContactModel.active_call_id.is_(None),
+                TaskContactModel.pending_failover_from_call_id == call_id,
+            ])
+        else:
+            contact_conditions.append(TaskContactModel.active_call_id == call_id)
         _compare_and_set(
             self.session,
             TaskContactModel,
             contact.id,
             contact.state_version,
             contact_values,
-            (
-                TaskContactModel.status == contact.status,
-                TaskContactModel.active_call_id == call_id,
-            ),
+            tuple(contact_conditions),
         )
         self.session.flush()
         return {

@@ -138,7 +138,48 @@ class FreeSwitchESL:
         if self.sip_register and not re.search(r"(?im)^\s*State(?:\s*:|\s)\s*REGED\s*$", reply):
             raise ESLError("FreeSWITCH SIP gateway is not registered")
 
-    async def originate(self, call_id, origination_uuid, callee, task_id, contact_id):
+    async def check_telephony_capability(self):
+        connection = ESLConnection(
+            self.commands.host, self.commands.port, self.commands.password,
+            command_timeout=self.commands.command_timeout,
+        )
+        try:
+            await connection.connect()
+            for module in ("mod_audio_stream", "mod_sofia"):
+                response = await connection.command(f"api module_exists {module}")
+                if response.get("Reply-Text", "").strip().lower() != "true":
+                    raise ESLError(f"FreeSWITCH module is unavailable: {module}")
+            return True
+        finally:
+            await connection.close()
+
+    async def probe_gateway(self, gateway, sip_register=True):
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", gateway):
+            raise ESLError("FreeSWITCH SIP gateway name is invalid")
+        connection = ESLConnection(
+            self.commands.host, self.commands.port, self.commands.password,
+            command_timeout=self.commands.command_timeout,
+        )
+        try:
+            await connection.connect()
+            response = await connection.command(f"api sofia status gateway {gateway}")
+            reply = response.get("Reply-Text", "")
+            if "Proxy" not in reply:
+                raise ESLError("FreeSWITCH SIP gateway is unavailable")
+            registered = bool(re.search(r"(?im)^\s*State(?:\s*:|\s)\s*REGED\s*$", reply))
+            if sip_register and not registered:
+                raise ESLError("FreeSWITCH SIP gateway is not registered")
+            return {
+                "registration_state": (
+                    "reged" if registered else "unregistered" if sip_register else "not_applicable"
+                )
+            }
+        finally:
+            await connection.close()
+
+    async def originate(
+        self, call_id, origination_uuid, callee, task_id, contact_id, gateway=None
+    ):
         if self.dial_mode not in {"gateway", "user"}:
             raise ESLError(f"Unsupported FreeSWITCH dial mode: {self.dial_mode}")
         values = [
@@ -150,18 +191,19 @@ class FreeSwitchESL:
             "STREAM_BUFFER_SIZE=20",
             "send_silence_when_idle=-1",
         ]
+        selected_gateway = gateway or self.gateway
         if self.production:
             if self.dial_mode != "gateway":
                 raise ESLError("Production FreeSWITCH dial mode must be gateway")
-            if not self.gateway:
+            if not selected_gateway:
                 raise ESLError("Production FreeSWITCH gateway is required")
-            destination = f"sofia/gateway/{self.gateway}/{callee}"
+            destination = f"sofia/gateway/{selected_gateway}/{callee}"
         elif self.dial_mode == "user":
             destination = f"user/{callee.lstrip('+')}"
-        elif not self.gateway or await self._is_registered(callee):
+        elif not selected_gateway or await self._is_registered(callee):
             destination = f"user/{callee.lstrip('+')}"
         else:
-            destination = f"sofia/gateway/{self.gateway}/{callee}"
+            destination = f"sofia/gateway/{selected_gateway}/{callee}"
         command = f"bgapi originate {{{','.join(values)}}}{destination} &park()"
         response = await self.commands.command(command)
         reply = response.get("Reply-Text", "")

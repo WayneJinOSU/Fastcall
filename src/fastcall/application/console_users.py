@@ -2,6 +2,8 @@ import secrets
 import threading
 import time
 
+from sqlalchemy.exc import IntegrityError
+
 from fastcall.domain.passwords import (
     generate_password,
     hash_password,
@@ -39,14 +41,42 @@ def user_view(user):
 
 
 class ConsoleUsersUseCase:
-    def __init__(self, uow, clock=utcnow):
+    def __init__(self, uow, clock=utcnow, organization_id=None):
         self.uow = uow
         self.clock = clock
+        self.organization_id = organization_id
 
     def list_users(self):
-        return [user_view(user) for user in self.uow.console_users.list()]
+        result = []
+        for user in self.uow.console_users.list():
+            item = user_view(user)
+            if self.organization_id is not None:
+                owner = self.uow.tenants.get_organization_membership(
+                    self.organization_id, user.id
+                )
+                membership = self.uow.tenants.get_active_tenant_membership(user.id)
+                item["organization_role"] = (
+                    "owner" if owner is not None and owner.status == "active" else None
+                )
+                item["membership"] = None
+                if membership is not None:
+                    tenant = self.uow.tenants.get_tenant(membership.tenant_id)
+                    item["membership"] = {
+                        "tenant_id": membership.tenant_id,
+                        "code": tenant.code if tenant is not None else None,
+                        "name": tenant.name if tenant is not None else None,
+                        "role": membership.role,
+                    }
+            result.append(item)
+        return result
 
-    def invite(self, email, display_name, role, actor):
+    def create_user(self, email, display_name, role, actor, commit=True):
+        return self._create_user(email, display_name, role, actor, "user.create", commit)
+
+    def invite(self, email, display_name, role, actor, commit=True):
+        return self._create_user(email, display_name, role, actor, "user.invite", commit)
+
+    def _create_user(self, email, display_name, role, actor, audit_action, commit=True):
         email = normalize_email(email)
         display_name = (display_name or "").strip()
         if not email or "@" not in email or len(email) > 255:
@@ -66,20 +96,42 @@ class ConsoleUsersUseCase:
         )
         try:
             self.uow.console_users.add(user)
-            _audit(self.uow, actor, "user.invite", user.id, {"email": email, "role": role})
-            self.uow.commit()
+            _audit(self.uow, actor, audit_action, user.id, {"email": email, "role": role})
+            if commit:
+                self.uow.commit()
+        except IntegrityError as error:
+            if commit:
+                self.uow.rollback()
+            raise RobotConfigError("USER_EXISTS", "该邮箱已存在") from error
         except Exception:
-            self.uow.rollback()
+            if commit:
+                self.uow.rollback()
             raise
         return {"user": user_view(user), "initial_password": password}
 
     def _get_mutable(self, user_id):
+        if self.organization_id is not None:
+            self.uow.tenants.get_organization_for_update(self.organization_id)
         user = self.uow.console_users.get_for_update(user_id)
         if user is None:
             raise RobotConfigError("USER_NOT_FOUND", "用户不存在")
         return user
 
     def _protect_last_owner(self, user, target_role=None, target_status=None):
+        if self.organization_id is not None:
+            disabling = target_status is not None and target_status != "active"
+            if not disabling:
+                return
+            membership = self.uow.tenants.get_organization_membership(
+                self.organization_id, user.id
+            )
+            if membership is None or membership.status != "active":
+                return
+            if self.uow.tenants.count_active_organization_owners(
+                self.organization_id, for_update=True
+            ) <= 1:
+                raise RobotConfigError("LAST_OWNER", "不能停用最后一名 Organization owner")
+            return
         if user.role != "owner" or user.status != "active":
             return
         demoting = target_role is not None and target_role != "owner"
@@ -191,11 +243,11 @@ class LoginRateLimiter:
             self._failures.pop(key, None)
 
 
-def seed_console_owner(settings, uow):
+def seed_console_owner(settings, uow, require_legacy_owner=True):
     """空表时把环境变量管理员迁为首位 owner（幂等）；非空表必须有 active owner。"""
     users = uow.console_users.list()
     if users:
-        if uow.console_users.count_active_owners() == 0:
+        if require_legacy_owner and uow.console_users.count_active_owners() == 0:
             raise RuntimeError("Console 用户表中没有 active owner，启动失败")
         return
     actor = settings.console_admin_actor_id

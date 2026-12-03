@@ -1,11 +1,20 @@
 import { api } from '../../api/client';
 
+export interface TenantMembershipView {
+  tenant_id: string;
+  code: string;
+  name: string;
+  role: string;
+}
+
 export interface ConsoleUser {
   user_id: string;
   email: string;
   display_name: string;
   role: string;
   status: string;
+  organization_role?: string | null;
+  membership?: TenantMembershipView | null;
   created_at: string;
   updated_at: string;
 }
@@ -20,24 +29,22 @@ export function listUsers() {
   return api<{ items: ConsoleUser[] }>('/users');
 }
 
-export function inviteUser(email: string, displayName: string, role: string) {
-  return api<PasswordResult>('/users/invite', {
+export function createUser(email: string, displayName: string) {
+  return api<PasswordResult>('/users', {
     method: 'POST',
-    body: JSON.stringify({ email, display_name: displayName, role }),
+    body: JSON.stringify({ email, display_name: displayName }),
   });
 }
 
-export function changeUserRole(userId: string, role: string) {
-  return api<ConsoleUser>(`/users/${userId}/role`, {
-    method: 'PUT',
-    body: JSON.stringify({ role }),
+export function transferMembership(userId: string, tenantId: string, role: string) {
+  return api(`/users/${userId}/tenant-membership`, {
+    method: 'PUT', body: JSON.stringify({ tenant_id: tenantId, role }),
   });
 }
 
 export function setUserStatus(userId: string, status: string) {
   return api<ConsoleUser>(`/users/${userId}/status`, {
-    method: 'PUT',
-    body: JSON.stringify({ status }),
+    method: 'PUT', body: JSON.stringify({ status }),
   });
 }
 

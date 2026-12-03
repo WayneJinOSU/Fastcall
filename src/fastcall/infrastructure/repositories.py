@@ -1,6 +1,7 @@
 from sqlalchemy import func, select
 
 from fastcall_core.application.dto import utcnow
+from fastcall_core.domain.tenancy import DEFAULT_TENANT_ID
 
 from fastcall.application.ports import (
     AuditEntry,
@@ -19,7 +20,8 @@ from fastcall_core.infrastructure.orm import (
 
 def _app_record(model):
     return RobotAppRecord(
-        id=model.id, app_code=model.app_code, name=model.name, enabled=model.enabled,
+        id=model.id, organization_id=model.organization_id, tenant_id=model.tenant_id,
+        app_code=model.app_code, name=model.name, enabled=model.enabled,
         draft_json=model.draft_json, draft_revision=model.draft_revision,
         created_at=model.created_at, updated_at=model.updated_at,
     )
@@ -51,25 +53,38 @@ class SqlAlchemyRobotAppRepository:
     def __init__(self, session):
         self.session = session
 
-    def list(self):
+    def list(self, tenant_id=DEFAULT_TENANT_ID):
         models = self.session.execute(
-            select(RobotAppModel).order_by(RobotAppModel.app_code)
+            select(RobotAppModel).where(
+                RobotAppModel.tenant_id == tenant_id,
+            ).order_by(RobotAppModel.app_code)
         ).scalars().all()
         return [_app_record(model) for model in models]
 
-    def get(self, app_id):
-        model = self.session.get(RobotAppModel, app_id)
-        return _app_record(model) if model else None
-
-    def get_for_update(self, app_id):
+    def get(self, app_id, tenant_id=DEFAULT_TENANT_ID):
         model = self.session.execute(
-            select(RobotAppModel).where(RobotAppModel.id == app_id).with_for_update()
+            select(RobotAppModel).where(
+                RobotAppModel.id == app_id,
+                RobotAppModel.tenant_id == tenant_id,
+            )
         ).scalar_one_or_none()
         return _app_record(model) if model else None
 
-    def get_by_code(self, app_code):
+    def get_for_update(self, app_id, tenant_id=DEFAULT_TENANT_ID):
         model = self.session.execute(
-            select(RobotAppModel).where(RobotAppModel.app_code == app_code)
+            select(RobotAppModel).where(
+                RobotAppModel.id == app_id,
+                RobotAppModel.tenant_id == tenant_id,
+            ).with_for_update()
+        ).scalar_one_or_none()
+        return _app_record(model) if model else None
+
+    def get_by_code(self, app_code, tenant_id=DEFAULT_TENANT_ID):
+        model = self.session.execute(
+            select(RobotAppModel).where(
+                RobotAppModel.app_code == app_code,
+                RobotAppModel.tenant_id == tenant_id,
+            )
         ).scalar_one_or_none()
         return _app_record(model) if model else None
 
@@ -78,7 +93,12 @@ class SqlAlchemyRobotAppRepository:
         self.session.flush()
 
     def save(self, record):
-        model = self.session.get(RobotAppModel, record.id)
+        model = self.session.execute(
+            select(RobotAppModel).where(
+                RobotAppModel.id == record.id,
+                RobotAppModel.tenant_id == record.tenant_id,
+            )
+        ).scalar_one()
         for field in ("name", "enabled", "draft_json", "draft_revision", "updated_at"):
             setattr(model, field, getattr(record, field))
         self.session.flush()

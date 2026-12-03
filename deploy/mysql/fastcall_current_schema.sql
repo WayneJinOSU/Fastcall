@@ -1,8 +1,95 @@
 -- Fast-Call current schema for a new MySQL database.
 SET NAMES utf8mb4;
 
+CREATE TABLE IF NOT EXISTS `organization` (
+  `id` varchar(40) NOT NULL,
+  `code` varchar(128) NOT NULL,
+  `name` varchar(255) NOT NULL,
+  `status` varchar(16) NOT NULL,
+  `created_at` datetime NOT NULL,
+  `updated_at` datetime NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_organization_code` (`code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS `tenant` (
+  `id` varchar(40) NOT NULL,
+  `organization_id` varchar(40) NOT NULL,
+  `code` varchar(128) NOT NULL,
+  `name` varchar(255) NOT NULL,
+  `status` varchar(16) NOT NULL,
+  `created_at` datetime NOT NULL,
+  `updated_at` datetime NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_tenant_org_code` (`organization_id`,`code`),
+  KEY `ix_tenant_org_status` (`organization_id`,`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS `organization_membership` (
+  `id` varchar(40) NOT NULL,
+  `organization_id` varchar(40) NOT NULL,
+  `user_id` varchar(40) NOT NULL,
+  `role` varchar(16) NOT NULL,
+  `status` varchar(16) NOT NULL,
+  `created_at` datetime NOT NULL,
+  `updated_at` datetime NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_org_membership_user` (`organization_id`,`user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS `tenant_membership` (
+  `id` varchar(40) NOT NULL,
+  `tenant_id` varchar(40) NOT NULL,
+  `user_id` varchar(40) NOT NULL,
+  `role` varchar(16) NOT NULL,
+  `status` varchar(16) NOT NULL,
+  `created_at` datetime NOT NULL,
+  `updated_at` datetime NOT NULL,
+  `active_user_id` varchar(40) GENERATED ALWAYS AS (case when `status` = 'active' then `user_id` else NULL end) STORED,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_tenant_membership_user` (`tenant_id`,`user_id`),
+  UNIQUE KEY `uq_tenant_membership_active_user` (`active_user_id`),
+  KEY `ix_tenant_membership_user` (`user_id`,`status`,`tenant_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS `api_credential` (
+  `id` varchar(40) NOT NULL,
+  `tenant_id` varchar(40) NOT NULL,
+  `kind` varchar(32) NOT NULL,
+  `name` varchar(255) NOT NULL,
+  `token_hash` varchar(64) NOT NULL,
+  `lookup_prefix` varchar(32) NOT NULL,
+  `status` varchar(16) NOT NULL,
+  `created_at` datetime NOT NULL,
+  `expires_at` datetime DEFAULT NULL,
+  `last_used_at` datetime DEFAULT NULL,
+  `created_by` varchar(128) NOT NULL,
+  `token_ciphertext` blob DEFAULT NULL,
+  `token_key_version` varchar(64) DEFAULT NULL,
+  `token_suffix` varchar(8) DEFAULT NULL,
+  `active_main_tenant_id` varchar(40) GENERATED ALWAYS AS (case when `kind` = 'tenant' and `status` = 'active' then `tenant_id` else NULL end) STORED,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_api_credential_hash` (`token_hash`),
+  UNIQUE KEY `uq_api_credential_active_main` (`active_main_tenant_id`),
+  KEY `ix_api_credential_tenant` (`tenant_id`,`kind`,`status`),
+  KEY `ix_api_credential_lookup` (`lookup_prefix`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS `webhook_credential` (
+  `id` varchar(40) NOT NULL,
+  `tenant_id` varchar(40) NOT NULL,
+  `secret_ref` varchar(255) NOT NULL,
+  `status` varchar(16) NOT NULL,
+  `created_at` datetime NOT NULL,
+  `updated_at` datetime NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_webhook_credential_ref` (`secret_ref`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
 CREATE TABLE IF NOT EXISTS `robot_app` (
   `id` varchar(40) NOT NULL,
+  `organization_id` varchar(40) NOT NULL DEFAULT 'org_default',
+  `tenant_id` varchar(40) NOT NULL DEFAULT 'tenant_default',
   `app_code` varchar(128) NOT NULL,
   `name` varchar(255) NOT NULL,
   `enabled` tinyint(1) NOT NULL,
@@ -11,7 +98,7 @@ CREATE TABLE IF NOT EXISTS `robot_app` (
   `created_at` datetime NOT NULL,
   `updated_at` datetime NOT NULL,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `app_code` (`app_code`)
+  UNIQUE KEY `uq_robot_app_tenant_code` (`tenant_id`,`app_code`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS `robot_app_version` (
@@ -65,6 +152,8 @@ CREATE TABLE IF NOT EXISTS `robot_config_audit_log` (
 
 CREATE TABLE IF NOT EXISTS `outbound_task` (
   `id` varchar(40) NOT NULL,
+  `organization_id` varchar(40) NOT NULL DEFAULT 'org_default',
+  `tenant_id` varchar(40) NOT NULL DEFAULT 'tenant_default',
   `customer_task_id` varchar(128) NOT NULL,
   `name` varchar(255) NOT NULL,
   `robot_app_id` varchar(40) DEFAULT NULL,
@@ -94,7 +183,8 @@ CREATE TABLE IF NOT EXISTS `outbound_task` (
   `created_by` varchar(128) NOT NULL,
   `origin` varchar(32) NOT NULL DEFAULT 'outbound',
   PRIMARY KEY (`id`),
-  UNIQUE KEY `customer_task_id` (`customer_task_id`),
+  UNIQUE KEY `uq_task_tenant_customer_id` (`tenant_id`,`customer_task_id`),
+  KEY `ix_task_tenant_status` (`tenant_id`,`status`,`created_at`),
   KEY `robot_app_id` (`robot_app_id`),
   KEY `robot_version_id` (`robot_version_id`),
   CONSTRAINT `outbound_task_ibfk_1` FOREIGN KEY (`robot_app_id`) REFERENCES `robot_app` (`id`),
@@ -103,6 +193,8 @@ CREATE TABLE IF NOT EXISTS `outbound_task` (
 
 CREATE TABLE IF NOT EXISTS `task_contact` (
   `id` varchar(40) NOT NULL,
+  `organization_id` varchar(40) NOT NULL DEFAULT 'org_default',
+  `tenant_id` varchar(40) NOT NULL DEFAULT 'tenant_default',
   `task_id` varchar(40) NOT NULL,
   `customer_contact_id` varchar(128) NOT NULL,
   `import_seq` bigint NOT NULL,
@@ -115,6 +207,7 @@ CREATE TABLE IF NOT EXISTS `task_contact` (
   `status` varchar(32) NOT NULL,
   `retry_count` int NOT NULL,
   `active_call_id` varchar(40) DEFAULT NULL,
+  `pending_failover_from_call_id` varchar(40) DEFAULT NULL,
   `next_call_at` datetime DEFAULT NULL,
   `final_result_code` varchar(64) DEFAULT NULL,
   `last_error_code` varchar(64) DEFAULT NULL,
@@ -135,8 +228,14 @@ CREATE TABLE IF NOT EXISTS `task_contact` (
 
 CREATE TABLE IF NOT EXISTS `outbound_call` (
   `id` varchar(40) NOT NULL,
+  `organization_id` varchar(40) NOT NULL DEFAULT 'org_default',
+  `tenant_id` varchar(40) NOT NULL DEFAULT 'tenant_default',
   `task_id` varchar(40) NOT NULL,
   `contact_id` varchar(40) NOT NULL,
+  `trunk_id` varchar(40) DEFAULT NULL,
+  `failover_from_call_id` varchar(40) DEFAULT NULL,
+  `route_attempt_no` int NOT NULL DEFAULT 1,
+  `failover_reason` varchar(64) DEFAULT NULL,
   `call_no` int NOT NULL,
   `status` varchar(32) NOT NULL,
   `result_code` varchar(64) DEFAULT NULL,
@@ -156,6 +255,7 @@ CREATE TABLE IF NOT EXISTS `outbound_call` (
   `check_deadline_at` datetime DEFAULT NULL,
   `answered_by_human` tinyint(1) DEFAULT NULL,
   `raw_hangup_cause` varchar(64) DEFAULT NULL,
+  `raw_sip_status` varchar(3) DEFAULT NULL,
   `hangup_source` varchar(64) DEFAULT NULL,
   `failure_code` varchar(64) DEFAULT NULL,
   `failure_message` varchar(1024) DEFAULT NULL,
@@ -177,10 +277,15 @@ CREATE TABLE IF NOT EXISTS `outbound_call` (
   UNIQUE KEY `uq_call_contact_no` (`contact_id`,`call_no`),
   UNIQUE KEY `uq_call_origination_uuid` (`origination_uuid`),
   UNIQUE KEY `uq_call_freeswitch_uuid` (`freeswitch_uuid`),
+  UNIQUE KEY `uq_call_failover_parent` (`failover_from_call_id`),
+  CONSTRAINT `ck_call_route_attempt` CHECK ((`route_attempt_no` IN (1,2))),
   KEY `robot_version_id` (`robot_version_id`),
   KEY `ix_call_status` (`status`),
   KEY `ix_call_task_status` (`task_id`,`status`),
   KEY `ix_call_contact_no` (`contact_id`,`call_no`),
+  KEY `ix_call_tenant_trunk_status` (`tenant_id`,`trunk_id`,`status`,`created_at`),
+  KEY `ix_call_trunk_status` (`trunk_id`,`status`,`created_at`),
+  KEY `ix_call_tenant_status` (`tenant_id`,`status`,`created_at`),
   CONSTRAINT `outbound_call_ibfk_1` FOREIGN KEY (`task_id`) REFERENCES `outbound_task` (`id`),
   CONSTRAINT `outbound_call_ibfk_2` FOREIGN KEY (`contact_id`) REFERENCES `task_contact` (`id`),
   CONSTRAINT `outbound_call_ibfk_3` FOREIGN KEY (`robot_version_id`) REFERENCES `robot_app_version` (`id`)
@@ -219,6 +324,8 @@ CREATE TABLE IF NOT EXISTS `call_event` (
 
 CREATE TABLE IF NOT EXISTS `call_blacklist` (
   `id` varchar(40) NOT NULL,
+  `organization_id` varchar(40) NOT NULL DEFAULT 'org_default',
+  `tenant_id` varchar(40) DEFAULT NULL,
   `phone_ciphertext` blob NOT NULL,
   `encryption_key_version` varchar(64) NOT NULL,
   `phone_hmac` varchar(64) NOT NULL,
@@ -236,6 +343,8 @@ CREATE TABLE IF NOT EXISTS `call_blacklist` (
 
 CREATE TABLE IF NOT EXISTS `webhook_delivery` (
   `id` varchar(40) NOT NULL,
+  `organization_id` varchar(40) NOT NULL DEFAULT 'org_default',
+  `tenant_id` varchar(40) NOT NULL DEFAULT 'tenant_default',
   `event_id` varchar(255) NOT NULL,
   `aggregate_type` varchar(32) NOT NULL,
   `aggregate_id` varchar(40) NOT NULL,
@@ -268,12 +377,76 @@ CREATE TABLE IF NOT EXISTS `webhook_delivery` (
   CONSTRAINT `webhook_delivery_ibfk_3` FOREIGN KEY (`call_id`) REFERENCES `outbound_call` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
+CREATE TABLE IF NOT EXISTS `sip_trunk` (
+  `id` varchar(40) NOT NULL,
+  `organization_id` varchar(40) NOT NULL,
+  `code` varchar(128) NOT NULL,
+  `display_name` varchar(255) NOT NULL,
+  `provider` varchar(128) NOT NULL,
+  `destination_prefix` varchar(32) NOT NULL,
+  `admin_status` varchar(16) NOT NULL,
+  `max_concurrent_calls` int NOT NULL,
+  `calls_per_minute` int NOT NULL,
+  `next_dial_at` datetime DEFAULT NULL,
+  `last_dispatched_at` datetime DEFAULT NULL,
+  `state_version` bigint NOT NULL,
+  `created_at` datetime NOT NULL,
+  `updated_at` datetime NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_sip_trunk_code` (`code`),
+  KEY `ix_sip_trunk_org_status` (`organization_id`,`admin_status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS `tenant_trunk_grant` (
+  `id` varchar(40) NOT NULL,
+  `tenant_id` varchar(40) NOT NULL,
+  `trunk_id` varchar(40) NOT NULL,
+  `status` varchar(16) NOT NULL,
+  `max_concurrent_calls` int NOT NULL,
+  `calls_per_minute` int NOT NULL,
+  `next_dial_at` datetime DEFAULT NULL,
+  `last_dispatched_at` datetime DEFAULT NULL,
+  `state_version` bigint NOT NULL,
+  `created_at` datetime NOT NULL,
+  `updated_at` datetime NOT NULL,
+  `created_by` varchar(128) NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_grant_trunk_tenant` (`trunk_id`,`tenant_id`),
+  KEY `ix_grant_tenant_status` (`tenant_id`,`status`,`trunk_id`),
+  CONSTRAINT `grant_trunk_fk` FOREIGN KEY (`trunk_id`) REFERENCES `sip_trunk` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS `sip_trunk_health` (
+  `trunk_id` varchar(40) NOT NULL,
+  `inventory_present` tinyint(1) NOT NULL,
+  `health_state` varchar(16) NOT NULL,
+  `registration_state` varchar(32) NOT NULL,
+  `observed_at` datetime DEFAULT NULL,
+  `last_success_at` datetime DEFAULT NULL,
+  `last_failure_at` datetime DEFAULT NULL,
+  `consecutive_failures` int NOT NULL,
+  `consecutive_successes` int NOT NULL,
+  `last_error_code` varchar(64) DEFAULT NULL,
+  `unhealthy_reason` varchar(32) NOT NULL,
+  `recent_window_started_at` datetime DEFAULT NULL,
+  `recent_technical_failure_count` int NOT NULL,
+  `recent_distinct_failure_call_count` int NOT NULL,
+  `recovering_probe_call_id` varchar(40) DEFAULT NULL,
+  `probe_lease_until` datetime DEFAULT NULL,
+  KEY `ix_health_probe_call` (`recovering_probe_call_id`),
+  PRIMARY KEY (`trunk_id`),
+  CONSTRAINT `health_trunk_fk` FOREIGN KEY (`trunk_id`) REFERENCES `sip_trunk` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
 CREATE TABLE IF NOT EXISTS `scheduler_state` (
   `id` int NOT NULL,
   `next_dial_at` datetime DEFAULT NULL,
   PRIMARY KEY (`id`),
   CONSTRAINT `ck_scheduler_state_singleton` CHECK ((`id` = 1))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+INSERT INTO `scheduler_state` (`id`, `next_dial_at`) VALUES (1, NULL)
+ON DUPLICATE KEY UPDATE `id` = `id`;
 
 CREATE TABLE IF NOT EXISTS `outbound_call_analysis` (
   `id` varchar(40) NOT NULL,

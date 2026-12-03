@@ -1,9 +1,20 @@
+import re
+
 from sqlalchemy import inspect, text
 
 from fastcall_core.infrastructure.database import Database as CoreDatabase
 
 
 REQUIRED_TABLES = {
+    "organization",
+    "tenant",
+    "organization_membership",
+    "tenant_membership",
+    "api_credential",
+    "webhook_credential",
+    "sip_trunk",
+    "tenant_trunk_grant",
+    "sip_trunk_health",
     "robot_app",
     "robot_app_version",
     "robot_release",
@@ -19,10 +30,19 @@ REQUIRED_TABLES = {
     "console_user",
 }
 REQUIRED_COLUMNS = {
-    "outbound_task": {"origin"},
-    "outbound_call": {"mock_browser_uuid", "claim_generation", "dial_phase"},
+    "robot_app": {"organization_id", "tenant_id"},
+    "outbound_task": {"origin", "organization_id", "tenant_id"},
+    "task_contact": {"organization_id", "tenant_id", "pending_failover_from_call_id"},
+    "outbound_call": {
+        "mock_browser_uuid", "claim_generation", "dial_phase", "organization_id", "tenant_id",
+        "trunk_id", "failover_from_call_id", "route_attempt_no", "failover_reason", "raw_sip_status",
+    },
+    "webhook_delivery": {"organization_id", "tenant_id"},
+    "call_blacklist": {"organization_id", "tenant_id"},
     "outbound_call_analysis": {"business_result"},
     "console_user": {"id", "email", "password_hash", "display_name", "role", "status", "auth_version", "created_at", "updated_at"},
+    "tenant_membership": {"active_user_id"},
+    "api_credential": {"token_ciphertext", "token_key_version", "token_suffix", "active_main_tenant_id"},
 }
 
 
@@ -44,3 +64,58 @@ class Database(CoreDatabase):
                     raise RuntimeError(
                         f"Fast-Call schema is missing columns in {table}: {sorted(missing_columns)}"
                     )
+            generated = connection.execute(text("""
+                SELECT EXTRA FROM information_schema.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'tenant_membership'
+                  AND COLUMN_NAME = 'active_user_id'
+            """)).scalar_one_or_none()
+            if generated != "STORED GENERATED":
+                raise RuntimeError("Tenant identity requires stored generated active_user_id")
+            indexes = inspector.get_indexes("tenant_membership")
+            if not any(
+                index["name"] == "uq_tenant_membership_active_user" and index["unique"]
+                and index.get("column_names") == ["active_user_id"]
+                for index in indexes
+            ):
+                raise RuntimeError("Tenant identity requires unique active_user_id index")
+            expression = connection.execute(text("""
+                SELECT GENERATION_EXPRESSION FROM information_schema.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'tenant_membership'
+                  AND COLUMN_NAME = 'active_user_id'
+            """)).scalar_one_or_none()
+            normalized = re.sub(r"[`\s()\\]", "", expression or "").lower()
+            normalized = normalized.replace("_utf8mb4", "")
+            if normalized != "casewhenstatus='active'thenuser_idelsenullend":
+                raise RuntimeError("Tenant identity active_user_id expression is invalid")
+            duplicate_active = connection.execute(text("""
+                SELECT COUNT(*) FROM (
+                    SELECT user_id FROM tenant_membership
+                    WHERE status = 'active' GROUP BY user_id HAVING COUNT(*) > 1
+                ) AS conflicts
+            """)).scalar_one()
+            if duplicate_active:
+                raise RuntimeError("Multiple active Tenant memberships require manual review")
+            owner_member_conflict = connection.execute(text("""
+                SELECT COUNT(*) FROM organization_membership AS o
+                JOIN tenant_membership AS t ON t.user_id = o.user_id
+                WHERE o.status = 'active' AND o.role = 'owner' AND t.status = 'active'
+            """)).scalar_one()
+            if owner_member_conflict:
+                raise RuntimeError("Organization owner and Tenant member conflict requires review")
+            credential_generated = connection.execute(text("""
+                SELECT EXTRA FROM information_schema.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_NAME = 'api_credential'
+                  AND COLUMN_NAME = 'active_main_tenant_id'
+            """)).scalar_one_or_none()
+            if credential_generated != "STORED GENERATED":
+                raise RuntimeError("Primary credential requires stored generated active_main_tenant_id")
+            credential_indexes = inspector.get_indexes("api_credential")
+            if not any(
+                index["name"] == "uq_api_credential_active_main" and index["unique"]
+                and index.get("column_names") == ["active_main_tenant_id"]
+                for index in credential_indexes
+            ):
+                raise RuntimeError("Primary credential requires unique active_main_tenant_id index")

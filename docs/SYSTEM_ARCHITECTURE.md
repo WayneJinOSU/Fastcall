@@ -19,8 +19,10 @@
 - Agent 语音业务与外呼任务控制解耦，双方通过稳定协议协作。
 - 本地减少控制面进程数，生产保留独立故障和部署边界。
 - 默认只要求客户处理 `contact.completed`、`task.completed`、`task.cancelled`。
+- 单 Organization 下支持多 Tenant 隔离；普通账号同一时间只属于一个 Tenant 并只有一个角色，Organization owner 可跨 Tenant 并显式转移账号。Tenant-bound credential、公司级 Trunk 与 Tenant grant 保持独立。
+- 自动选路按目的地、授权、健康、容量和速率固定 Trunk；明确技术故障最多切换一次，并支持熔断与有界恢复探测。
 
-当前不包含多租户、预测式外呼、多活 Scheduler、多 Adapter  ownership、人工坐席扩容或新的消息基础设施。内部结果修订和 Admin review 代码保留，但当前正常客户流程不依赖人工处理。
+当前不包含多 Organization 创建、预测式外呼、多活 Scheduler、多 Adapter ownership、人工坐席扩容或新的消息基础设施。内部结果修订和 Admin review 代码保留，但当前正常客户流程不依赖人工处理。
 
 ## 2. 架构边界
 
@@ -117,10 +119,11 @@ src/
 
 1. Open API 创建任务并导入加密联系人；控制台 `/tasks/new` 向导也支持创建（CSV/XLSX 导入、全文件预检、创建与导入单事务）。
 2. 启动时固定 Robot 精确版本和配置哈希。
-3. Scheduler 选择到期联系人，检查窗口、禁呼、容量和速率，创建 `reserved` Call。
-4. Scheduler 通过内部 API 请求 Adapter dispatch。
-5. Adapter 在同一事务中再次校验状态、容量、禁呼和拨号授权，提交 `dial_requested_at` 后才发送一次 originate。
-6. 授权结果未知或重启时不自动重发，进入核查或按确定事实恢复。
+3. Scheduler 选择到期联系人，在 Tenant 获授权的线路池内检查目的地、窗口、共享/专属禁呼、健康、容量和速率，创建固定 `trunk_id` 的 `reserved` Call。
+4. Scheduler 通过内部 API 请求 Adapter dispatch；Adapter 只能使用该 Call 已固定的 Trunk，不重新搜索线路。
+5. Adapter 在同一事务中再次校验归属、状态、Trunk/grant、健康、容量、禁呼和拨号授权，提交 `dial_requested_at` 后才发送一次 originate。
+6. 授权前确定失败可释放并由 Scheduler 重选；授权后结果未知或重启时不自动重发，进入核查或按确定事实恢复。
+7. 只有结构化原始 Q.850/SIP 白名单证明的明确技术故障才进入一次 `PENDING_FAILOVER`，由 Scheduler 创建唯一子 Call；第二跳不递归，unknown 不换线。
 
 调度器每轮额外执行兜底：完成扫描（无未完成联系人即 completed）、deadline drain+grace（到期停新拨，超过 600s 宽限强制取消）、在途看门狗（按阶段超时，先写版本化挂断指令，超过 grace 仍无终态才强制 `WATCHDOG_TIMEOUT`；Adapter 对看门狗指令做状态栅栏核对，状态已推进则丢弃）。
 
@@ -166,8 +169,10 @@ Fast-Call 当前结构由 `deploy/mysql/fastcall_current_schema.sql` 唯一描�
 
 ## 8. 安全约束
 
-- Open API、Admin、Adapter、Agent 和媒体使用不同凭据。
-- 号码和变量使用带版本认证加密，去重和禁呼使用 keyed HMAC。
+- Open API、Admin、Adapter、Agent 和媒体使用不同凭据；每个 Tenant 最多一个 active 主 Token，同时覆盖 Robot management 与外呼 OpenAPI。Token 哈希用于认证，密文用于 owner/admin 复制，轮换和撤销即时生效。
+- Console Session v3 绑定 active Tenant，并在每次请求重查 Organization/Tenant membership；账号创建与成员授权是两个独立操作。
+- Agent 报表列表、聚合、facet 和记录详情都带 Organization/Tenant/attribution scope；未归属记录只进入 owner 专用核查。
+- 号码和变量使用带版本认证加密，去重和禁呼使用 keyed HMAC；禁呼支持 Organization 共享与 Tenant 专属。
 - Webhook 仅 HTTPS；重新解析并校验全部 IP，连接已验证地址，同时保留 Host/SNI/证书校验。
 - 禁止重定向和环境代理；私网仅按 hostname/CIDR 白名单开放，链路本地与云元数据地址始终拒绝。
 - 重试保持 event ID 和 payload 不变。
@@ -176,7 +181,9 @@ Fast-Call 当前结构由 `deploy/mysql/fastcall_current_schema.sql` 唯一描�
 
 ## 9. 验证与当前证据
 
-截至 2026-11-19 的当前工作区：
+2026-12-03 的 Tenant/Trunk 改造完成目标测试、真实 MySQL、Console 和独立 Docker 双 Tenant 验收，详细结果及容量限制见 [实施与验收记录](TENANT_TRUNK_IMPLEMENTATION.md#16-实施与验收记录2026-12-03)。一小时正式容量门禁没有有效通过结果，真实运营商 SIP/RTP 和 Provider 配额仍为 NO-GO/UNVERIFIED。
+
+以下为 2026-11-19 的历史验证记录：
 
 - Mock Call 运行功能、Console 页面、loopback 媒体和 direct-playback 补丁已移除；历史 `origin=mock_call` 数据、来源过滤和存量字段保留。旧 Mock 验证不再代表当前可用的测试入口。
 - 本次生产 FreeSWITCH 改造后的目标测试 58 项通过，Adapter 61 项、Fast-Call 79 项通过；全量单元测试 301 项通过，既有 Realtime `_observer` 失败 1 项，与基线相同。Compose 配置结构校验、Shell 语法、smoke 内嵌 Python 编译和 `git diff --check` 通过。
@@ -201,7 +208,9 @@ Fast-Call 当前结构由 `deploy/mysql/fastcall_current_schema.sql` 唯一描�
 
 | 数据域 | 所有者 | 核心内容 |
 |---|---|---|
-| Robot Config | `fastcall` | 应用、草稿、不可变版本、Release、审计、能力目录 |
+| Tenant 与授权 | `fastcall` | Organization、Tenant、membership、Session v3、Tenant-bound credential |
+| 线路与授权额度 | `fastcall` / `fastcall_adapter` | 控制面拥有 Trunk/grant；Adapter 独占健康观测，Call 固定 reserve 选路事实 |
+| Robot Config | `fastcall` | 按 Tenant 隔离的应用、草稿、不可变版本、Release、审计、能力目录 |
 | Outbound 任务 | `fastcall` 与 `fastcall_core` | 任务配置、时区窗口、重试策略、客户标识、结果版本 |
 | 联系人与名单 | `fastcall_core` | 加密号码/变量、HMAC、重试、活动 Call、最终结果 |
 | 电话与通道 | `fastcall_adapter` 与 `fastcall_core` | 授权、FreeSWITCH UUID、Session、核查、挂断和原始事实 |
@@ -210,17 +219,17 @@ Fast-Call 当前结构由 `deploy/mysql/fastcall_current_schema.sql` 唯一描�
 | Agent 通话与分析 | `collection_agents` | call_record、call_transcript、call_analysis、Provider 指标 |
 | 业务分析 | `fastcall_core` | `outbound_call_analysis.business_result`，不改变电话技术结果 |
 
-Fast-Call 与 Agent 分别使用 `deploy/mysql/fastcall_current_schema.sql` 和 `agent_current_schema.sql` 描述当前结构，不共享版本表或自动迁移。`outbound_call_analysis` 不覆盖 Agent 旧 `call_analysis`。
+Fast-Call 与 Agent 分别使用 `deploy/mysql/fastcall_current_schema.sql` 和 `agent_current_schema.sql` 描述当前结构，不共享版本表或自动迁移。前 Tenant 旧库分别使用 `fastcall_tenant_upgrade.sql`、`agent_tenant_upgrade.sql` 显式升级；Agent 历史归属再由 `scripts/backfill_agent_tenancy.py` 按可靠 Call 关系回填，不能默认归入某个 Tenant。`outbound_call_analysis` 不覆盖 Agent 旧 `call_analysis`。
 
 ## 12. 基础设施与运维约束
 
 - FreeSWITCH 负责 SIP 注册、拨号、接听、挂机、CDR 和电话音频。统一镜像由 `deploy/freeswitch/Dockerfile` 构建，加载 Sofia 和 `mod_audio_stream`；Mock loopback 与 direct-playback 补丁已移除。`APP_ENV=prod` 的 originate 始终使用 `sofia/gateway/{gateway}/{callee}`，不查询或回退到 SIP App 注册路由；非生产保留显式 user/默认测试路由。
 - 镜像使用 Debian 12 和 SignalWire 官方预编译 FreeSWITCH/Sofia 包，不再从源码编译 PCRE、spandsp、Sofia 或 FreeSWITCH 核心。基础镜像 digest、FreeSWITCH 发布版本 `1.11.4-release-44405182291-795228ad43` 和未打补丁的 `mod-audio-stream` commit `a25fb1fe530ec6a612d321ff04f70be69b1a257c` 固定；构建按当前 amd64/arm64 架构解析该发布版本的唯一官方包并校验架构，也可用 `FREESWITCH_PACKAGE_VERSION` 锁定完整包版本。模块在相同发行版、架构和官方开发包的独立阶段构建。媒体模块需满足 AGPL-3.0 或商业许可。
 - 官方包目录为配置 `/etc/freeswitch`、日志 `/var/log/freeswitch`、DB/state `/var/lib/freeswitch`、模块 `/usr/lib/freeswitch/mod`、PID/runtime `/run/freeswitch`。WSS 证书从只读 `/run/fastcall-wss-certs` 复制到 `/etc/freeswitch/certs`，镜像内保存无敏感信息的完整包清单、架构、模块 commit 和 SHA-256。
-- SIP 是当前唯一电话能力。生产必须启用 SIP，配置 Trunk gateway/host、external IP、ESL 强密码及 `FREESWITCH_DIAL_MODE=gateway`；bootstrap、FreeSWITCH、Fast-Call 和 Adapter 按各自职责执行门禁。本地 SIP 账号和密码由 `FREESWITCH_LOCAL_USER`、`FREESWITCH_LOCAL_PASSWORD` 渲染为唯一的内部测试用户。WSS 常开为 `:7443`，bootstrap 生成与 `FREESWITCH_DOMAIN` 匹配的证书或复用已有公共证书。
+- SIP 是当前唯一电话能力。生产必须启用 SIP，配置旧单 Trunk 或非空 `FASTCALL_SIP_INVENTORY_JSON`、external IP、ESL 强密码及 `FREESWITCH_DIAL_MODE=gateway`；bootstrap、FreeSWITCH、Fast-Call 和 Adapter 按各自职责执行门禁。多 Gateway 共享同一份非 Secret inventory，`FASTCALL_SIP_CREDENTIALS_JSON` 只传 FreeSWITCH。本地 SIP 账号和密码由 `FREESWITCH_LOCAL_USER`、`FREESWITCH_LOCAL_PASSWORD` 渲染为唯一的内部测试用户。WSS 常开为 `:7443`，bootstrap 生成与 `FREESWITCH_DOMAIN` 匹配的证书或复用已有公共证书。
 - 共享的 FreeSWITCH 仓库访问 Token 显式保存在受 Git 跟踪的 `deploy/runtime/signalwire_token`，用于一键安装；启动器读取后将权限修正为 `0600`。终端 `SIGNALWIRE_TOKEN` 可优先覆盖且不写入文件。Token 只通过 Docker BuildKit secret `signalwire_token` 使用，不进入 Dockerfile ARG、服务环境或最终镜像。ESL 必须显式配置非默认强密码，Compose ACL 只允许 Adapter 地址且不向宿主机发布 8021。共享网络命名空间仅属于旧 POC，不是统一镜像的默认拓扑。
 - `scripts/test_freeswitch_image.sh` 是不发布宿主机端口的镜像级冒烟，覆盖生产负向门禁、官方路径、模块、ESL 认证、SIP 配置渲染、WSS/TLS、真实 SIP REGISTER 摘要认证和错误密码拒绝；它不替代真实运营商 SIP/RTP、双向媒体或 Adapter/Agent 全链路验收。
-- Fast-Call 与 Agent schema 均只由 SQL 文件管理：全新空库分别使用 `deploy/mysql/fastcall_current_schema.sql` 和 `agent_current_schema.sql`。Compose 不注册 `fastcall-migrate` 或 `agent-init`，不在服务启动时自动迁移。项目只保留当前 SQL 快照，旧库需在项目外备份并自行完成结构升级。
+- Fast-Call 与 Agent schema 均由 SQL 文件管理：全新空库分别使用 `deploy/mysql/fastcall_current_schema.sql` 和 `agent_current_schema.sql`。Compose 不注册 `fastcall-migrate` 或 `agent-init`，不在服务启动时自动迁移。前 Tenant 旧库在项目外备份后使用对应 `*_tenant_upgrade.sql` 显式升级；这是一次性输入，不是通用迁移框架。
 - Provider 密钥留在各服务部署环境，不进入 Robot 配置 JSON、审计、Webhook 或文档。
 - 本地 `/tmp` 的运行脚本、runtime env、测试 CA 和 HTTPS 接收端只用于验收，不是生产组件。
 - `FASTCALL_DISABLE_SSL_CERT_FILE=1` 仅用于本地 Agent 验收，避免测试 CA 覆盖生产 Provider 证书；Webhook Worker 不通过关闭 TLS/HMAC/私网白名单绕过校验。
@@ -234,5 +243,7 @@ Fast-Call 与 Agent 分别使用 `deploy/mysql/fastcall_current_schema.sql` 和 
 - `FASTCALL_ADAPTER.md` 负责拨号、ESL、媒体、核查和挂断。
 - `FASTCALL_CORE.md` 负责共享领域、状态机、事务和数据契约。
 - `COLLECTION_AGENT.md` 负责 Agent、配置模式和语音业务。
+
+[Tenant 与自适应线路改进记录](TENANT_TRUNK_IMPLEMENTATION.md) 只保存方案、讨论和验收证据，不是当前架构事实源。当前行为直接维护在本总览和四个模块分册中；只有新增独立运行服务或业务模块时才新增分册。生产 GA、真实运营商 SIP/RTP 和 Provider 配额仍为 NO-GO/UNVERIFIED；不得用本地控制面测试替代这些外部证据。
 
 修改接口、状态机、事务或部署边界时，同步更新总览、相关分册和测试。当前行为与未来规划分开描述，验证结论注明覆盖范围，不把跳过或阻塞写成通过。

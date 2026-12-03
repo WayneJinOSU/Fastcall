@@ -12,6 +12,7 @@ from fastcall_core.infrastructure.pinned_version_repository import (
     SqlAlchemyPinnedVersionRepository,
 )
 from fastcall_core.infrastructure.result_repository import SqlAlchemyCallResultRepository
+from fastcall_core.infrastructure.recovery_repository import SqlAlchemyRecoveryProbeRepository
 from fastcall_core.infrastructure.session_repository import SqlAlchemyAgentSessionRepository
 
 
@@ -30,6 +31,7 @@ class SqlAlchemyOutboundUnitOfWork:
         self.results = SqlAlchemyCallResultRepository(session)
         self.analysis = SqlAlchemyCallAnalysisRepository(session)
         self.pinned_versions = SqlAlchemyPinnedVersionRepository(session)
+        self.recovery_probes = SqlAlchemyRecoveryProbeRepository(session)
 
     def commit(self):
         self.session.commit()

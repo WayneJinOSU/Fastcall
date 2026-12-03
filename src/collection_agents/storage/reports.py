@@ -184,6 +184,37 @@ def _safe_technical_config(value):
 
 
 class CallReportRepository:
+    def __init__(
+        self, organization_id=None, tenant_id=None, robot_app_id=None,
+        attribution_status=None,
+    ):
+        self.organization_id = organization_id
+        self.tenant_id = tenant_id
+        self.robot_app_id = robot_app_id
+        self.attribution_status = attribution_status or (
+            "attributed" if tenant_id is not None else None
+        )
+
+    def _scope_where(self):
+        conditions = []
+        params = {}
+        if self.tenant_id is not None:
+            conditions.extend([
+                "organization_id = :scope_organization_id",
+                "tenant_id = :scope_tenant_id",
+            ])
+            params.update({
+                "scope_organization_id": self.organization_id,
+                "scope_tenant_id": self.tenant_id,
+            })
+        if self.robot_app_id:
+            conditions.append("robot_app_id = :scope_robot_app_id")
+            params["scope_robot_app_id"] = self.robot_app_id
+        if self.attribution_status:
+            conditions.append("attribution_status = :scope_attribution_status")
+            params["scope_attribution_status"] = self.attribution_status
+        return conditions, params
+
     def list_records(
         self, *, start_at=None, end_at=None, robot_code=None, bot_mode=None,
         source="all", call_uuid=None, cursor=None, limit=50,
@@ -193,6 +224,12 @@ class CallReportRepository:
         if start_at and end_at and start_at >= end_at:
             raise ValueError("start_at must be before end_at")
         filters = _filters(start_at, end_at, robot_code, bot_mode, source, call_uuid)
+        filters.update({
+            "organization_id": self.organization_id or "",
+            "tenant_id": self.tenant_id or "",
+            "robot_app_id": self.robot_app_id or "",
+            "attribution_status": self.attribution_status or "",
+        })
         where, params = self._where(start_at, end_at, robot_code, bot_mode, source, call_uuid)
         after = _decode_cursor(cursor, filters)
         page_params = dict(params)
@@ -226,7 +263,9 @@ class CallReportRepository:
         }
 
     def get_record(self, record_id):
-        row = MysqlClient.get_one(text("""
+        scope_conditions, scope_params = self._scope_where()
+        scope_sql = "".join(f" AND {condition}" for condition in scope_conditions)
+        row = MysqlClient.get_one(text(f"""
             SELECT id, call_uuid, call_source, claim_generation, bot_mode,
                    robot_code, robot_version_id, task_duration_sec,
                    task_start_time, task_end_time, is_voicemail, technical_config,
@@ -241,8 +280,8 @@ class CallReportRepository:
                    tts_total_output_duration, tts_total_chars,
                    tts_reconnect_count, tts_connection_requests, created_at
             FROM call_record
-            WHERE id = :record_id
-        """), {"record_id": record_id})
+            WHERE id = :record_id{scope_sql}
+        """), {"record_id": record_id, **scope_params})
         if row is None:
             return None
         result = self._list_item(row)
@@ -317,24 +356,28 @@ class CallReportRepository:
         }
 
     def get_facets(self):
-        robots = MysqlClient.get_many(text("""
+        scope_conditions, params = self._scope_where()
+        scope_sql = "".join(f" AND {condition}" for condition in scope_conditions)
+        robots = MysqlClient.get_many(text(f"""
             SELECT DISTINCT robot_code AS value FROM call_record
-            WHERE robot_code IS NOT NULL AND robot_code <> '' ORDER BY robot_code
-        """))
-        modes = MysqlClient.get_many(text("""
+            WHERE robot_code IS NOT NULL AND robot_code <> ''{scope_sql}
+            ORDER BY robot_code
+        """), params)
+        modes = MysqlClient.get_many(text(f"""
             SELECT DISTINCT bot_mode AS value FROM call_record
-            WHERE bot_mode IS NOT NULL AND bot_mode <> '' ORDER BY bot_mode
-        """))
+            WHERE bot_mode IS NOT NULL AND bot_mode <> ''{scope_sql}
+            ORDER BY bot_mode
+        """), params)
         actual_modes = {row["value"] for row in modes}
         return {
             "robot_codes": [row["value"] for row in robots],
             "bot_modes": sorted(actual_modes | {"standard", "realtime", "copilot"}),
         }
 
-    @staticmethod
-    def _where(start_at, end_at, robot_code, bot_mode, source, call_uuid):
+    def _where(self, start_at, end_at, robot_code, bot_mode, source, call_uuid):
         conditions = [] if call_uuid else ["task_start_time IS NOT NULL"]
-        params = {}
+        scope_conditions, params = self._scope_where()
+        conditions.extend(scope_conditions)
         if start_at is not None:
             conditions.append("task_start_time >= :start_ms")
             params["start_ms"] = _epoch_ms(start_at)

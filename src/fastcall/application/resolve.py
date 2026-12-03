@@ -2,18 +2,19 @@ import copy
 
 from fastcall.application.ports import RobotConfigUnitOfWork
 from fastcall_core.domain.errors import RobotConfigError
+from fastcall_core.domain.tenancy import DEFAULT_TENANT_ID
 
 
 class ResolveUseCase:
     def __init__(self, uow: RobotConfigUnitOfWork):
         self.uow = uow
 
-    def execute(self, robot_code):
+    def execute(self, robot_code, tenant_id=DEFAULT_TENANT_ID):
         failure = RobotConfigError(
             "RESOLVE_FAILED",
             "Unable to resolve robot runtime configuration",
         )
-        app = self.uow.apps.get_by_code(robot_code)
+        app = self.uow.apps.get_by_code(robot_code, tenant_id)
         if app is None or not app.enabled:
             raise failure
         release = self.uow.releases.get(app.id)

@@ -12,12 +12,21 @@ REQUIRED_TABLES = {
     "call_event",
     "call_blacklist",
     "webhook_delivery",
+    "sip_trunk",
+    "tenant_trunk_grant",
+    "sip_trunk_health",
     "scheduler_state",
     "outbound_call_analysis",
 }
 REQUIRED_COLUMNS = {
-    "outbound_task": {"origin"},
-    "outbound_call": {"mock_browser_uuid", "claim_generation", "dial_phase"},
+    "outbound_task": {"origin", "organization_id", "tenant_id"},
+    "task_contact": {"organization_id", "tenant_id", "pending_failover_from_call_id"},
+    "outbound_call": {
+        "mock_browser_uuid", "claim_generation", "dial_phase", "organization_id", "tenant_id",
+        "trunk_id", "failover_from_call_id", "route_attempt_no", "failover_reason", "raw_sip_status",
+    },
+    "webhook_delivery": {"organization_id", "tenant_id"},
+    "call_blacklist": {"organization_id", "tenant_id"},
     "outbound_call_analysis": {"business_result"},
 }
 

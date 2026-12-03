@@ -1,5 +1,7 @@
 import { ReactNode } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
+import { TenantSummary } from '../api/types';
+import './AppShell.css';
 
 function Icon({ name }: { name: 'tasks' | 'reports' | 'apps' }) {
   if (name === 'tasks') return <svg viewBox="0 0 24 24" fill="none"><rect x="5" y="3.5" width="14" height="17" rx="2" stroke="currentColor" strokeWidth="1.7"/><path d="M9 8h6M9 12h6M9 16h4" stroke="currentColor" strokeWidth="1.7"/></svg>;
@@ -8,6 +10,10 @@ function Icon({ name }: { name: 'tasks' | 'reports' | 'apps' }) {
 }
 
 function breadcrumb(pathname: string): { label: string; to?: string }[] {
+  if (pathname === '/tenants') return [{ label: '组织管理' }, { label: 'Tenant' }];
+  if (pathname.startsWith('/tenants/')) return [{ label: 'Tenant 管理' }, { label: 'Tenant 设置' }];
+  if (pathname === '/users') return [{ label: '组织管理' }, { label: '全局账号' }];
+  if (pathname === '/trunks') return [{ label: '组织管理' }, { label: 'SIP 线路' }];
   if (pathname.startsWith('/reports/agent')) return [{ label: '技术观测' }, { label: '通话技术分析' }];
   if (pathname.startsWith('/apps/')) return [{ label: 'Robot 应用', to: '/apps' }, { label: '编辑配置' }];
   if (pathname === '/apps') return [{ label: '机器人配置' }, { label: 'Robot 应用' }];
@@ -16,7 +22,17 @@ function breadcrumb(pathname: string): { label: string; to?: string }[] {
   return [{ label: '外呼运营' }, { label: '外呼任务', to: '/tasks' }];
 }
 
-export default function AppShell({ children, actorId, onLogout, role }: { children: ReactNode; actorId: string; onLogout: () => void; role?: string }) {
+export default function AppShell({
+  children, actorId, onLogout, role, tenants = [], activeTenantId, onSwitch,
+}: {
+  children: ReactNode;
+  actorId: string;
+  onLogout: () => void;
+  role?: string;
+  tenants?: TenantSummary[];
+  activeTenantId?: string;
+  onSwitch?: (tenantId: string) => void;
+}) {
   const location = useLocation();
   const crumbs = breadcrumb(location.pathname);
   const navClass = ({ isActive }: { isActive: boolean }) => `nav-item ${isActive ? 'active' : ''}`;
@@ -27,12 +43,16 @@ export default function AppShell({ children, actorId, onLogout, role }: { childr
         <div className="nav-section"><div className="nav-label">外呼运营</div><NavLink className={navClass} to="/tasks"><Icon name="tasks" />外呼任务</NavLink></div>
         <div className="nav-section"><div className="nav-label">技术观测</div><NavLink className={navClass} to="/reports/agent"><Icon name="reports" />通话技术分析</NavLink></div>
         <div className="nav-section"><div className="nav-label">机器人配置</div><NavLink className={navClass} to="/apps"><Icon name="apps" />Robot 应用</NavLink></div>
-        {role === 'owner' && <div className="nav-section"><div className="nav-label">系统管理</div><NavLink className={navClass} to="/users"><Icon name="apps" />账号管理</NavLink></div>}
+        {(role === 'owner' || role === 'admin') && <div className="nav-section"><div className="nav-label">Tenant 管理</div><NavLink className={navClass} to={`/tenants/${activeTenantId}`}><Icon name="apps" />Tenant 设置</NavLink></div>}
+        {role === 'owner' && <div className="nav-section"><div className="nav-label">组织管理</div><NavLink className={navClass} to="/tenants"><Icon name="apps" />Tenant</NavLink><NavLink className={navClass} to="/users"><Icon name="apps" />全局账号</NavLink><NavLink className={navClass} to="/trunks"><Icon name="apps" />SIP 线路</NavLink></div>}
       </nav>
       <div className="sidebar-foot"><span className="avatar">{actorId.slice(0, 1).toUpperCase()}</span><div><div className="workspace-name">{actorId}</div><div className="workspace-role">Fastcall Workspace</div></div><button className="logout-button" aria-label="退出登录" title="退出登录" onClick={onLogout}><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M15 4h4a1.5 1.5 0 0 1 1.5 1.5v13A1.5 1.5 0 0 1 19 20h-4M10 8l-4 4 4 4M6 12h11" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg></button></div>
     </aside>
     <main className="main">
-      <header className="topbar">{crumbs.map((crumb, index) => <span key={crumb.label} className="breadcrumb-item">{index > 0 && <span className="separator">/</span>}{index === crumbs.length - 1 ? <strong>{crumb.label}</strong> : crumb.to ? <Link className="breadcrumb-link" to={crumb.to}>{crumb.label}</Link> : crumb.label}</span>)}<span className="topbar-right">Console</span></header>
+      <header className="topbar">{crumbs.map((crumb, index) => <span key={crumb.label} className="breadcrumb-item">{index > 0 && <span className="separator">/</span>}{index === crumbs.length - 1 ? <strong>{crumb.label}</strong> : crumb.to ? <Link className="breadcrumb-link" to={crumb.to}>{crumb.label}</Link> : crumb.label}</span>)}<span className="topbar-right">
+        {role === 'owner' && tenants.length > 0 && <label className="tenant-switch"><span className="tenant-context-label">当前 Tenant</span><select aria-label="当前团队" value={activeTenantId} onChange={event => onSwitch?.(event.target.value)}>{tenants.map(tenant => <option key={tenant.tenant_id} value={tenant.tenant_id}>{tenant.name}</option>)}</select></label>}
+        {role !== 'owner' && tenants.length > 0 && <div className="tenant-current"><span className="tenant-context-label">当前 Tenant</span><strong>{tenants.find(tenant => tenant.tenant_id === activeTenantId)?.name}</strong></div>}
+      </span></header>
       {children}
     </main>
   </div>;

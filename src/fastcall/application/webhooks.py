@@ -18,6 +18,7 @@ class WebhookWorker:
     def __init__(
         self, uow_factory, sender, secrets, *, max_attempts=10,
         poll_interval_sec=1, clock=utcnow, owner=None, result_changed_enabled=None,
+        require_tenant_credentials=False,
     ):
         self.uow_factory = uow_factory
         self.sender = sender
@@ -27,6 +28,7 @@ class WebhookWorker:
         self.clock = clock
         self.owner = owner or uuid.uuid4().hex
         self.result_changed_enabled = result_changed_enabled or result_changed_events_enabled
+        self.require_tenant_credentials = require_tenant_credentials
 
     @classmethod
     def secrets_from_env(cls):
@@ -51,6 +53,22 @@ class WebhookWorker:
             outcome_uow = self.uow_factory()
             try:
                 task = outcome_uow.tasks.get(delivery.task_id)
+                if (
+                    task is None
+                    or task.organization_id != delivery.organization_id
+                    or task.tenant_id != delivery.tenant_id
+                ):
+                    raise RuntimeError("Webhook delivery ownership mismatch")
+                if self.require_tenant_credentials:
+                    credential = outcome_uow.credentials.get_webhook_by_ref(
+                        task.callback_secret_ref or ""
+                    )
+                    if (
+                        credential is None
+                        or credential.status != "active"
+                        or credential.tenant_id != task.tenant_id
+                    ):
+                        raise RuntimeError("Webhook credential ownership mismatch")
                 secret = self.secrets.get(task.callback_secret_ref or "")
                 if not secret:
                     raise RuntimeError("Webhook secret reference is unavailable")

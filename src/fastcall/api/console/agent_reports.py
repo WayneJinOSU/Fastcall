@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, Query, Request
 
-from fastcall.api.console.auth import console_session
+from fastcall.api.console.auth import console_owner_session, console_session
 
 
 router = APIRouter(prefix="/console/api/v1")
@@ -32,7 +32,7 @@ async def list_agent_call_records(
 ):
     return await request.app.state.agent_report_client.list_records(_filters(
         start_at, end_at, robot_code, bot_mode, call_uuid, cursor, limit
-    ))
+    ), session.scope)
 
 
 @router.get("/agent-call-records/summary")
@@ -46,7 +46,7 @@ async def get_agent_summary(
 ):
     return await request.app.state.agent_report_client.get_summary(_filters(
         start_at, end_at, robot_code, bot_mode
-    ))
+    ), session.scope)
 
 
 @router.get("/agent-call-records/daily")
@@ -60,12 +60,27 @@ async def get_agent_daily(
 ):
     return await request.app.state.agent_report_client.get_daily(_filters(
         start_at, end_at, robot_code, bot_mode
-    ))
+    ), session.scope)
 
 
 @router.get("/agent-call-records/facets")
 async def get_agent_facets(request: Request, session=Depends(console_session)):
-    return await request.app.state.agent_report_client.get_facets()
+    return await request.app.state.agent_report_client.get_facets(session.scope)
+
+
+@router.get("/agent-unassigned-records")
+async def list_unassigned_records(
+    request: Request,
+    attribution_status: str = "unassigned",
+    cursor: str | None = None,
+    limit: int = Query(50, ge=1, le=200),
+    session=Depends(console_owner_session),
+):
+    return await request.app.state.agent_report_client.list_unassigned({
+        "attribution_status": attribution_status,
+        "cursor": cursor,
+        "limit": limit,
+    })
 
 
 @router.get("/agent-call-records/{record_id}")
@@ -74,4 +89,4 @@ async def get_agent_call_record(
     request: Request,
     session=Depends(console_session),
 ):
-    return await request.app.state.agent_report_client.get_record(record_id)
+    return await request.app.state.agent_report_client.get_record(record_id, session.scope)

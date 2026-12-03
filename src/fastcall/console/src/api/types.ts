@@ -94,6 +94,15 @@ export interface ConsoleSession {
   csrf_token: string;
   role?: string;
   display_name?: string;
+  organization_id?: string;
+  tenant_id?: string;
+}
+
+export interface TenantSummary {
+  tenant_id: string;
+  code: string;
+  name: string;
+  status: string;
 }
 
 export interface OutboundCall {

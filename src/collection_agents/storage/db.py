@@ -44,7 +44,8 @@ Session = sessionmaker(engine, expire_on_commit=False)
 # ---------------------------------------------------------------------------
 
 _CALL_RECORD_COLUMNS = (
-    "call_uuid", "call_source", "claim_generation", "bot_mode", "robot_code", "robot_version_id",
+    "call_uuid", "call_source", "claim_generation", "organization_id", "tenant_id",
+    "robot_app_id", "attribution_status", "bot_mode", "robot_code", "robot_version_id",
     "task_duration_sec", "task_start_time", "task_end_time",
     "is_voicemail", "technical_config", "asr_cost", "llm_cost", "tts_cost",
     "total_cost", "asr_model_name", "asr_param_config", "asr_ttfb_list",
@@ -64,6 +65,10 @@ _SQLITE_DDL = [
         call_uuid TEXT,
         call_source TEXT,
         claim_generation INTEGER,
+        organization_id TEXT,
+        tenant_id TEXT,
+        robot_app_id TEXT,
+        attribution_status TEXT NOT NULL DEFAULT 'unassigned',
         bot_mode TEXT,
         robot_code TEXT,
         robot_version_id TEXT,
@@ -174,9 +179,14 @@ def _copy_process_record_rows(conn) -> int:
         return 0
 
     column_sql = ", ".join(columns)
+    select_sql = ", ".join(
+        f"COALESCE(p.{column}, 'legacy_unassigned')"
+        if column == "attribution_status" else f"p.{column}"
+        for column in columns
+    )
     result = conn.execute(text(
         f"INSERT INTO call_record (id, {column_sql}, created_at) "
-        f"SELECT p.id, {', '.join(f'p.{column}' for column in columns)}, "
+        f"SELECT p.id, {select_sql}, "
         f"COALESCE(datetime(p.task_start_time / 1000.0, 'unixepoch'), CURRENT_TIMESTAMP) "
         f"FROM process_record AS p "
         f"WHERE p.id IS NOT NULL "
@@ -209,6 +219,21 @@ def _migrate_sqlite_call_record(conn):
         conn.execute(text("ALTER TABLE call_record ADD COLUMN call_source TEXT"))
     if "claim_generation" not in columns:
         conn.execute(text("ALTER TABLE call_record ADD COLUMN claim_generation INTEGER"))
+    for column in ("organization_id", "tenant_id", "robot_app_id"):
+        if column not in columns:
+            conn.execute(text(f"ALTER TABLE call_record ADD COLUMN {column} TEXT"))
+    if "attribution_status" not in columns:
+        conn.execute(text(
+            "ALTER TABLE call_record ADD COLUMN attribution_status TEXT DEFAULT 'legacy_unassigned'"
+        ))
+    conn.execute(text(
+        "UPDATE call_record SET attribution_status='legacy_unassigned' "
+        "WHERE attribution_status IS NULL"
+    ))
+    conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS idx_call_record_tenant_start "
+        "ON call_record(organization_id, tenant_id, task_start_time, id)"
+    ))
     conn.execute(text(
         "CREATE INDEX IF NOT EXISTS idx_call_record_start_id "
         "ON call_record(task_start_time, id)"

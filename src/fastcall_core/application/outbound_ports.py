@@ -2,6 +2,8 @@ import datetime
 from dataclasses import dataclass
 from typing import Protocol
 
+from fastcall_core.domain.tenancy import DEFAULT_ORGANIZATION_ID, DEFAULT_TENANT_ID
+
 
 @dataclass
 class OutboundTaskRecord:
@@ -34,6 +36,8 @@ class OutboundTaskRecord:
     completed_at: datetime.datetime | None
     created_by: str
     origin: str = "outbound"
+    organization_id: str = DEFAULT_ORGANIZATION_ID
+    tenant_id: str = DEFAULT_TENANT_ID
 
 
 @dataclass
@@ -59,6 +63,9 @@ class TaskContactRecord:
     created_at: datetime.datetime
     updated_at: datetime.datetime
     finished_at: datetime.datetime | None
+    organization_id: str = DEFAULT_ORGANIZATION_ID
+    tenant_id: str = DEFAULT_TENANT_ID
+    pending_failover_from_call_id: str | None = None
 
 
 @dataclass
@@ -102,6 +109,13 @@ class OutboundCallRecord:
     ended_at: datetime.datetime | None
     duration_sec: int | None
     mock_browser_uuid: str | None = None
+    organization_id: str = DEFAULT_ORGANIZATION_ID
+    tenant_id: str = DEFAULT_TENANT_ID
+    trunk_id: str | None = None
+    failover_from_call_id: str | None = None
+    route_attempt_no: int = 1
+    failover_reason: str | None = None
+    raw_sip_status: str | None = None
 
 
 @dataclass
@@ -148,6 +162,8 @@ class WebhookDeliveryRecord:
     last_error: str | None
     delivered_at: datetime.datetime | None
     created_at: datetime.datetime
+    organization_id: str = DEFAULT_ORGANIZATION_ID
+    tenant_id: str = DEFAULT_TENANT_ID
 
 
 class OutboundTaskRepository(Protocol):

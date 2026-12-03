@@ -3,7 +3,7 @@ import datetime
 from sqlalchemy import or_, select
 
 from fastcall_core.domain.errors import RobotConfigError
-from fastcall_core.infrastructure.outbound_orm import WebhookDeliveryModel
+from fastcall_core.infrastructure.outbound_orm import OutboundTaskModel, WebhookDeliveryModel
 
 
 class SqlAlchemyWebhookWorkerRepository:
@@ -70,8 +70,16 @@ class SqlAlchemyWebhookWorkerRepository:
         self.session.flush()
         return model.status
 
-    def reset_failed(self, delivery_id, now):
-        model = self.session.get(WebhookDeliveryModel, delivery_id)
+    def reset_failed(self, delivery_id, now, tenant_id=None):
+        statement = select(WebhookDeliveryModel).join(
+            OutboundTaskModel, OutboundTaskModel.id == WebhookDeliveryModel.task_id
+        ).where(WebhookDeliveryModel.id == delivery_id)
+        if tenant_id is not None:
+            statement = statement.where(
+                WebhookDeliveryModel.tenant_id == tenant_id,
+                OutboundTaskModel.tenant_id == tenant_id,
+            )
+        model = self.session.execute(statement).scalar_one_or_none()
         if model is None:
             raise RobotConfigError("WEBHOOK_DELIVERY_NOT_FOUND", "Webhook delivery not found")
         if model.status != "failed":

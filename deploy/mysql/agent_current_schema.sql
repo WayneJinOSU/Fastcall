@@ -3,6 +3,10 @@ CREATE TABLE IF NOT EXISTS call_record (
     call_uuid VARCHAR(128),
     call_source VARCHAR(32) NULL,
     claim_generation INT NULL,
+    organization_id VARCHAR(40) NULL,
+    tenant_id VARCHAR(40) NULL,
+    robot_app_id VARCHAR(40) NULL,
+    attribution_status VARCHAR(32) NOT NULL DEFAULT 'unassigned',
     bot_mode VARCHAR(32),
     robot_code VARCHAR(128),
     robot_version_id VARCHAR(128) NULL,
@@ -40,7 +44,15 @@ CREATE TABLE IF NOT EXISTS call_record (
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     INDEX idx_call_record_call_uuid (call_uuid),
     INDEX idx_call_record_start_id (task_start_time, id),
-    INDEX idx_call_record_source_start (call_source, task_start_time, id)
+    INDEX idx_call_record_source_start (call_source, task_start_time, id),
+    INDEX idx_call_record_tenant_start (organization_id, tenant_id, task_start_time, id),
+    INDEX idx_call_record_robot_app (tenant_id, robot_app_id),
+    CONSTRAINT ck_call_record_attribution CHECK (
+        (attribution_status = 'attributed'
+            AND organization_id IS NOT NULL AND tenant_id IS NOT NULL AND robot_app_id IS NOT NULL)
+        OR (attribution_status IN ('unassigned', 'legacy_unassigned')
+            AND organization_id IS NULL AND tenant_id IS NULL AND robot_app_id IS NULL)
+    )
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS call_transcript (

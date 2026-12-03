@@ -1,8 +1,11 @@
 import hmac
+from dataclasses import dataclass
 
 from fastapi import Header, Request
 
+from fastcall.application.credentials import authenticate_credential
 from fastcall_core.domain.errors import RobotConfigError
+from fastcall_core.domain.tenancy import TenantScope
 
 
 def _bearer_token(authorization):
@@ -17,21 +20,33 @@ def _check_token(provided, expected):
         raise RobotConfigError("UNAUTHORIZED", "Invalid token")
 
 
+@dataclass(frozen=True)
+class ManagementActor:
+    actor: str
+    scope: TenantScope
+
+
+def _credential_scope(request, token, kind):
+    uow = request.app.state.uow_factory()
+    try:
+        return authenticate_credential(uow, token, kind)
+    finally:
+        uow.close()
+
+
 def management_actor(
     request: Request,
     authorization: str | None = Header(default=None),
     x_actor_id: str | None = Header(default=None),
 ):
-    _check_token(
-        _bearer_token(authorization),
-        request.app.state.settings.management_token,
-    )
+    token = _bearer_token(authorization)
+    scope = _credential_scope(request, token, "management")
     actor = (x_actor_id or "").strip()
     if not actor:
         raise RobotConfigError("ACTOR_REQUIRED", "X-Actor-Id is required")
     if len(actor) > 128:
         raise RobotConfigError("ACTOR_REQUIRED", "X-Actor-Id must not exceed 128 characters")
-    return actor
+    return ManagementActor(actor, scope)
 
 
 def resolve_auth(
@@ -45,7 +60,8 @@ def resolve_auth(
 
 
 def openapi_auth(request: Request, authorization: str | None = Header(default=None)):
-    _check_token(_bearer_token(authorization), request.app.state.settings.openapi_token)
+    token = _bearer_token(authorization)
+    return _credential_scope(request, token, "openapi")
 
 
 def admin_actor(

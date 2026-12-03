@@ -12,6 +12,7 @@ from fastcall_core.domain.errors import RobotConfigError
 from fastcall_core.domain.outbound_tasks import TaskStatus
 from fastcall.domain.phone_numbers import normalize_e164
 from fastcall_core.domain.retry_policy import RetryPolicy
+from fastcall_core.domain.tenancy import DEFAULT_TENANT_SCOPE
 
 
 def _utc(value):
@@ -32,16 +33,23 @@ def _validate_callback(url):
 
 
 class OutboundTasksUseCase:
-    def __init__(self, uow, secret_codec, phone_hmac, clock=utcnow, sip_enabled=True):
+    def __init__(
+        self, uow, secret_codec, phone_hmac, clock=utcnow, sip_enabled=True,
+        scope=DEFAULT_TENANT_SCOPE, require_webhook_credentials=False,
+        require_destination_coverage=False,
+    ):
         self.uow = uow
         self.secret_codec = secret_codec
         self.phone_hmac = phone_hmac
         self.clock = clock
         self.sip_enabled = sip_enabled
+        self.scope = scope
+        self.require_webhook_credentials = require_webhook_credentials
+        self.require_destination_coverage = require_destination_coverage
 
     def create(self, customer_task_id, data, created_by="openapi", commit=True):
         now = self.clock()
-        app = self.uow.apps.get_by_code(data["robot_code"])
+        app = self.uow.apps.get_by_code(data["robot_code"], self.scope.tenant_id)
         if app is None:
             raise RobotConfigError("ROBOT_APP_NOT_FOUND", "Robot application not found")
         start = _utc(data.get("scheduled_start_at"))
@@ -53,6 +61,21 @@ class OutboundTasksUseCase:
         validate_calling_windows(windows, excluded, data["timezone"])
         retry = RetryPolicy.from_dict(data["retry_policy"]).as_dict()
         callback = _validate_callback(data.get("callback_url"))
+        callback_secret_ref = data.get("callback_secret_ref")
+        if self.require_webhook_credentials and callback:
+            if not callback_secret_ref:
+                raise RobotConfigError(
+                    "WEBHOOK_SECRET_REQUIRED", "Callback secret reference is required"
+                )
+            webhook_credential = self.uow.credentials.get_webhook_by_ref(callback_secret_ref)
+            if (
+                webhook_credential is None
+                or webhook_credential.status != "active"
+                or webhook_credential.tenant_id != self.scope.tenant_id
+            ):
+                raise RobotConfigError(
+                    "WEBHOOK_SECRET_REF_INVALID", "Callback secret reference is not available"
+                )
         values = {
             "customer_task_id": customer_task_id,
             "name": data["name"],
@@ -67,9 +90,11 @@ class OutboundTasksUseCase:
             "calls_per_minute": data["calls_per_minute"],
             "retry_policy_json": retry,
             "callback_url": callback,
-            "callback_secret_ref": data.get("callback_secret_ref"),
+            "callback_secret_ref": callback_secret_ref,
         }
-        existing = self.uow.tasks.get_by_customer_id(customer_task_id)
+        existing = self.uow.tasks.get_by_customer_id(
+            customer_task_id, self.scope.tenant_id
+        )
         if existing:
             if all(getattr(existing, key) == value for key, value in values.items()):
                 return task_view(existing)
@@ -77,7 +102,9 @@ class OutboundTasksUseCase:
         if end and end <= now:
             raise RobotConfigError("INVALID_TASK_SCHEDULE", "Task end must be in the future")
         task = OutboundTaskRecord(
-            id=new_id("task"), robot_version_id=None, config_hash=None,
+            id=new_id("task"),
+            organization_id=app.organization_id, tenant_id=app.tenant_id,
+            robot_version_id=None, config_hash=None,
             status=TaskStatus.DRAFT.value, health_status="healthy",
             next_dial_at=None, last_dispatched_at=None, state_version=1,
             result_revision=0, last_error_code=None, created_at=now,
@@ -102,27 +129,36 @@ class OutboundTasksUseCase:
         return task, result
 
     def get(self, task_id):
-        task = self.uow.tasks.get(task_id)
+        task = self.uow.tasks.get(task_id, self.scope.tenant_id)
         if task is None:
             raise RobotConfigError("OUTBOUND_TASK_NOT_FOUND", "Outbound task not found")
         return task_view(task, self.uow.results.contact_status_counts(task_id))
 
+    def _validate_destination(self, task, phone):
+        if self.require_destination_coverage and not self.uow.routing.has_destination_coverage(
+            task.tenant_id, phone
+        ):
+            raise RobotConfigError(
+                "DESTINATION_NOT_COVERED", "No provisioned Trunk covers destination"
+            )
+
     def import_contacts(self, task_id, items, commit=True, variable_definitions=None):
-        task = self.uow.tasks.get_for_update(task_id)
+        task = self.uow.tasks.get_for_update(task_id, self.scope.tenant_id)
         if task is None:
             raise RobotConfigError("OUTBOUND_TASK_NOT_FOUND", "Outbound task not found")
         if task.status not in (TaskStatus.DRAFT.value, TaskStatus.SCHEDULED.value):
             raise RobotConfigError("CONTACTS_IMMUTABLE", "Contacts cannot change after task start")
-        app = self.uow.apps.get(task.robot_app_id)
+        app = self.uow.apps.get(task.robot_app_id, task.tenant_id)
         if variable_definitions is None:
             variable_definitions = app.draft_json.get("variables")
         accepted = []
         duplicates = []
         batch_phones = set()
-        next_seq = self.uow.queries.next_import_seq(task_id)
+        next_seq = self.uow.queries.next_import_seq(task_id, self.scope.tenant_id)
         now = self.clock()
         for item in items:
             phone = normalize_e164(item["phone"], task.default_country_code)
+            self._validate_destination(task, phone)
             variables = validate_contact_variables(variable_definitions, item.get("variables"))
             hmacs = self.phone_hmac.all_versions(phone)
             active_hmac = self.phone_hmac.sign(phone)
@@ -148,7 +184,9 @@ class OutboundTasksUseCase:
                 })
                 continue
             contact = TaskContactRecord(
-                id=new_id("contact"), task_id=task_id,
+                id=new_id("contact"),
+                organization_id=task.organization_id, tenant_id=task.tenant_id,
+                task_id=task_id,
                 customer_contact_id=item["customer_contact_id"], import_seq=next_seq,
                 phone_ciphertext=self.secret_codec.encrypt(phone), phone_last4=phone[-4:],
                 phone_hmac=active_hmac, hmac_key_version=self.phone_hmac.active_version,
@@ -166,43 +204,66 @@ class OutboundTasksUseCase:
             self.uow.commit()
         return {"accepted_contacts": accepted, "duplicate_contacts": duplicates}
 
+    def _contacts_in_batches(self, task):
+        after = None
+        while True:
+            contacts = self.uow.queries.list_contacts(
+                task.id, after=after, limit=500, tenant_id=self.scope.tenant_id
+            )
+            if not contacts:
+                return
+            yield from contacts
+            after = [contacts[-1].import_seq, contacts[-1].id]
+            if len(contacts) < 500:
+                return
+
     def start(self, task_id, expected_state_version):
         if not self.sip_enabled:
             raise RobotConfigError("SIP_NOT_CONFIGURED", "SIP is not configured")
-        task = self.uow.tasks.get_for_update(task_id)
+        task = self.uow.tasks.get_for_update(task_id, self.scope.tenant_id)
         if task is None:
             raise RobotConfigError("OUTBOUND_TASK_NOT_FOUND", "Outbound task not found")
         if task.scheduled_end_at and task.scheduled_end_at <= self.clock():
             raise RobotConfigError("INVALID_TASK_SCHEDULE", "Task end time has already passed")
-        if self.uow.queries.next_import_seq(task_id) == 1:
+        if self.uow.queries.next_import_seq(task_id, self.scope.tenant_id) == 1:
             raise RobotConfigError("CONTACTS_REQUIRED", "At least one contact is required")
-        app = self.uow.apps.get(task.robot_app_id)
-        resolved = ResolveUseCase(self.uow).execute(app.app_code)
-        for contact in self.uow.queries.all_contacts(task_id):
+        app = self.uow.apps.get(task.robot_app_id, task.tenant_id)
+        resolved = ResolveUseCase(self.uow).execute(app.app_code, task.tenant_id)
+        for contact in self._contacts_in_batches(task):
+            self._validate_destination(
+                task,
+                self.secret_codec.decrypt(
+                    contact.phone_ciphertext, contact.encryption_key_version
+                ),
+            )
             variables = self.secret_codec.decrypt_json(
                 contact.variables_ciphertext, contact.encryption_key_version
             )
             validate_contact_variables(resolved["app_config"].get("variables"), variables)
         task = self.uow.tasks.pin_robot(
-            task_id, resolved["robot_app_version_id"], resolved["config_hash"], expected_state_version
+            task_id, resolved["robot_app_version_id"], resolved["config_hash"], expected_state_version,
+            self.scope.tenant_id,
         )
         now = self.clock()
         if task.status == TaskStatus.DRAFT.value:
             task = self.uow.tasks.transition_status(
-                task_id, TaskStatus.SCHEDULED.value, task.state_version, now
+                task_id, TaskStatus.SCHEDULED.value, task.state_version, now,
+            tenant_id=self.scope.tenant_id,
             )
         if task.scheduled_start_at and task.scheduled_start_at > now:
             self.uow.commit()
             return task_view(task)
         task = self.uow.tasks.transition_status(
-            task_id, TaskStatus.RUNNING.value, task.state_version, now
+            task_id, TaskStatus.RUNNING.value, task.state_version, now,
+            tenant_id=self.scope.tenant_id,
         )
         self.uow.commit()
         return task_view(task)
 
     def pause(self, task_id, expected_state_version):
         task = self.uow.tasks.transition_status(
-            task_id, TaskStatus.PAUSED.value, expected_state_version, self.clock()
+            task_id, TaskStatus.PAUSED.value, expected_state_version, self.clock(),
+            tenant_id=self.scope.tenant_id,
         )
         self.uow.commit()
         return task_view(task)
@@ -212,7 +273,8 @@ class OutboundTasksUseCase:
             raise RobotConfigError("SIP_NOT_CONFIGURED", "SIP is not configured")
         now = self.clock()
         task = self.uow.tasks.transition_status(
-            task_id, TaskStatus.RUNNING.value, expected_state_version, now
+            task_id, TaskStatus.RUNNING.value, expected_state_version, now,
+            tenant_id=self.scope.tenant_id,
         )
         completed = CompleteTaskUseCase(self.uow, self.clock).execute(
             task_id, now=now, commit=False

@@ -5,6 +5,7 @@ import json
 from fastcall_core.application.dto import isoformat
 from fastcall_core.application.views import call_view, contact_view
 from fastcall_core.domain.errors import RobotConfigError
+from fastcall_core.domain.tenancy import DEFAULT_TENANT_SCOPE
 
 
 def _cursor(filters, after):
@@ -100,8 +101,10 @@ def console_call_view(call):
 
 
 class OutboundQueryUseCase:
-    def __init__(self, uow):
+    def __init__(self, uow, scope=DEFAULT_TENANT_SCOPE):
         self.uow = uow
+        self.scope = scope
+        self.tenant_id = scope.tenant_id if scope is not None else None
 
     def list_tasks(self, status, robot_app_id, search, cursor, limit):
         filters = {
@@ -112,13 +115,15 @@ class OutboundQueryUseCase:
             after = [datetime.datetime.fromisoformat(after[0]), after[1]]
         records = self.uow.queries.list_tasks(
             status=status, robot_app_id=robot_app_id, search=search,
-            after=after, limit=limit,
+            after=after, limit=limit, tenant_id=self.tenant_id,
         )
         page = records[:limit]
         task_ids = [item.id for item in page]
-        contact_counts = self.uow.queries.task_contact_counts(task_ids)
-        call_counts = self.uow.queries.task_call_counts(task_ids)
-        robots = self.uow.queries.robot_summaries([item.robot_app_id for item in page])
+        contact_counts = self.uow.queries.task_contact_counts(task_ids, self.tenant_id)
+        call_counts = self.uow.queries.task_call_counts(task_ids, self.tenant_id)
+        robots = self.uow.queries.robot_summaries(
+            [item.robot_app_id for item in page], self.tenant_id
+        )
         next_cursor = None
         if len(records) > limit and page:
             last = page[-1]
@@ -134,23 +139,33 @@ class OutboundQueryUseCase:
             "next_cursor": next_cursor,
         }
 
-    def get_console_task(self, task_id):
-        task = self.uow.tasks.get(task_id)
+    def _get_task(self, task_id):
+        task = self.uow.tasks.get(task_id, self.tenant_id)
         if task is None:
             raise RobotConfigError("OUTBOUND_TASK_NOT_FOUND", "Outbound task not found")
+        return task
+
+    def get_console_task(self, task_id):
+        task = self._get_task(task_id)
         contacts = self.uow.results.contact_status_counts(task_id)
-        calls = self.uow.queries.task_call_counts([task_id]).get(task_id)
-        robot = self.uow.queries.robot_summaries([task.robot_app_id]).get(task.robot_app_id)
+        calls = self.uow.queries.task_call_counts([task_id], self.tenant_id).get(task_id)
+        robot = self.uow.queries.robot_summaries(
+            [task.robot_app_id], self.tenant_id
+        ).get(task.robot_app_id)
         return console_task_view(task, contacts, calls, robot)
 
     def list_contacts(self, task_id, status, result_code, cursor, limit):
+        self._get_task(task_id)
         filters = {"task_id": task_id, "status": status, "result_code": result_code}
         after = _decode_cursor(cursor, filters)
         records = self.uow.queries.list_contacts(
-            task_id, status=status, result_code=result_code, after=after, limit=limit
+            task_id, status=status, result_code=result_code, after=after, limit=limit,
+            tenant_id=self.tenant_id,
         )
         page = records[:limit]
-        histories = self.uow.queries.call_history_for_contacts([item.id for item in page])
+        histories = self.uow.queries.call_history_for_contacts(
+            [item.id for item in page], self.tenant_id
+        )
         next_cursor = None
         if len(records) > limit and page:
             last = page[-1]
@@ -161,6 +176,8 @@ class OutboundQueryUseCase:
         }
 
     def list_calls(self, task_id, status, result_code, contact_id, cursor, limit):
+        if task_id is not None:
+            self._get_task(task_id)
         filters = {
             "task_id": task_id, "status": status,
             "result_code": result_code, "contact_id": contact_id,
@@ -170,7 +187,7 @@ class OutboundQueryUseCase:
             after = [datetime.datetime.fromisoformat(after[0]), after[1]]
         records = self.uow.queries.list_calls(
             task_id, status=status, result_code=result_code, contact_id=contact_id,
-            after=after, limit=limit,
+            after=after, limit=limit, tenant_id=self.tenant_id,
         )
         page = records[:limit]
         next_cursor = None
@@ -180,6 +197,7 @@ class OutboundQueryUseCase:
         return {"items": [call_view(item) for item in page], "next_cursor": next_cursor}
 
     def list_console_calls(self, task_id, status, result_code, contact_id, cursor, limit):
+        self._get_task(task_id)
         filters = {
             "task_id": task_id, "status": status,
             "result_code": result_code, "contact_id": contact_id,
@@ -189,7 +207,7 @@ class OutboundQueryUseCase:
             after = [datetime.datetime.fromisoformat(after[0]), after[1]]
         records = self.uow.queries.list_calls(
             task_id, status=status, result_code=result_code, contact_id=contact_id,
-            after=after, limit=limit,
+            after=after, limit=limit, tenant_id=self.tenant_id,
         )
         page = records[:limit]
         next_cursor = None
@@ -202,20 +220,20 @@ class OutboundQueryUseCase:
         }
 
     def get_contact(self, contact_id):
-        contact = self.uow.contacts.get(contact_id)
+        contact = self.uow.contacts.get(contact_id, self.tenant_id)
         if contact is None:
             raise RobotConfigError("TASK_CONTACT_NOT_FOUND", "Task contact not found")
         history = self.uow.results.call_history(contact_id)
         return contact_view(contact, history)
 
     def get_call(self, call_id):
-        call = self.uow.calls.get(call_id)
+        call = self.uow.calls.get(call_id, self.tenant_id)
         if call is None:
             raise RobotConfigError("OUTBOUND_CALL_NOT_FOUND", "Outbound call not found")
         return call_view(call)
 
     def get_console_call(self, call_id):
-        call = self.uow.calls.get(call_id)
+        call = self.uow.calls.get(call_id, self.tenant_id)
         if call is None:
             raise RobotConfigError("OUTBOUND_CALL_NOT_FOUND", "Outbound call not found")
         return console_call_view(call)

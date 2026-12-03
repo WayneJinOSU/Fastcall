@@ -30,6 +30,7 @@ from fastcall_core.application.outbound_ports import (
     OutboundTaskRecord,
     TaskContactRecord,
 )
+from fastcall.infrastructure.routing_repository import SqlAlchemyRoutingRepository
 
 
 class SqlAlchemySchedulerRepository:
@@ -38,13 +39,14 @@ class SqlAlchemySchedulerRepository:
         self.tasks = SqlAlchemyOutboundTaskRepository(session)
         self.contacts = SqlAlchemySchedulingContactRepository(session)
         self.calls = SqlAlchemySchedulingCallRepository(session)
+        self.routing = SqlAlchemyRoutingRepository(session)
 
     def promote_scheduled_tasks(self, now):
         models = self.session.execute(
             select(OutboundTaskModel).where(
                 OutboundTaskModel.status == TaskStatus.SCHEDULED.value,
                 or_(OutboundTaskModel.scheduled_start_at.is_(None), OutboundTaskModel.scheduled_start_at <= now),
-            )
+            ).order_by(OutboundTaskModel.id).limit(200)
         ).scalars().all()
         promoted = []
         for model in models:
@@ -61,7 +63,7 @@ class SqlAlchemySchedulerRepository:
                 OutboundTaskModel.last_dispatched_at,
                 OutboundTaskModel.created_at,
                 OutboundTaskModel.id,
-            )
+            ).limit(200)
         ).scalars().all()
         return [_to_record(OutboundTaskRecord, model) for model in models]
 
@@ -74,7 +76,7 @@ class SqlAlchemySchedulerRepository:
             select(OutboundTaskModel).where(
                 OutboundTaskModel.status == TaskStatus.RUNNING.value,
                 ~nonterminal.exists(),
-            )
+            ).order_by(OutboundTaskModel.id).limit(200)
         ).scalars().all()
         return [_to_record(OutboundTaskRecord, model) for model in models]
 
@@ -84,7 +86,7 @@ class SqlAlchemySchedulerRepository:
                 OutboundTaskModel.status.in_([TaskStatus.RUNNING.value, TaskStatus.PAUSED.value]),
                 OutboundTaskModel.scheduled_end_at.is_not(None),
                 OutboundTaskModel.scheduled_end_at <= hard_stop_before,
-            )
+            ).order_by(OutboundTaskModel.id).limit(200)
         ).scalars().all()
         return [_to_record(OutboundTaskRecord, model) for model in models]
 
@@ -122,7 +124,7 @@ class SqlAlchemySchedulerRepository:
                 OutboundCallModel.status == CallStatus.RESERVED.value,
                 OutboundCallModel.dial_requested_at.is_(None),
                 OutboundCallModel.reserved_until <= now,
-            )
+            ).order_by(OutboundCallModel.created_at, OutboundCallModel.id).limit(200)
         ).scalars().all()
         return [_to_record(OutboundCallRecord, model) for model in models]
 
@@ -132,7 +134,7 @@ class SqlAlchemySchedulerRepository:
                 TaskContactModel.task_id == task_id,
                 TaskContactModel.status == ContactStatus.WAITING_RETRY.value,
                 TaskContactModel.next_call_at <= now,
-            )
+            ).order_by(TaskContactModel.next_call_at, TaskContactModel.import_seq, TaskContactModel.id).limit(200)
         ).scalars().all()
         promoted = []
         for model in models:
@@ -152,6 +154,7 @@ class SqlAlchemySchedulerRepository:
     def reserve_dialable(
         self, contact_id, call_id, origination_uuid, now, reserved_until,
         hmac_versions, global_max_concurrent, global_calls_per_minute,
+        auto_route=False, phone=None, excluded_trunk_id=None,
     ):
         state = SqlAlchemySchedulerStateRepository(self.session).initialize()
         existing = self.contacts.get(contact_id)
@@ -172,6 +175,10 @@ class SqlAlchemySchedulerRepository:
             return None
         if task.next_dial_at and task.next_dial_at > now:
             return None
+        if self.calls.count_authorized_since(
+            now - datetime.timedelta(seconds=60)
+        ) >= global_calls_per_minute:
+            return None
         if self.calls.count_active() >= global_max_concurrent:
             return None
         if self.calls.count_active(task.id) >= task.max_concurrent_calls:
@@ -179,9 +186,22 @@ class SqlAlchemySchedulerRepository:
         app = self.session.get(RobotAppModel, task.robot_app_id)
         if app is None or not app.enabled:
             return None
-        if SqlAlchemyCallBlacklistRepository(self.session).is_blocked(hmac_versions, now):
+        if SqlAlchemyCallBlacklistRepository(self.session).is_blocked(
+            hmac_versions, now, task.organization_id, task.tenant_id
+        ):
             return None
-        return self.calls.reserve(contact_id, call_id, origination_uuid, now, reserved_until)
+        selector = None
+        failover_parent_id = existing.pending_failover_from_call_id if existing else None
+        if auto_route and failover_parent_id:
+            excluded_trunk_id = self.calls.get(failover_parent_id).trunk_id
+        if auto_route:
+            selector = lambda task, locked_contact: self.routing.select_route_for_reservation(
+                task, locked_contact, phone, now, excluded_trunk_id, call_id=call_id,
+            )
+        return self.calls.reserve(
+            contact_id, call_id, origination_uuid, now, reserved_until,
+            trunk_selector=selector, failover_parent_id=failover_parent_id,
+        )
 
 
 class SqlAlchemySchedulingContactRepository(SqlAlchemyTaskContactRepository):
@@ -190,7 +210,10 @@ class SqlAlchemySchedulingContactRepository(SqlAlchemyTaskContactRepository):
             select(TaskContactModel)
             .where(
                 TaskContactModel.task_id == task_id,
-                TaskContactModel.status == ContactStatus.PENDING.value,
+                TaskContactModel.status.in_([
+                    ContactStatus.PENDING.value,
+                    ContactStatus.PENDING_FAILOVER.value,
+                ]),
                 TaskContactModel.active_call_id.is_(None),
                 or_(
                     TaskContactModel.next_call_at.is_(None),
@@ -198,12 +221,16 @@ class SqlAlchemySchedulingContactRepository(SqlAlchemyTaskContactRepository):
                 ),
             )
             .order_by(TaskContactModel.next_call_at, TaskContactModel.import_seq, TaskContactModel.id)
+            .limit(200)
         ).scalars().all()
         return [_to_record(TaskContactRecord, model) for model in models]
 
 
 class SqlAlchemySchedulingCallRepository(SqlAlchemyOutboundCallRepository):
-    def reserve(self, contact_id, call_id, origination_uuid, now, reserved_until):
+    def reserve(
+        self, contact_id, call_id, origination_uuid, now, reserved_until,
+        trunk_selector=None, failover_parent_id=None,
+    ):
         existing = self.contacts.get(contact_id)
         if existing is None:
             raise RobotConfigError("TASK_CONTACT_NOT_FOUND", "Task contact not found")
@@ -213,10 +240,40 @@ class SqlAlchemySchedulingCallRepository(SqlAlchemyOutboundCallRepository):
             raise RobotConfigError("OUTBOUND_TASK_NOT_FOUND", "Outbound task not found")
         if task.status != TaskStatus.RUNNING.value:
             raise RobotConfigError("OUTBOUND_TASK_NOT_RUNNING", "Task is not running")
+        if (
+            contact.task_id != task.id
+            or contact.organization_id != task.organization_id
+            or contact.tenant_id != task.tenant_id
+        ):
+            raise RobotConfigError("CONTACT_OWNERSHIP_MISMATCH", "Task and Contact ownership differ")
         if not task.robot_version_id or not task.config_hash:
             raise RobotConfigError("ROBOT_VERSION_NOT_PINNED", "Task Robot version is not pinned")
-        if contact.status != ContactStatus.PENDING.value or contact.active_call_id is not None:
+        parent = None
+        if contact.status == ContactStatus.PENDING.value:
+            if contact.active_call_id is not None:
+                raise RobotConfigError("CONTACT_NOT_DIALABLE", "Contact is not available for dialing")
+        elif contact.status == ContactStatus.PENDING_FAILOVER.value:
+            parent = self.get(failover_parent_id) if failover_parent_id else None
+            if (
+                contact.active_call_id is not None
+                or contact.pending_failover_from_call_id != failover_parent_id
+                or parent is None
+                or parent.task_id != task.id
+                or parent.contact_id != contact.id
+                or parent.organization_id != task.organization_id
+                or parent.tenant_id != task.tenant_id
+                or parent.route_attempt_no != 1
+                or parent.trunk_id is None
+                or trunk_selector is None
+            ):
+                raise RobotConfigError("INVALID_FAILOVER_CONTINUATION", "Invalid failover parent")
+        else:
             raise RobotConfigError("CONTACT_NOT_DIALABLE", "Contact is not available for dialing")
+        trunk_id = trunk_selector(task, contact) if trunk_selector is not None else None
+        if parent is not None and trunk_id == parent.trunk_id:
+            raise RobotConfigError("FAILOVER_TRUNK_REUSED", "Failover must use another Trunk")
+        if trunk_selector is not None and trunk_id is None:
+            return None
         call_no = self.session.execute(
             select(func.max(OutboundCallModel.call_no)).where(
                 OutboundCallModel.contact_id == contact_id
@@ -224,8 +281,13 @@ class SqlAlchemySchedulingCallRepository(SqlAlchemyOutboundCallRepository):
         ).scalar() or 0
         record = OutboundCallRecord(
             id=call_id,
+            organization_id=task.organization_id,
+            tenant_id=task.tenant_id,
             task_id=task.id,
             contact_id=contact.id,
+            trunk_id=trunk_id,
+            failover_from_call_id=failover_parent_id,
+            route_attempt_no=2 if parent is not None else 1,
             call_no=call_no + 1,
             status=CallStatus.RESERVED.value,
             result_code=None,
@@ -268,12 +330,13 @@ class SqlAlchemySchedulingCallRepository(SqlAlchemyOutboundCallRepository):
             .where(
                 TaskContactModel.id == contact_id,
                 TaskContactModel.state_version == contact.state_version,
-                TaskContactModel.status == ContactStatus.PENDING.value,
+                TaskContactModel.status == contact.status,
                 TaskContactModel.active_call_id.is_(None),
             )
             .values(
                 status=ContactStatus.CALLING.value,
                 active_call_id=call_id,
+                pending_failover_from_call_id=None,
                 state_version=contact.state_version + 1,
                 updated_at=now,
             )

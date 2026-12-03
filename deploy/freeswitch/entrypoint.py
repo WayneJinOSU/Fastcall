@@ -1,4 +1,5 @@
 import ipaddress
+import json
 import os
 from pathlib import Path
 import pwd
@@ -88,6 +89,67 @@ def validate_gateway_settings(gateway_name, sip_host, app_env="", dial_mode="gat
         raise RuntimeError("FREESWITCH_DIAL_MODE must be gateway when APP_ENV=prod")
 
 
+def render_inventory_gateways(gateway_dir):
+    values = json.loads(os.environ["FASTCALL_SIP_INVENTORY_JSON"])
+    credential_values = json.loads(os.getenv("FASTCALL_SIP_CREDENTIALS_JSON", "{}"))
+    if not isinstance(credential_values, dict):
+        raise RuntimeError("FASTCALL_SIP_CREDENTIALS_JSON must be an object")
+    if not isinstance(values, list) or not values:
+        raise RuntimeError("FASTCALL_SIP_INVENTORY_JSON must be a non-empty list")
+    codes = set()
+    for item in values:
+        if not isinstance(item, dict):
+            raise RuntimeError("SIP inventory entries must be objects")
+        code = item.get("code", "")
+        host = item.get("host", "")
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", code) or code in codes:
+            raise RuntimeError("SIP inventory codes must be valid and unique")
+        if not re.fullmatch(r"[A-Za-z0-9.-]+", host):
+            raise RuntimeError("SIP inventory host is invalid")
+        codes.add(code)
+        register = item.get("register", True)
+        if not isinstance(register, bool):
+            raise RuntimeError("SIP inventory register must be boolean")
+        transport = item.get("transport", "udp")
+        if transport not in {"udp", "tcp"}:
+            raise RuntimeError("SIP inventory transport must be udp or tcp")
+        sip_port = int(item.get("port", 5060))
+        if not 1 <= sip_port <= 65535:
+            raise RuntimeError("SIP inventory port is invalid")
+        credential = credential_values.get(item.get("credential_ref", code), {})
+        username = credential.get("username", "") if register else ""
+        password = credential.get("password", "") if register else ""
+        if register and not username:
+            username = os.getenv(item.get("username_env", ""), "")
+        if register and not password:
+            password = os.getenv(item.get("password_env", ""), "")
+        if register and (not username or not password):
+            raise RuntimeError(f"SIP credentials are required for Gateway {code}")
+        from_user = item.get("from_user", "") or username
+        from_user_param = ""
+        if from_user:
+            from_user_param = f'  <param name="from-user" value="{escape(from_user)}"/>'
+        credentials = ""
+        if register:
+            credentials = (
+                f'  <param name="username" value="{escape(username)}"/>\n'
+                f'  <param name="password" value="{escape(password)}"/>'
+            )
+        content = render("gateway.xml", {
+            "GATEWAY_NAME": code,
+            "SIP_HOST": host,
+            "SIP_PORT": sip_port,
+            "SIP_CALLER_ID_IN_FROM": str(bool(item.get("caller_id_in_from", False))).lower(),
+            "SIP_REGISTER": str(register).lower(),
+            "SIP_TRANSPORT": transport,
+        }).replace("{{SIP_FROM_USER}}", from_user_param).replace(
+            "{{SIP_CREDENTIALS}}", credentials
+        )
+        path = gateway_dir / f"{code}.xml"
+        path.write_text(content)
+        path.chmod(0o600)
+
+
 def prepare_tls_certificates(source_dir=WSS_CERT_SOURCE_DIR):
     source_dir = Path(source_dir)
     destination_dir = CONF_DIR / "certs"
@@ -166,14 +228,21 @@ def main():
         old_gateway.unlink()
     gateway_name = os.getenv("FREESWITCH_SIP_GATEWAY", "").strip()
     sip_host = os.getenv("FREESWITCH_SIP_HOST", "").strip()
-    if sip_enabled:
+    inventory_enabled = bool(os.getenv("FASTCALL_SIP_INVENTORY_JSON", "").strip())
+    if sip_enabled and not inventory_enabled:
         validate_gateway_settings(
             gateway_name,
             sip_host,
             app_env=os.getenv("APP_ENV", "").strip(),
             dial_mode=os.getenv("FREESWITCH_DIAL_MODE", "gateway").strip(),
         )
-    if sip_enabled and gateway_name and sip_host:
+    if sip_enabled and inventory_enabled:
+        if os.getenv("APP_ENV", "").strip() == "prod" and os.getenv(
+            "FREESWITCH_DIAL_MODE", "gateway"
+        ).strip() != "gateway":
+            raise RuntimeError("FREESWITCH_DIAL_MODE must be gateway when APP_ENV=prod")
+        render_inventory_gateways(gateway_dir)
+    elif sip_enabled and gateway_name and sip_host:
         if not re.fullmatch(r"[A-Za-z0-9_-]+", gateway_name):
             raise RuntimeError("FREESWITCH_SIP_GATEWAY contains invalid characters")
         if not re.fullmatch(r"[A-Za-z0-9.-]+", sip_host):

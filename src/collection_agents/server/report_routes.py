@@ -16,6 +16,14 @@ def _authorize(authorization: str = Header(default="")):
         raise HTTPException(status_code=401, detail="Agent report authentication failed")
 
 
+def report_repository(
+    organization_id: str = "org_default",
+    tenant_id: str = "tenant_default",
+    robot_app_id: str | None = None,
+):
+    return CallReportRepository(organization_id, tenant_id, robot_app_id)
+
+
 @router.get("/call-records")
 def list_call_records(
     start_at: str | None = None,
@@ -27,11 +35,12 @@ def list_call_records(
     cursor: str | None = None,
     limit: int = Query(50, ge=1, le=200),
     _=Depends(_authorize),
+    repository=Depends(report_repository),
 ):
     if source not in {"all", "fastcall_outbound", "mock_call", "console_voice_test", "generic_ws", "unclassified"}:
         raise HTTPException(status_code=400, detail="Invalid call source")
     try:
-        return CallReportRepository().list_records(
+        return repository.list_records(
             start_at=start_at, end_at=end_at, robot_code=robot_code,
             bot_mode=bot_mode, source=source, call_uuid=call_uuid,
             cursor=cursor, limit=limit,
@@ -47,9 +56,10 @@ def get_summary(
     robot_code: str | None = None,
     bot_mode: str | None = None,
     _=Depends(_authorize),
+    repository=Depends(report_repository),
 ):
     try:
-        return CallReportRepository().get_summary(
+        return repository.get_summary(
             start_at=start_at, end_at=end_at,
             robot_code=robot_code, bot_mode=bot_mode,
         )
@@ -64,9 +74,10 @@ def get_daily(
     robot_code: str | None = None,
     bot_mode: str | None = None,
     _=Depends(_authorize),
+    repository=Depends(report_repository),
 ):
     try:
-        return CallReportRepository().get_daily(
+        return repository.get_daily(
             start_at=start_at, end_at=end_at,
             robot_code=robot_code, bot_mode=bot_mode,
         )
@@ -75,13 +86,31 @@ def get_daily(
 
 
 @router.get("/call-records/facets")
-def get_facets(_=Depends(_authorize)):
-    return CallReportRepository().get_facets()
+def get_facets(
+    _=Depends(_authorize), repository=Depends(report_repository)
+):
+    return repository.get_facets()
+
+
+@router.get("/unassigned-call-records")
+def list_unassigned_call_records(
+    attribution_status: str = "unassigned",
+    cursor: str | None = None,
+    limit: int = Query(50, ge=1, le=200),
+    _=Depends(_authorize),
+):
+    if attribution_status not in {"unassigned", "legacy_unassigned"}:
+        raise HTTPException(status_code=400, detail="Invalid attribution status")
+    return CallReportRepository(attribution_status=attribution_status).list_records(
+        source="all", cursor=cursor, limit=limit,
+    )
 
 
 @router.get("/call-records/{record_id}")
-def get_call_record(record_id: int, _=Depends(_authorize)):
-    record = CallReportRepository().get_record(record_id)
+def get_call_record(
+    record_id: int, _=Depends(_authorize), repository=Depends(report_repository)
+):
+    record = repository.get_record(record_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Agent call record not found")
     return record

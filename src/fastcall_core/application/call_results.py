@@ -54,6 +54,7 @@ class CompleteTaskUseCase:
         if task.callback_url:
             self.uow.webhook_deliveries.enqueue(WebhookDeliveryRecord(
                 id=new_id("wh"),
+                organization_id=task.organization_id, tenant_id=task.tenant_id,
                 event_id=f"task.completed:{task.id}:{task.result_revision}",
                 aggregate_type="task", aggregate_id=task.id,
                 aggregate_revision=task.result_revision, task_id=task.id,
@@ -82,6 +83,7 @@ class FinalizeCallUseCase:
         revision_event = options.pop("revision_event", True)
         previous_call = self.uow.calls.get(call_id)
         previous_result = previous_call.result_code
+        contact_only = options.pop("contact_only", False)
         if options.pop("allow_retry", False):
             call = self.uow.calls.get(call_id)
             contact = self.uow.contacts.get(call.contact_id)
@@ -100,7 +102,8 @@ class FinalizeCallUseCase:
                 contact_target = "waiting_retry"
                 options["retry_at"] = retry_at
         result = self.uow.results.finalize(
-            call_id, target, result_code, contact_target, now, **options
+            call_id, target, result_code, contact_target, now,
+            contact_only=contact_only, **options
         )
         result["call_history"] = self.uow.results.call_history(result["contact"].id)
         task = result["task"]
@@ -109,6 +112,7 @@ class FinalizeCallUseCase:
             revision = contact.result_revision
             self.uow.webhook_deliveries.enqueue(WebhookDeliveryRecord(
                 id=new_id("wh"),
+                organization_id=task.organization_id, tenant_id=task.tenant_id,
                 event_id=f"contact.completed:{contact.id}:{revision}",
                 aggregate_type="contact",
                 aggregate_id=contact.id,
@@ -144,6 +148,7 @@ class FinalizeCallUseCase:
             })
             self.uow.webhook_deliveries.enqueue(WebhookDeliveryRecord(
                 id=new_id("wh"),
+                organization_id=task.organization_id, tenant_id=task.tenant_id,
                 event_id=f"contact.result_changed:{contact.id}:{contact.result_revision}",
                 aggregate_type="contact", aggregate_id=contact.id,
                 aggregate_revision=contact.result_revision, task_id=task.id,

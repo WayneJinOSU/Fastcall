@@ -234,6 +234,7 @@ async def _setup_realtime_call(call_ctx, session_context, websocket_client, stre
         realtime_asr_model = realtime_resource["asr_model"]
         realtime_voice = _select_realtime_voice(call_uuid, stream_sid)
 
+        call_metadata = ((call_ctx.get("call_data") or {}).get("data", {}) or {})
         metrics_collector = RealtimeMetricsCollector(
             call_uuid=call_uuid,
             robot_code=robot_code,
@@ -260,7 +261,10 @@ async def _setup_realtime_call(call_ctx, session_context, websocket_client, stre
                 "sample_rate": REALTIME_INPUT_SAMPLE_RATE,
             },
             call_source=call_source_from_payload(call_ctx.get("call_data") or {}),
-            claim_generation=((call_ctx.get("call_data") or {}).get("data", {}) or {}).get("claimGeneration"),
+            claim_generation=call_metadata.get("claimGeneration"),
+            organization_id=call_metadata.get("organization_id"),
+            tenant_id=call_metadata.get("tenant_id"),
+            robot_app_id=call_metadata.get("robot_app_id"),
         )
         metrics_collector.llm_model_name = realtime_model
 

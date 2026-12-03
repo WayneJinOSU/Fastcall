@@ -27,6 +27,7 @@ async def run_scheduler():
         uow_factory, dispatcher, secret_codec_from_env(), phone_hmac_from_env(),
         global_max_concurrent=int(os.getenv("FASTCALL_GLOBAL_MAX_CONCURRENT", "50")),
         global_calls_per_minute=int(os.getenv("FASTCALL_GLOBAL_CALLS_PER_MINUTE", "60")),
+        auto_routing_enabled=settings.auto_routing_enabled,
     )
     try:
         await scheduler.run()

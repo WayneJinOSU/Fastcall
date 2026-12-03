@@ -22,6 +22,7 @@ class DialScheduler:
         deadline_grace_sec=600,
         watchdog_pre_answer_timeout_sec=300, watchdog_answered_timeout_sec=600,
         watchdog_talking_timeout_sec=3600, watchdog_grace_sec=120, watchdog_batch_limit=50,
+        auto_routing_enabled=False,
     ):
         self.uow_factory = uow_factory
         self.dispatcher = dispatcher
@@ -38,11 +39,15 @@ class DialScheduler:
         self.watchdog_talking_timeout_sec = watchdog_talking_timeout_sec
         self.watchdog_grace_sec = watchdog_grace_sec
         self.watchdog_batch_limit = watchdog_batch_limit
+        self.auto_routing_enabled = auto_routing_enabled
 
-    def _hmac_versions(self, uow, contact):
-        phone = self.secret_codec.decrypt(
+    def _phone(self, contact):
+        return self.secret_codec.decrypt(
             contact.phone_ciphertext, contact.encryption_key_version
         )
+
+    def _hmac_versions(self, uow, contact, phone=None):
+        phone = phone or self._phone(contact)
         return self.phone_hmac.all_versions(phone)
 
     def recover_expired_reservations(self):
@@ -209,6 +214,7 @@ class DialScheduler:
                     uow.commit()
                     continue
                 contact = contacts[0]
+                phone = self._phone(contact) if self.auto_routing_enabled else None
                 call_id = new_id("call")
                 call = uow.scheduling.reserve_dialable(
                     contact.id,
@@ -216,12 +222,23 @@ class DialScheduler:
                     new_id("origin"),
                     now,
                     now + datetime.timedelta(seconds=self.reservation_timeout_sec),
-                    self._hmac_versions(uow, contact),
+                    self._hmac_versions(uow, contact, phone),
                     self.global_max_concurrent,
                     self.global_calls_per_minute,
+                    auto_route=self.auto_routing_enabled,
+                    phone=phone,
                 )
                 if call is None:
-                    uow.rollback()
+                    contact = uow.contacts.get(contact.id)
+                    if contact.pending_failover_from_call_id is not None:
+                        parent = uow.calls.get(contact.pending_failover_from_call_id)
+                        FinalizeCallUseCase(uow, self.clock).execute(
+                            parent.id, parent.status, parent.result_code, "failed",
+                            allow_retry=True, contact_only=True, commit=False,
+                        )
+                        uow.commit()
+                    else:
+                        uow.rollback()
                     continue
                 uow.commit()
                 created.append(call_id)

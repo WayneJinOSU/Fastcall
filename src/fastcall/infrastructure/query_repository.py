@@ -22,24 +22,29 @@ class SqlAlchemyOutboundQueryRepository:
     def __init__(self, session):
         self.session = session
 
-    def all_contacts(self, task_id):
-        models = self.session.execute(
-            select(TaskContactModel).where(TaskContactModel.task_id == task_id)
-        ).scalars().all()
+    def all_contacts(self, task_id, tenant_id=None):
+        statement = select(TaskContactModel).where(TaskContactModel.task_id == task_id)
+        if tenant_id is not None:
+            statement = statement.where(TaskContactModel.tenant_id == tenant_id)
+        models = self.session.execute(statement).scalars().all()
         return [_to_record(TaskContactRecord, model) for model in models]
 
-    def next_import_seq(self, task_id):
-        current = self.session.execute(
-            select(func.max(TaskContactModel.import_seq)).where(
-                TaskContactModel.task_id == task_id
-            )
-        ).scalar()
+    def next_import_seq(self, task_id, tenant_id=None):
+        statement = select(func.max(TaskContactModel.import_seq)).where(
+            TaskContactModel.task_id == task_id
+        )
+        if tenant_id is not None:
+            statement = statement.where(TaskContactModel.tenant_id == tenant_id)
+        current = self.session.execute(statement).scalar()
         return (current or 0) + 1
 
     def list_tasks(
-        self, *, status=None, robot_app_id=None, search=None, after=None, limit=50
+        self, *, status=None, robot_app_id=None, search=None, after=None, limit=50,
+        tenant_id=None,
     ):
         statement = select(OutboundTaskModel).where(OutboundTaskModel.origin == "outbound")
+        if tenant_id is not None:
+            statement = statement.where(OutboundTaskModel.tenant_id == tenant_id)
         if status:
             statement = statement.where(OutboundTaskModel.status == status)
         if robot_app_id:
@@ -61,45 +66,50 @@ class SqlAlchemyOutboundQueryRepository:
         ).scalars().all()
         return [_to_record(OutboundTaskRecord, model) for model in models]
 
-    def robot_summaries(self, app_ids):
+    def robot_summaries(self, app_ids, tenant_id=None):
         ids = [app_id for app_id in set(app_ids) if app_id]
         if not ids:
             return {}
-        models = self.session.execute(
-            select(RobotAppModel).where(RobotAppModel.id.in_(ids))
-        ).scalars().all()
+        statement = select(RobotAppModel).where(RobotAppModel.id.in_(ids))
+        if tenant_id is not None:
+            statement = statement.where(RobotAppModel.tenant_id == tenant_id)
+        models = self.session.execute(statement).scalars().all()
         return {
             model.id: {"robot_code": model.app_code, "robot_name": model.name}
             for model in models
         }
 
-    def task_contact_counts(self, task_ids):
+    def task_contact_counts(self, task_ids, tenant_id=None):
         if not task_ids:
             return {}
+        statement = select(TaskContactModel.task_id, TaskContactModel.status, func.count()).where(
+            TaskContactModel.task_id.in_(task_ids)
+        )
+        if tenant_id is not None:
+            statement = statement.where(TaskContactModel.tenant_id == tenant_id)
         rows = self.session.execute(
-            select(TaskContactModel.task_id, TaskContactModel.status, func.count())
-            .where(TaskContactModel.task_id.in_(task_ids))
-            .group_by(TaskContactModel.task_id, TaskContactModel.status)
+            statement.group_by(TaskContactModel.task_id, TaskContactModel.status)
         ).all()
         result = {}
         for task_id, status, count in rows:
             result.setdefault(task_id, {})[status] = count
         return result
 
-    def task_call_counts(self, task_ids):
+    def task_call_counts(self, task_ids, tenant_id=None):
         if not task_ids:
             return {}
         active = [status.value for status in ACTIVE_CALL_STATUSES]
+        statement = select(
+            OutboundCallModel.task_id,
+            func.sum(case((OutboundCallModel.status.in_(active), 1), else_=0)),
+            func.sum(case((
+                OutboundCallModel.status == CallStatus.UNKNOWN.value, 1
+            ), else_=0)),
+        ).where(OutboundCallModel.task_id.in_(task_ids))
+        if tenant_id is not None:
+            statement = statement.where(OutboundCallModel.tenant_id == tenant_id)
         rows = self.session.execute(
-            select(
-                OutboundCallModel.task_id,
-                func.sum(case((OutboundCallModel.status.in_(active), 1), else_=0)),
-                func.sum(case((
-                    OutboundCallModel.status == CallStatus.UNKNOWN.value, 1
-                ), else_=0)),
-            )
-            .where(OutboundCallModel.task_id.in_(task_ids))
-            .group_by(OutboundCallModel.task_id)
+            statement.group_by(OutboundCallModel.task_id)
         ).all()
         return {
             task_id: {
@@ -109,8 +119,13 @@ class SqlAlchemyOutboundQueryRepository:
             for task_id, active_count, unknown_count in rows
         }
 
-    def list_contacts(self, task_id, *, status=None, result_code=None, after=None, limit=50):
+    def list_contacts(
+        self, task_id, *, status=None, result_code=None, after=None, limit=50,
+        tenant_id=None,
+    ):
         statement = select(TaskContactModel).where(TaskContactModel.task_id == task_id)
+        if tenant_id is not None:
+            statement = statement.where(TaskContactModel.tenant_id == tenant_id)
         if status:
             statement = statement.where(TaskContactModel.status == status)
         if result_code:
@@ -128,9 +143,11 @@ class SqlAlchemyOutboundQueryRepository:
 
     def list_calls(
         self, task_id=None, *, status=None, result_code=None, contact_id=None,
-        after=None, limit=50,
+        after=None, limit=50, tenant_id=None,
     ):
         statement = select(OutboundCallModel)
+        if tenant_id is not None:
+            statement = statement.where(OutboundCallModel.tenant_id == tenant_id)
         if task_id:
             statement = statement.where(OutboundCallModel.task_id == task_id)
         if status:
@@ -150,13 +167,16 @@ class SqlAlchemyOutboundQueryRepository:
         ).scalars().all()
         return [_to_record(OutboundCallRecord, model) for model in models]
 
-    def call_history_for_contacts(self, contact_ids):
+    def call_history_for_contacts(self, contact_ids, tenant_id=None):
         if not contact_ids:
             return {}
+        statement = select(OutboundCallModel).where(
+            OutboundCallModel.contact_id.in_(contact_ids)
+        )
+        if tenant_id is not None:
+            statement = statement.where(OutboundCallModel.tenant_id == tenant_id)
         models = self.session.execute(
-            select(OutboundCallModel)
-            .where(OutboundCallModel.contact_id.in_(contact_ids))
-            .order_by(OutboundCallModel.contact_id, OutboundCallModel.call_no)
+            statement.order_by(OutboundCallModel.contact_id, OutboundCallModel.call_no)
         ).scalars().all()
         result = {
             contact_id: {"call_count": 0, "last_call_id": None} for contact_id in contact_ids
@@ -168,21 +188,23 @@ class SqlAlchemyOutboundQueryRepository:
                 item["call_count"] += 1
         return result
 
-    def list_cancellable_contacts(self, task_id):
+    def list_cancellable_contacts(self, task_id, tenant_id=None):
         terminal = [status.value for status in TERMINAL_CONTACT_STATUSES]
-        models = self.session.execute(
-            select(TaskContactModel).where(
-                TaskContactModel.task_id == task_id,
-                TaskContactModel.status.not_in(terminal),
-            )
-        ).scalars().all()
+        statement = select(TaskContactModel).where(
+            TaskContactModel.task_id == task_id,
+            TaskContactModel.status.not_in(terminal),
+        )
+        if tenant_id is not None:
+            statement = statement.where(TaskContactModel.tenant_id == tenant_id)
+        models = self.session.execute(statement).scalars().all()
         return [_to_record(TaskContactRecord, model) for model in models]
 
-    def list_webhook_deliveries(self, task_id):
+    def list_webhook_deliveries(self, task_id, tenant_id=None):
+        statement = select(WebhookDeliveryModel).where(WebhookDeliveryModel.task_id == task_id)
+        if tenant_id is not None:
+            statement = statement.where(WebhookDeliveryModel.tenant_id == tenant_id)
         models = self.session.execute(
-            select(WebhookDeliveryModel)
-            .where(WebhookDeliveryModel.task_id == task_id)
-            .order_by(WebhookDeliveryModel.created_at, WebhookDeliveryModel.id)
+            statement.order_by(WebhookDeliveryModel.created_at, WebhookDeliveryModel.id)
         ).scalars().all()
         return [_to_record(WebhookDeliveryRecord, model) for model in models]
 

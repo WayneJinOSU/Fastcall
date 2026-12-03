@@ -1,4 +1,22 @@
+from fastcall.application.credentials import hash_token
+from fastcall.application.tenancy import seed_default_tenancy
+from fastcall.infrastructure.tenant_orm import ApiCredentialModel
+from fastcall_core.application.dto import utcnow
+
+
 VOICE_ID = "71a7ad14-091c-4e8e-a314-022ece01c121"
+
+
+def seed_primary_credential(uow, token="management-token"):
+    seed_default_tenancy(uow)
+    now = utcnow()
+    uow.credentials.add_api(ApiCredentialModel(
+        id="credential-test", tenant_id="tenant_default", kind="tenant",
+        name="Test primary", token_hash=hash_token(token), lookup_prefix=token[:16],
+        status="active", created_at=now, expires_at=None, last_used_at=None,
+        created_by="test",
+    ))
+    uow.commit()
 
 
 def valid_config():

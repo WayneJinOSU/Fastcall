@@ -28,12 +28,12 @@ def list_calls(
 ):
     if status not in ("checking", "unknown"):
         raise RobotConfigError("INVALID_CALL_FILTER", "Admin queue only supports checking or unknown")
-    return OutboundQueryUseCase(uow).list_calls(None, status, None, None, cursor, limit)
+    return OutboundQueryUseCase(uow, scope=None).list_calls(None, status, None, None, cursor, limit)
 
 
 @router.get("/calls/{call_id}")
 def get_call(call_id: str, uow=Depends(get_uow), _=Depends(admin_actor)):
-    return OutboundQueryUseCase(uow).get_call(call_id)
+    return OutboundQueryUseCase(uow, scope=None).get_call(call_id)
 
 
 @router.post("/webhook-deliveries/{delivery_id}:reset")

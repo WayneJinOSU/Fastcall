@@ -11,16 +11,23 @@ from fastcall.application.robot_apps import _audit, _get_app
 from fastcall.application.validation import ValidateConfigUseCase
 from fastcall.domain.diff import diff_configs
 from fastcall_core.domain.errors import RobotConfigError
+from fastcall_core.domain.tenancy import DEFAULT_TENANT_SCOPE
 
 
 class PublicationUseCase:
-    def __init__(self, uow: RobotConfigUnitOfWork, validator: ValidateConfigUseCase):
+    def __init__(
+        self, uow: RobotConfigUnitOfWork, validator: ValidateConfigUseCase,
+        scope=DEFAULT_TENANT_SCOPE,
+    ):
         self.uow = uow
         self.validator = validator
+        self.scope = scope
 
     def publish(self, app_id, revision, config_hash, actor):
         try:
-            app = _get_app(self.uow, app_id, lock=True)
+            app = _get_app(
+                self.uow, app_id, lock=True, tenant_id=self.scope.tenant_id
+            )
             if app.draft_revision != revision:
                 raise RobotConfigError("DRAFT_REVISION_CONFLICT", "Draft revision does not match")
             report = self.validator.execute(app.draft_json)
@@ -75,18 +82,18 @@ class PublicationUseCase:
             raise
 
     def list_versions(self, app_id):
-        _get_app(self.uow, app_id)
+        _get_app(self.uow, app_id, tenant_id=self.scope.tenant_id)
         return [version_view(version) for version in self.uow.versions.list(app_id)]
 
     def get_version(self, app_id, version_id):
-        _get_app(self.uow, app_id)
+        _get_app(self.uow, app_id, tenant_id=self.scope.tenant_id)
         version = self.uow.versions.get(app_id, version_id)
         if version is None:
             raise RobotConfigError("ROBOT_VERSION_NOT_FOUND", "Robot version not found")
         return version_view(version, include_config=True)
 
     def diff(self, app_id, from_version, to_version):
-        _get_app(self.uow, app_id)
+        _get_app(self.uow, app_id, tenant_id=self.scope.tenant_id)
         source = self.uow.versions.get_by_no(app_id, from_version)
         target = self.uow.versions.get_by_no(app_id, to_version)
         if source is None or target is None:
@@ -104,7 +111,9 @@ class PublicationUseCase:
 
     def rollback(self, app_id, version_id, actor):
         try:
-            app = _get_app(self.uow, app_id, lock=True)
+            app = _get_app(
+                self.uow, app_id, lock=True, tenant_id=self.scope.tenant_id
+            )
             version = self.uow.versions.get(app_id, version_id)
             if version is None:
                 raise RobotConfigError("ROBOT_VERSION_NOT_FOUND", "Robot version not found")

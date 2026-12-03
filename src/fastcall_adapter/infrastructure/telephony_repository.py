@@ -36,6 +36,9 @@ class SqlAlchemyTelephonyRepository:
             raise RobotConfigError("CHANNEL_UUID_CONFLICT", "Channel UUID changed during the Call")
         return model.id
 
+    def lock_routed(self, call_id):
+        return self.aggregate.lock_routed(call_id)
+
     def restore_active(self, call_id, expected_state_version, now):
         task, contact, call = self.aggregate._lock_aggregate(call_id)
         if call.state_version != expected_state_version:
@@ -55,7 +58,9 @@ class SqlAlchemyTelephonyRepository:
         self.session.flush()
         return self.aggregate.calls.get(call_id)
 
-    def apply_channel_event(self, call_id, channel_uuid, event_type, raw_cause, now):
+    def apply_channel_event(
+        self, call_id, channel_uuid, event_type, raw_cause, now, raw_sip_status=None
+    ):
         task, contact, call = self.aggregate._lock_aggregate(call_id, allow_terminal_task=True)
         if call.freeswitch_uuid and call.freeswitch_uuid != channel_uuid:
             raise RobotConfigError("CHANNEL_UUID_CONFLICT", "Channel UUID changed during the Call")
@@ -74,6 +79,7 @@ class SqlAlchemyTelephonyRepository:
             values["answered_at"] = call.answered_at or now
         elif event_type in ("CHANNEL_DESTROY", "CHANNEL_HANGUP_COMPLETE"):
             values["raw_hangup_cause"] = raw_cause
+            values["raw_sip_status"] = raw_sip_status
         if target is not None and target != call.status:
             values["status"] = validate_call_transition(call.status, target).value
         if event_type in ("CHANNEL_CREATE", "CHANNEL_PROGRESS", "CHANNEL_ANSWER") and call.dial_phase == "dial_requested":

@@ -9,10 +9,14 @@ from fastcall.application.ports import (
 )
 from fastcall.domain.contract import SCHEMA_VERSION
 from fastcall_core.domain.errors import RobotConfigError
+from fastcall_core.domain.tenancy import DEFAULT_TENANT_SCOPE
 
 
-def _get_app(uow, app_id: str, lock=False) -> RobotAppRecord:
-    app = uow.apps.get_for_update(app_id) if lock else uow.apps.get(app_id)
+def _get_app(uow, app_id: str, lock=False, tenant_id=DEFAULT_TENANT_SCOPE.tenant_id) -> RobotAppRecord:
+    app = (
+        uow.apps.get_for_update(app_id, tenant_id)
+        if lock else uow.apps.get(app_id, tenant_id)
+    )
     if app is None:
         raise RobotConfigError("ROBOT_APP_NOT_FOUND", "Robot app not found")
     return app
@@ -44,20 +48,24 @@ def _check_identity(config, app_code, name):
 
 
 class RobotAppsUseCase:
-    def __init__(self, uow: RobotConfigUnitOfWork):
+    def __init__(self, uow: RobotConfigUnitOfWork, scope=DEFAULT_TENANT_SCOPE):
         self.uow = uow
+        self.scope = scope
 
     def list(self):
-        return [app_view(app, self.uow.releases.get(app.id)) for app in self.uow.apps.list()]
+        return [
+            app_view(app, self.uow.releases.get(app.id))
+            for app in self.uow.apps.list(self.scope.tenant_id)
+        ]
 
     def get(self, app_id):
-        app = _get_app(self.uow, app_id)
+        app = _get_app(self.uow, app_id, tenant_id=self.scope.tenant_id)
         return app_view(app, self.uow.releases.get(app.id))
 
     def create(self, app_code, name, config, actor):
         app_code = (app_code or "").strip() or new_id("robot")
         name = name.strip()
-        if self.uow.apps.get_by_code(app_code):
+        if self.uow.apps.get_by_code(app_code, self.scope.tenant_id):
             raise RobotConfigError("ROBOT_APP_EXISTS", "app_code already exists")
         draft = copy.deepcopy(config) if config is not None else {
             "schema_version": SCHEMA_VERSION,
@@ -68,6 +76,8 @@ class RobotAppsUseCase:
         now = utcnow()
         app = RobotAppRecord(
             id=new_id("app"),
+            organization_id=self.scope.organization_id,
+            tenant_id=self.scope.tenant_id,
             app_code=app_code,
             name=name,
             enabled=True,
@@ -86,12 +96,12 @@ class RobotAppsUseCase:
         return app_view(app)
 
     def duplicate(self, app_id, name, actor):
-        source = _get_app(self.uow, app_id)
+        source = _get_app(self.uow, app_id, tenant_id=self.scope.tenant_id)
         name = (name or "").strip() or f"{source.name} 副本"
         base_code = source.app_code[:112]
         app_code = f"{base_code}-copy"
         suffix = 2
-        while self.uow.apps.get_by_code(app_code):
+        while self.uow.apps.get_by_code(app_code, self.scope.tenant_id):
             app_code = f"{base_code}-copy-{suffix}"
             suffix += 1
         draft = copy.deepcopy(source.draft_json)
@@ -100,7 +110,9 @@ class RobotAppsUseCase:
 
     def update_draft(self, app_id, revision, config, actor):
         try:
-            app = _get_app(self.uow, app_id, lock=True)
+            app = _get_app(
+                self.uow, app_id, lock=True, tenant_id=self.scope.tenant_id
+            )
             if app.draft_revision != revision:
                 raise RobotConfigError("DRAFT_REVISION_CONFLICT", "Draft revision does not match")
             _check_identity(config, app.app_code, app.name)
@@ -117,7 +129,9 @@ class RobotAppsUseCase:
 
     def set_enabled(self, app_id, enabled, actor):
         try:
-            app = _get_app(self.uow, app_id, lock=True)
+            app = _get_app(
+                self.uow, app_id, lock=True, tenant_id=self.scope.tenant_id
+            )
             app.enabled = enabled
             app.updated_at = utcnow()
             self.uow.apps.save(app)
@@ -129,7 +143,7 @@ class RobotAppsUseCase:
         return app_view(app)
 
     def validate(self, app_id, revision, validate_use_case):
-        app = _get_app(self.uow, app_id)
+        app = _get_app(self.uow, app_id, tenant_id=self.scope.tenant_id)
         if app.draft_revision != revision:
             raise RobotConfigError("DRAFT_REVISION_CONFLICT", "Draft revision does not match")
         return validate_use_case.execute(app.draft_json).as_dict()

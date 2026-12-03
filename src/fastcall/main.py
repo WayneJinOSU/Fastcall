@@ -9,9 +9,11 @@ from fastcall.api.errors import register_error_handlers
 from fastcall.api.routes import register_routes
 from fastcall.application.task_control import CancelTaskUseCase
 from fastcall.application.console_users import LoginRateLimiter, seed_console_owner
+from fastcall.application.tenancy import seed_default_tenancy
 from fastcall.application.voice_test import VoiceTestSessionStore
 from fastcall.application.webhooks import result_changed_events_enabled
 from fastcall.capabilities.loader import load_catalog
+from fastcall_core.domain.tenancy import DEFAULT_ORGANIZATION_ID
 from fastcall.infrastructure.agent_report_client import AgentReportClient
 from fastcall.infrastructure.database import Database
 from fastcall.infrastructure.hangup_client import AdapterHangupClient
@@ -60,7 +62,17 @@ def create_app(
         app.state.ready = True
         uow = app.state.uow_factory()
         try:
-            seed_console_owner(settings, uow)
+            seed_console_owner(
+                settings, uow, require_legacy_owner=not settings.tenant_rbac_enabled
+            )
+            seed_default_tenancy(
+                uow, synchronize_legacy_roles=not settings.tenant_rbac_enabled,
+                bootstrap_owner_id=settings.console_admin_actor_id,
+            )
+            if settings.tenant_rbac_enabled and uow.tenants.count_active_organization_owners(
+                DEFAULT_ORGANIZATION_ID
+            ) == 0:
+                raise RuntimeError("No active Organization owner membership is available")
         finally:
             uow.close()
         try:

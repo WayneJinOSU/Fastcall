@@ -11,15 +11,22 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import declarative_base
 
+from fastcall_core.domain.tenancy import DEFAULT_ORGANIZATION_ID, DEFAULT_TENANT_ID
+
 
 Base = declarative_base()
 
 
 class RobotAppModel(Base):
     __tablename__ = "robot_app"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "app_code", name="uq_robot_app_tenant_code"),
+    )
 
     id = Column(String(40), primary_key=True)
-    app_code = Column(String(128), nullable=False, unique=True)
+    organization_id = Column(String(40), nullable=False, server_default=DEFAULT_ORGANIZATION_ID)
+    tenant_id = Column(String(40), nullable=False, server_default=DEFAULT_TENANT_ID)
+    app_code = Column(String(128), nullable=False)
     name = Column(String(255), nullable=False)
     enabled = Column(Boolean(), nullable=False)
     draft_json = Column(JSON(), nullable=False)

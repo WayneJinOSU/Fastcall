@@ -31,6 +31,7 @@ async def run_webhook_worker():
         SecureWebhookSender(policy),
         WebhookWorker.secrets_from_env(),
         result_changed_enabled=result_changed_events_enabled,
+        require_tenant_credentials=settings.tenant_rbac_enabled,
     )
     try:
         await worker.run()

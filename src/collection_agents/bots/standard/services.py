@@ -171,6 +171,7 @@ async def create_call_services(call_ctx, session_context, session, call_data):
             _asr_model = asr_config.get("model", "ink-whisper")
         else:
             _asr_model = asr_config.get("model") or "nova-2"
+        call_metadata = call_data.get("data", {}) or {}
         metrics_collector = CallMetricsCollector(
             call_uuid=call_uuid,
             robot_code=robot_code,
@@ -181,7 +182,10 @@ async def create_call_services(call_ctx, session_context, session, call_data):
             llm_info=llm_config,
             tts_info={**tts_config, "sample_rate": 8000},
             call_source=call_source_from_payload(call_data),
-            claim_generation=(call_data.get("data", {}) or {}).get("claimGeneration"),
+            claim_generation=call_metadata.get("claimGeneration"),
+            organization_id=call_metadata.get("organization_id"),
+            tenant_id=call_metadata.get("tenant_id"),
+            robot_app_id=call_metadata.get("robot_app_id"),
         )
         attach_llm_retry_counter(llm_service, metrics_collector)
 

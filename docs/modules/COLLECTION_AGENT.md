@@ -46,14 +46,15 @@ src/collection_agents/
 | `WS /ws-v2` | 标准/实时电话 Bot；Fast-Call 也使用该入口 |
 | `WS /ws-ai-copilot` | Copilot 事件驱动交互 |
 | `GET /state/up` | 健康检查 |
-| `GET /internal/v1/call-records` | 统一 Call 的 Agent 记录列表；内部 Bearer 认证、只读 |
-| `GET /internal/v1/call-records/summary` | 全局区间汇总；内部 Bearer 认证、只读 |
-| `GET /internal/v1/call-records/daily` | 固定 Asia/Shanghai 自然日的指标聚合；内部 Bearer 认证、只读 |
-| `GET /internal/v1/call-records/facets` | 实际记录中的 Robot 和 Bot 模式；内部 Bearer 认证、只读 |
-| `GET /internal/v1/call-records/{record_id}` | 单条技术记录；内部 Bearer 认证、只读 |
+| `GET /internal/v1/call-records` | 当前 scope 的 Agent 记录列表；内部 Bearer 认证、只读 |
+| `GET /internal/v1/call-records/summary` | 当前 Organization/Tenant/robot_app scope 的区间汇总；内部 Bearer 认证、只读 |
+| `GET /internal/v1/call-records/daily` | 当前 scope 的 Asia/Shanghai 自然日聚合；内部 Bearer 认证、只读 |
+| `GET /internal/v1/call-records/facets` | 当前 scope 实际记录中的 Robot 和 Bot 模式；内部 Bearer 认证、只读 |
+| `GET /internal/v1/call-records/{record_id}` | 单条技术记录；内部 Bearer 认证、只读，按归属 scope 过滤 |
+| `GET /internal/v1/unassigned-call-records` | Agent 内部 Bearer 只读接口；Fast-Call BFF 的 owner 门禁负责最终授权 |
 | `GET /`、`POST /` | 服务信息与 TwiML 响应 |
 
-Fast-Call 使用的 start payload 包含 `callUUID`、`claimGeneration`、`callee`、固定 `config`、`variables`、`robotVersionId` 和 `configHash`。只有带 `claimGeneration` 的请求启用 Fast-Call Session 协议；普通 `/ws-v2` 请求保持原流程。
+Fast-Call 使用的 start payload 包含 `callUUID`、`claimGeneration`、`callee`、固定 `config`、`variables`、`robotVersionId`、`configHash`，归属字段实际为 snake_case 的 `organization_id`、`tenant_id`、`robot_app_id`。来源字段 `callSource` 保持既有 camelCase；正式外呼未显式传该字段时由 `claimGeneration` 推导为 `fastcall_outbound`。只有带 `claimGeneration` 的请求启用 Fast-Call Session 协议；普通 `/ws-v2` 请求保持原流程，新记录显式为 `unassigned`，不归入 default Tenant。
 
 ## 4. Fast-Call Session 协议
 
@@ -106,13 +107,13 @@ WebSocket 音频 → Telephony Serializer → VAD/轮次与中断
 
 Agent 自有主要表：
 
-- `call_record`：技术指标、模型、时长和成本；`call_source` 区分正式外呼、语音测试和普通 WebSocket，并保留历史 `mock_call` 记录的读取兼容，`claim_generation` 保留 Agent 代际，`technical_config.pricing` 保存价格版本、USD 币种和估算标记。Console 语音测试不写该表，测试 transcript、日志和事件仍可独立保留；历史 Mock 记录继续从正式 summary/daily BI 排除，普通 WebSocket 不得因来源未知而误删指标。
+- `call_record`：技术指标、模型、时长和成本；`call_source` 区分正式外呼、语音测试和普通 WebSocket，并保留历史 `mock_call` 记录的读取兼容，`claim_generation` 保留 Agent 代际，`technical_config.pricing` 保存价格版本、USD 币种和估算标记。`organization_id/tenant_id/robot_app_id/attribution_status` 形成报表隔离边界；attributed 必须归属完整，普通新无归属记录为 unassigned，升级前历史记录为 legacy_unassigned。Console 语音测试不写该表，测试 transcript、日志和事件仍可独立保留；历史 Mock 记录继续从正式 summary/daily BI 排除，普通 WebSocket 不得因来源未知而误删指标。
 - `call_transcript`：完整对话消息。
 - `call_analysis`：Agent 原有业务分析结构。
 
 三张表通过 `call_uuid` 关联，但 `call_uuid` 不保证唯一；报表详情使用 `record_id`，统一 Call 页读取该 Call 的全部来源记录。Fast-Call 使用独立的 `outbound_call_analysis.business_result`，不得复用或改写 Agent 旧 `call_analysis` 的结构。
 
-当前 MySQL 结构以 `deploy/mysql/agent_current_schema.sql` 为准；项目不保留历史增量 SQL，旧库需在项目外备份并自行升级到该结构。SQLite 启动时显式检查并补充列与索引。历史 NULL 来源在报表中归为未分类，`console-test-%` 归为语音测试，不能给 `call_uuid` 直接增加唯一约束。
+当前 MySQL 结构以 `deploy/mysql/agent_current_schema.sql` 为准。前 Tenant 旧库需在停写窗口备份并显式执行 `deploy/mysql/agent_tenant_upgrade.sql`，再用 `scripts/backfill_agent_tenancy.py` 先 dry-run、后按可靠 Call 关系回填；脚本只处理归属完整为空的 legacy_unassigned 记录，不覆盖已归属或新 unassigned 记录。MySQL CHECK 拒绝归属不完整的 attributed 记录，也拒绝给 unassigned/legacy_unassigned 写入部分归属。SQLite 启动时显式检查并补充列与索引。历史 NULL 来源在报表中归为未分类，`console-test-%` 归为语音测试，不能给 `call_uuid` 直接增加唯一约束。
 
 BI 按固定 Asia/Shanghai 自然日聚合，日界线由 `zoneinfo` 转为 UTC `[start,end)`。每日总量使用一次条件聚合；TTFB 每日独立采样最近最多 1000 条记录并计算平均/P50/P80/P95，禁止平均每通或每日分位数。语音信箱占比按非空 `call_uuid` 的逻辑 Call 去重，平均轮次只使用轮次非空记录；无分母时返回 NULL。
 
@@ -176,7 +177,7 @@ BI 按固定 Asia/Shanghai 自然日聚合，日界线由 `zoneinfo` 转为 UTC 
 
 ## 10. 基础设施与验收约束
 
-- FreeSWITCH 与 Adapter 当前可共享容器网络命名空间，避免为本地验收修改 ESL ACL。不得在测试中修改 FreeSWITCH 配置、ACL 或 dialplan。
+- FreeSWITCH 与 Adapter 使用独立容器和受控网络；ESL 通过强密码与 Adapter 专用 ACL 放行，不向宿主机发布 8021。不得在验收中为了省事放宽生产 ACL 或 dialplan。
 - `mod-audio-stream` 固定 commit `a25fb1fe530ec6a612d321ff04f70be69b1a257c`，部署需满足 AGPL-3.0 或商业许可。
 - 本地 `/tmp` 下的运行脚本、runtime env、测试 CA 和 Webhook 接收端只用于验收，不属于生产组件；敏感配置不得输出或提交。
 - `FASTCALL_DISABLE_SSL_CERT_FILE=1` 仅用于本地 Agent 验收，防止测试 CA 覆盖生产 Provider 证书；Webhook Worker 仍按既有安全链路使用测试 CA。
@@ -204,12 +205,10 @@ BI 按固定 Asia/Shanghai 自然日聚合，日界线由 `zoneinfo` 转为 UTC 
 ## 12. 火山引擎 ASR/TTS WebSocket
 
 - `services/volcengine_stt.py` 使用 `wss://openspeech.bytedance.com/api/v3/sauc/bigmodel` 的 full-client/audio-only 二进制协议，持续发送重采样后的 PCM16LE、单声道、16kHz 音频，并把中间结果和 `definite` 最终结果分别映射为 `InterimTranscriptionFrame` 与 `TranscriptionFrame`。只支持 `X-Api-Key`，不提供 V2 或旧配置别名。
-- `services/volcengine_tts.py` 使用 `wss://openspeech.bytedance.com/api/v3/tts/bidirection`，一条连接内串行执行多个合成 Session，输出 PCM16LE、单声道、8kHz；用户打断发送 `CancelSession`，结束使用 `FinishSession` 和 `FinishConnection`。
 - `services/volcengine_tts.py` 使用 `wss://openspeech.bytedance.com/api/v3/tts/bidirection`，一条连接内串行执行多个合成 Session，输出 PCM16LE、单声道、8kHz；用户打断发送 `CancelSession`，结束使用 `FinishSession` 和 `FinishConnection`。**StartSession 只在开启新 session 时发送，同一 session 的后续文本仅发送 TaskRequest**；服务端 session 结束/取消/失败、用户打断、连接断开时清理 `_session_id` 跟踪，避免同连接重复 StartSession 触发 `session number limit exceeded: 1` 导致多句回复无声。
 - ASR 与 TTS 共用 `VOLCENGINE_API_KEY`，`tts.voice_id` 必填。ASR 的 `provider_config.resource_id` 默认 `volc.seedasr.sauc.duration`，TTS 的 `provider_config.resource_id` 默认 `seed-tts-2.0`。Provider 均配置为 `volcengine`，模型和音色必须在 capability catalog 中启用。
 - `provider_config.url` 可覆盖默认地址。凭据不进入 Robot JSON 或媒体 URL。
 - **ASR 保活**：`keepalive_timeout=2.0`、`keepalive_interval=1.0`，空闲 2 秒即补静音包。否则开场白播放期间（约 10 秒无音频包）会被服务端以 `Timeout waiting next packet` 结束会话，导致用户首句话零转写、机器人静默。
 - 注意：官方文档中 ASR 的 `audio.language` 参数仅流式输入模式（`bigmodel_nostream`）生效；双向流式接口默认模型识别中英文及方言，非中英文外呼需将 `asr.provider_config.url` 覆盖为 nostream 地址并实测。
 - 单元测试覆盖协议、连续音频、最终/中间转写、同 Session 多文本仅一次 StartSession、取消和清理。2026-11-29 已用真实火山凭据通过多通完整四轮对话验收（含优雅挂断与冷启动场景）。
-- 固定语音信箱缓存资源仍只支持 Cartesia，火山 TTS 按既有行为回退实时合成。火山 ASR/TTS 的价格未内置，成本报表在没有价格配置前不得当作供应商账单。
 - 固定语音信箱缓存资源仍只支持 Cartesia，火山 TTS 按既有行为回退实时合成。火山 ASR/TTS 的价格未内置，成本报表在没有价格配置前不得当作供应商账单。

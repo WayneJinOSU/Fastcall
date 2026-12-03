@@ -160,6 +160,9 @@ async def run_copilot_bot(websocket, event: dict[str, Any]):
             asr_info={**asr_config, "sample_rate": 8000},
             llm_info=llm_config,
             tts_info={**tts_config, "sample_rate": 8000},
+            organization_id=session_create.get("organization_id"),
+            tenant_id=session_create.get("tenant_id"),
+            robot_app_id=session_create.get("robot_app_id"),
         )
 
         # Create services

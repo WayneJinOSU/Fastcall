@@ -1,6 +1,8 @@
 import datetime
 from dataclasses import dataclass
 
+from fastcall_core.domain.tenancy import DEFAULT_ORGANIZATION_ID, DEFAULT_TENANT_ID
+
 
 @dataclass
 class RobotAppRecord:
@@ -12,6 +14,8 @@ class RobotAppRecord:
     draft_revision: int
     created_at: datetime.datetime
     updated_at: datetime.datetime
+    organization_id: str = DEFAULT_ORGANIZATION_ID
+    tenant_id: str = DEFAULT_TENANT_ID
 
 
 @dataclass

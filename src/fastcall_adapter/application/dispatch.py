@@ -21,7 +21,7 @@ class DispatchService:
     def __init__(
         self, uow_factory, gateway, secret_codec, phone_hmac, *,
         global_max_concurrent=50, global_calls_per_minute=60, clock=utcnow,
-        adapter_boot_id=None, sip_enabled=True,
+        adapter_boot_id=None, sip_enabled=True, auto_routing_enabled=False, inventory=None,
     ):
         self.uow_factory = uow_factory
         self.gateway = gateway
@@ -32,6 +32,8 @@ class DispatchService:
         self.clock = clock
         self.adapter_boot_id = adapter_boot_id or uuid.uuid4().hex
         self.sip_enabled = sip_enabled
+        self.auto_routing_enabled = auto_routing_enabled
+        self.inventory = inventory or {}
         self._contexts = {}
         self._contexts_lock = asyncio.Lock()
 
@@ -39,16 +41,37 @@ class DispatchService:
         async with self._contexts_lock:
             return self._contexts.setdefault(call_id, _SendContext())
 
-    def _hmac_versions(self, uow, call):
+    async def discard_context(self, call_id):
+        async with self._contexts_lock:
+            context = self._contexts.get(call_id)
+        if context is None:
+            return
+        async with context.lock:
+            self._contexts.pop(call_id, None)
+
+    def _phone(self, uow, call):
         contact = uow.contacts.get(call.contact_id)
-        phone = self.secret_codec.decrypt(
+        return self.secret_codec.decrypt(
             contact.phone_ciphertext, contact.encryption_key_version
         )
-        return self.phone_hmac.all_versions(phone)
 
-    async def _check_capability(self):
+    def _hmac_versions(self, uow, call, phone=None):
+        return self.phone_hmac.all_versions(phone or self._phone(uow, call))
+
+    async def _check_capability(self, uow, call):
         try:
-            await asyncio.wait_for(self.gateway.health_check("sip"), timeout=2)
+            if self.auto_routing_enabled:
+                code = uow.dispatch.get_trunk_code(call.trunk_id)
+                configured = self.inventory.get(code)
+                if configured is None:
+                    raise RobotConfigError("ROUTE_NOT_ELIGIBLE", "Trunk inventory is missing")
+                await asyncio.wait_for(
+                    self.gateway.probe_gateway(code, configured.get("register", True)), timeout=2
+                )
+            else:
+                await asyncio.wait_for(self.gateway.health_check("sip"), timeout=2)
+        except RobotConfigError:
+            raise
         except Exception as error:
             raise RobotConfigError(
                 "SIP_UNAVAILABLE", "SIP capability is unavailable"
@@ -71,15 +94,18 @@ class DispatchService:
                     raise RobotConfigError("MOCK_CALL_DISABLED", "Mock Call has been removed")
                 if not self.sip_enabled:
                     raise RobotConfigError("SIP_NOT_CONFIGURED", "SIP is not configured")
-                await self._check_capability()
+                phone = self._phone(uow, call) if self.auto_routing_enabled else None
+                await self._check_capability(uow, call)
                 uow.dispatch.authorize(
                     call_id,
                     call.state_version,
                     self.adapter_boot_id,
                     self.clock(),
-                    self._hmac_versions(uow, call),
+                    self._hmac_versions(uow, call, phone),
                     self.global_max_concurrent,
                     self.global_calls_per_minute,
+                    auto_routing_enabled=self.auto_routing_enabled,
+                    destination=phone,
                 )
                 uow.commit()
             except RobotConfigError as error:
@@ -155,6 +181,10 @@ class DispatchService:
                 callee=callee,
                 task_id=call.task_id,
                 contact_id=call.contact_id,
+                **(
+                    {"gateway": uow.dispatch.get_trunk_code(call.trunk_id)}
+                    if self.auto_routing_enabled else {}
+                ),
             )
             now = self.clock()
             payload = {"call_id": call_id, "job_uuid": response.get("job_uuid")}

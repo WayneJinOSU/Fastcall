@@ -1,4 +1,5 @@
 from fastcall_core.infrastructure.outbound_unit_of_work import SqlAlchemyOutboundUnitOfWork
+from fastcall.infrastructure.credential_repository import SqlAlchemyCredentialRepository
 from fastcall.infrastructure.event_worker_repository import SqlAlchemyEventWorkerRepository
 from fastcall.infrastructure.query_repository import SqlAlchemyOutboundQueryRepository
 from fastcall.infrastructure.repositories import (
@@ -13,7 +14,9 @@ from fastcall.infrastructure.scheduler_repository import (
     SqlAlchemySchedulingCallRepository,
     SqlAlchemySchedulingContactRepository,
 )
+from fastcall.infrastructure.routing_repository import SqlAlchemyRoutingRepository
 from fastcall.infrastructure.task_control_repository import SqlAlchemyTaskControlRepository
+from fastcall.infrastructure.tenant_repository import SqlAlchemyTenantRepository
 from fastcall.infrastructure.webhook_repository import SqlAlchemyWebhookWorkerRepository
 
 
@@ -32,3 +35,6 @@ class SqlAlchemyUnitOfWork(SqlAlchemyOutboundUnitOfWork):
         self.webhook_worker = SqlAlchemyWebhookWorkerRepository(session)
         self.event_worker = SqlAlchemyEventWorkerRepository(session)
         self.console_users = SqlAlchemyConsoleUserRepository(session)
+        self.tenants = SqlAlchemyTenantRepository(session)
+        self.credentials = SqlAlchemyCredentialRepository(session)
+        self.routing = SqlAlchemyRoutingRepository(session)

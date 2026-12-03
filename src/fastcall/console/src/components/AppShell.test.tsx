@@ -25,6 +25,41 @@ describe('AppShell', () => {
     expect(topbarLink).toHaveAttribute('href', '/apps');
   });
 
+  it('shows organization navigation only to owner and handles tenant switching', () => {
+    const onSwitch = vi.fn();
+    const tenants = [
+      { tenant_id: 'tenant-a', code: 'a', name: 'Tenant A', status: 'active' },
+      { tenant_id: 'tenant-b', code: 'b', name: 'Tenant B', status: 'active' },
+    ];
+    render(<MemoryRouter initialEntries={['/tasks']}><AppShell actorId="owner" role="owner" tenants={tenants} activeTenantId="tenant-a" onSwitch={onSwitch} onLogout={vi.fn()}><div>内容</div></AppShell></MemoryRouter>);
+    const nav = within(screen.getByLabelText('主导航'));
+    expect(nav.getByRole('link', { name: 'Tenant' })).toBeInTheDocument();
+    expect(nav.getByRole('link', { name: '全局账号' })).toBeInTheDocument();
+    expect(nav.getByRole('link', { name: 'SIP 线路' })).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('combobox', { name: '当前团队' }), { target: { value: 'tenant-b' } });
+    expect(onSwitch).toHaveBeenCalledWith('tenant-b');
+  });
+
+  it('shows only current tenant management to tenant admins', () => {
+    const tenants = [{ tenant_id: 'tenant-a', code: 'a', name: 'Tenant A', status: 'active' }];
+    render(<MemoryRouter initialEntries={['/tasks']}><AppShell actorId="admin" role="admin" tenants={tenants} activeTenantId="tenant-a" onLogout={vi.fn()}><div>内容</div></AppShell></MemoryRouter>);
+    const nav = within(screen.getByLabelText('主导航'));
+    expect(nav.getByRole('link', { name: 'Tenant 设置' })).toBeInTheDocument();
+    expect(nav.queryByRole('link', { name: 'Tenant' })).not.toBeInTheDocument();
+    expect(nav.queryByRole('link', { name: '全局账号' })).not.toBeInTheDocument();
+    expect(nav.queryByRole('link', { name: 'SIP 线路' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: '当前团队' })).not.toBeInTheDocument();
+    expect(screen.getByText('Tenant A')).toBeInTheDocument();
+  });
+
+  it('uses tenant management breadcrumbs instead of outbound task breadcrumbs', () => {
+    const { container } = render(<MemoryRouter initialEntries={['/tenants/tenant-a']}><AppShell actorId="admin" onLogout={vi.fn()}><div>成员</div></AppShell></MemoryRouter>);
+    const header = within(container.querySelector('header')!);
+    expect(header.getByText('Tenant 管理')).toBeInTheDocument();
+    expect(header.getByText('Tenant 设置')).toBeInTheDocument();
+    expect(header.queryByText('外呼任务')).not.toBeInTheDocument();
+  });
+
   it('calls onLogout from the sidebar logout button', () => {
     const onLogout = vi.fn();
     render(<MemoryRouter initialEntries={['/apps']}><AppShell actorId="admin" onLogout={onLogout}><div>内容</div></AppShell></MemoryRouter>);

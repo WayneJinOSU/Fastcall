@@ -14,7 +14,7 @@ from fastcall.infrastructure.security import PhoneHmac, SecretCodec
 from fastcall.infrastructure.unit_of_work import SqlAlchemyUnitOfWork
 from fastcall.main import create_app
 from fastcall.settings import Settings
-from tests.unit.fastcall.fixtures import valid_config
+from tests.unit.fastcall.fixtures import seed_primary_credential, valid_config
 
 
 class FakeReviewClient:
@@ -50,8 +50,11 @@ class OutboundApiTests(unittest.TestCase):
             phone_hmac=PhoneHmac({"v1": b"h" * 32}, "v1"),
         )
         self.client = TestClient(app)
+        seed_uow = SqlAlchemyUnitOfWork(self.sessions())
+        seed_primary_credential(seed_uow)
+        seed_uow.close()
         self.management = {"Authorization": "Bearer management-token", "X-Actor-Id": "user-1"}
-        self.open = {"Authorization": "Bearer open-token"}
+        self.open = {"Authorization": "Bearer management-token"}
         self.admin = {"Authorization": "Bearer admin-token", "X-Actor-Id": "reviewer"}
         self._publish_robot()
 
@@ -171,7 +174,7 @@ class OutboundApiTests(unittest.TestCase):
         )
         self.assertEqual(current.json()["status"], "draft")
 
-    def test_keyset_cursor_binds_filters_and_authentication_is_separate(self):
+    def test_keyset_cursor_binds_filters_and_primary_token_covers_openapi(self):
         task = self._create_task()
         self._import(task["task_id"], [
             {"customer_contact_id": "c1", "phone": "+12025550101", "variables": {"user_name": "A"}},
@@ -195,7 +198,7 @@ class OutboundApiTests(unittest.TestCase):
         self.assertEqual(invalid.status_code, 400)
         self.assertEqual(self.client.get(
             f"/openapi/v1/outbound-tasks/{task['task_id']}", headers=self.management
-        ).status_code, 401)
+        ).status_code, 200)
 
     def test_review_proxy_preserves_status_payload_and_actor(self):
         client = FakeReviewClient()

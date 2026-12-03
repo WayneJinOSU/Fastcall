@@ -1,0 +1,65 @@
+.tenant-page { max-width: 1320px; padding: 30px 34px 42px; }
+.tenant-page .heading { margin-bottom: 22px; }
+.tenant-page .heading h1 { font-size: 26px; font-weight: 650; letter-spacing: -.025em; }
+.tenant-page .description { margin-top: 7px; font-size: 12px; line-height: 20px; }
+.tenant-title-block { display: flex; align-items: flex-start; gap: 12px; }
+.tenant-title-mark { display: grid; place-items: center; width: 38px; height: 38px; margin-top: 1px; color: #175cd3; background: #eaf1ff; border: 1px solid #d8e5ff; border-radius: 10px; font-size: 14px; font-weight: 700; }
+.tenant-title-meta { display: flex; align-items: center; gap: 8px; margin-top: 6px; color: var(--secondary); font-size: 11px; }
+.tenant-status { display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; color: #067647; background: #ecfdf3; border: 1px solid #d1f2df; border-radius: 5px; font-size: 10px; font-weight: 550; }
+.tenant-status.disabled { color: #b42318; background: #fff4f2; border-color: #fee4e2; }
+.tenant-tabs { display: flex; gap: 26px; height: 43px; margin-bottom: 18px; border-bottom: 1px solid var(--border); }
+.tenant-tab { position: relative; padding: 0 2px; color: #667085; background: transparent; border: 0; font-size: 12px; font-weight: 500; cursor: pointer; }
+.tenant-tab:hover { color: #175cd3; }
+.tenant-tab.active { color: #175cd3; font-weight: 600; }
+.tenant-tab.active::after { position: absolute; right: 0; bottom: -1px; left: 0; height: 2px; background: #155eef; border-radius: 2px 2px 0 0; content: ''; }
+.tenant-page .panel { overflow: visible; }
+.tenant-panel { margin-top: 0; border-radius: 10px; box-shadow: 0 1px 2px rgba(16,24,40,.025); }
+.tenant-panel .panel-head { min-height: 54px; padding: 0 18px; }
+.tenant-panel .panel-title { font-size: 14px; font-weight: 600; }
+.tenant-panel > .description { display: block; padding: 12px 18px 0; }
+.tenant-empty { display: flex; align-items: center; flex-direction: column; padding: 42px 24px; text-align: center; }
+.tenant-empty-mark { display: grid; place-items: center; width: 38px; height: 38px; margin-bottom: 13px; color: #528bff; background: #f0f5ff; border: 1px solid #e0eaff; border-radius: 10px; font-size: 12px; font-weight: 650; }
+.tenant-empty h3 { margin: 0; color: #344054; font-size: 14px; font-weight: 600; }
+.tenant-empty p { max-width: 520px; margin: 8px 0 0; color: var(--secondary); font-size: 12px; line-height: 20px; }
+.tenant-action-card { margin: 18px; padding: 18px; background: #fafbfc; border: 1px solid #e8ecf2; border-radius: 9px; }
+.tenant-action-card + .tenant-action-card { margin-top: 0; border-top: 1px solid #e8ecf2; }
+.tenant-action-head { margin-bottom: 15px; }
+.tenant-action-head h3 { margin: 0; color: #344054; font-size: 13px; font-weight: 600; }
+.tenant-action-head p { margin: 5px 0 0; color: var(--secondary); font-size: 11px; line-height: 18px; }
+.tenant-form-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 13px 16px; }
+.tenant-form-grid.three { grid-template-columns: repeat(3,minmax(0,1fr)); }
+.tenant-form-grid.four { grid-template-columns: repeat(4,minmax(0,1fr)); }
+.tenant-field { display: flex; min-width: 0; flex-direction: column; gap: 6px; color: #475467; font-size: 11px; font-weight: 500; }
+.tenant-field input { width: 100%; height: 37px; padding: 0 11px; color: #344054; background: #fff; border: 1px solid #d9dfe7; border-radius: 7px; font-size: 12px; outline: none; transition: border-color .15s, box-shadow .15s; }
+.tenant-field input:focus { border-color: #84adff; box-shadow: 0 0 0 3px rgba(82,139,255,.12); }
+.tenant-field .ui-select-trigger { height: 37px; border-color: #d9dfe7; border-radius: 7px; font-size: 12px; }
+.tenant-form-actions { display: flex; align-items: flex-end; justify-content: flex-end; }
+.tenant-form-actions .button { height: 37px; padding: 0 16px; font-size: 12px; }
+.tenant-form-footer { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 15px; }
+.tenant-form-footer .description { margin: 0; font-size: 11px; }
+.tenant-form-footer .button { height: 37px; padding: 0 16px; font-size: 12px; }
+.tenant-page .table-scroll { overflow: visible; }
+.tenant-page .data-table th { height: 38px; padding: 0 18px; font-size: 10px; }
+.tenant-page .data-table td { height: 56px; padding: 10px 18px; font-size: 12px; }
+.tenant-page .card-actions { flex-wrap: wrap; gap: 8px; }
+.users-table th:last-child { width: 350px; }
+.user-transfer { align-items: center; }
+.user-transfer .ui-select { flex: 1 1 110px; width: auto; min-width: 0; }
+.user-transfer .ui-select:first-child { flex-grow: 1.5; }
+.user-transfer .action { flex: none; white-space: nowrap; }
+.user-lifecycle { margin-top: 8px; }
+.tenant-page .alert { display: flex; align-items: center; gap: 10px; margin: 0 0 15px; }
+.tenant-page .alert button { margin-left: auto; }
+.tenant-page .alert strong { display: block; overflow-wrap: anywhere; }
+.tenant-page .secret-value { padding: 8px 10px; background: #f8fafc; border: 1px solid #e4e7ec; border-radius: 6px; }
+@media (max-width: 1100px) {
+  .tenant-form-grid.four { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 800px) {
+  .tenant-page { padding: 22px 18px 32px; }
+  .tenant-form-grid, .tenant-form-grid.three, .tenant-form-grid.four { grid-template-columns: 1fr; }
+  .tenant-form-actions { justify-content: flex-start; }
+  .tenant-form-footer { align-items: flex-start; flex-direction: column; }
+  .tenant-tabs { gap: 20px; overflow-x: auto; }
+  .tenant-page .heading { align-items: flex-start; }
+}

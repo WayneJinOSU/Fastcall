@@ -14,32 +14,40 @@ from fastcall.infrastructure.security import PhoneHmac, SecretCodec
 from fastcall.infrastructure.unit_of_work import SqlAlchemyUnitOfWork
 from fastcall.main import create_app
 from fastcall.settings import Settings
-from tests.unit.fastcall.fixtures import valid_config
+from tests.unit.fastcall.fixtures import seed_primary_credential, valid_config
 
 
 class FakeAgentReportClient:
     def __init__(self):
         self.filters = None
+        self.scope = None
         self.error = None
 
-    async def list_records(self, filters):
+    async def list_records(self, filters, scope=None):
         self.filters = filters
+        self.scope = scope
         if self.error:
             raise self.error
         return {"items": [{"record_id": 7, "call_uuid": "call_1"}], "summary": {}, "next_cursor": None}
 
-    async def get_summary(self, filters):
+    async def get_summary(self, filters, scope=None):
         self.filters = filters
+        self.scope = scope
         return {"logical_calls": 2, "voicemail_rate": 50}
 
-    async def get_daily(self, filters):
+    async def get_daily(self, filters, scope=None):
         self.filters = filters
+        self.scope = scope
         return {"items": [], "start_at": filters["start_at"], "end_at": filters["end_at"]}
 
-    async def get_facets(self):
+    async def get_facets(self, scope=None):
         return {"robot_codes": ["robot-1"], "bot_modes": ["standard"]}
 
-    async def get_record(self, record_id):
+    async def list_unassigned(self, filters):
+        self.filters = filters
+        return {"items": [], "summary": {}, "next_cursor": None}
+
+    async def get_record(self, record_id, scope=None):
         if self.error:
             raise self.error
         return {"record_id": record_id, "call_uuid": "call_1"}
@@ -71,9 +79,10 @@ class ConsoleOutboundApiTests(unittest.TestCase):
         self.client = TestClient(self.app)
         seed_uow = SqlAlchemyUnitOfWork(self.sessions())
         seed_console_owner(settings, seed_uow)
+        seed_primary_credential(seed_uow)
         seed_uow.close()
         self.management = {"Authorization": "Bearer management-token", "X-Actor-Id": "user-1"}
-        self.open = {"Authorization": "Bearer open-token"}
+        self.open = {"Authorization": "Bearer management-token"}
         login = self.client.post(
             "/console/api/v1/login",
             json={"actor_id": "admin", "password": "correct-password"},

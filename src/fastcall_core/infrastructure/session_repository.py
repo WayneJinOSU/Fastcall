@@ -1,8 +1,13 @@
+from sqlalchemy import select
+
 from fastcall_core.domain.calls import CallStatus, SessionState, validate_call_transition
 from fastcall_core.domain.errors import RobotConfigError
 from fastcall_core.domain.outbound_tasks import TaskStatus
 from fastcall_core.infrastructure.outbound_orm import (
     OutboundCallModel,
+)
+from fastcall_core.infrastructure.routing_orm import (
+    SipTrunkHealthModel, SipTrunkModel, TenantTrunkGrantModel,
 )
 from fastcall_core.infrastructure.outbound_repositories import (
     SqlAlchemyCallEventRepository,
@@ -21,7 +26,9 @@ class SqlAlchemyAgentSessionRepository:
         self.contacts = SqlAlchemyTaskContactRepository(session)
         self.events = SqlAlchemyCallEventRepository(session)
 
-    def _lock_aggregate(self, call_id, allow_terminal_task=False):
+    def _lock_aggregate(
+        self, call_id, allow_terminal_task=False, allow_pending_failover=False
+    ):
         existing = self.calls.get(call_id)
         if existing is None:
             raise RobotConfigError("OUTBOUND_CALL_NOT_FOUND", "Outbound call not found")
@@ -30,13 +37,42 @@ class SqlAlchemyAgentSessionRepository:
         call = self.calls.get_for_update(call_id)
         if task is None or contact is None or call is None:
             raise RobotConfigError("OUTBOUND_CALL_NOT_FOUND", "Outbound call not found")
-        if contact.active_call_id != call_id:
+        if contact.active_call_id != call_id and not (
+            allow_pending_failover
+            and contact.active_call_id is None
+            and contact.pending_failover_from_call_id == call_id
+        ):
             raise RobotConfigError("ACTIVE_CALL_MISMATCH", "Contact active_call_id does not match")
         if not allow_terminal_task and task.status in (
             TaskStatus.CANCELLED.value, TaskStatus.COMPLETED.value
         ):
             raise RobotConfigError("OUTBOUND_TASK_TERMINAL", "Task is already terminal")
         return task, contact, call
+
+    def lock_routed(self, call_id):
+        existing = self.calls.get(call_id)
+        if existing is None:
+            raise RobotConfigError("OUTBOUND_CALL_NOT_FOUND", "Outbound call not found")
+        task = self.tasks.get_for_update(existing.task_id)
+        contact = self.contacts.get_for_update(existing.contact_id)
+        trunk = self.session.execute(
+            select(SipTrunkModel).where(
+                SipTrunkModel.id == existing.trunk_id,
+            ).with_for_update()
+        ).scalar_one_or_none()
+        grant = self.session.execute(
+            select(TenantTrunkGrantModel).where(
+                TenantTrunkGrantModel.trunk_id == existing.trunk_id,
+                TenantTrunkGrantModel.tenant_id == existing.tenant_id,
+            ).with_for_update()
+        ).scalar_one_or_none()
+        health = self.session.execute(
+            select(SipTrunkHealthModel).where(
+                SipTrunkHealthModel.trunk_id == existing.trunk_id,
+            ).with_for_update()
+        ).scalar_one_or_none()
+        call = self.calls.get_for_update(call_id)
+        return task, contact, call, trunk, grant, health
 
     def _validate_claimable(self, call):
         if call.status != CallStatus.ANSWERED.value:

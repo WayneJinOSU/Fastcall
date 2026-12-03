@@ -6,13 +6,17 @@ import json
 import uuid
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastcall.api.console.auth import ConsoleSession, console_session, console_operator_write_session
+from fastcall.api.console.auth import (
+    ConsoleSession, console_admin_write_session, console_session,
+    console_operator_write_session,
+)
 from fastcall.api.dependencies import get_secret_codec, get_uow
 from fastcall.api.requests import RequestModel
 from fastcall.application.contact_import import parse_contact_file, validate_contact_rows
 from fastcall.application.outbound_queries import OutboundQueryUseCase
 from fastcall.application.outbound_tasks import OutboundTasksUseCase
 from fastcall.application.task_control import CancelTaskUseCase
+from fastcall.application.webhook_delivery import ResetWebhookDeliveryUseCase
 from fastcall_core.domain.errors import RobotConfigError
 
 
@@ -27,10 +31,13 @@ class CancelRequest(StateVersionRequest):
     hangup_active: bool = True
 
 
-def _tasks(uow, codec, request):
+def _tasks(uow, codec, request, scope):
     return OutboundTasksUseCase(
         uow, codec, request.app.state.phone_hmac,
         sip_enabled=request.app.state.settings.sip_enabled,
+        scope=scope,
+        require_webhook_credentials=request.app.state.settings.tenant_rbac_enabled,
+        require_destination_coverage=request.app.state.settings.auto_routing_enabled,
     )
 
 
@@ -44,8 +51,8 @@ async def _read_upload(file: UploadFile) -> bytes:
     return content
 
 
-def _published_app(uow, robot_code):
-    app = uow.apps.get_by_code(robot_code)
+def _published_app(uow, robot_code, tenant_id):
+    app = uow.apps.get_by_code(robot_code, tenant_id)
     if app is None or not app.enabled:
         raise RobotConfigError("ROBOT_APP_NOT_FOUND", "Robot application not found or disabled")
     release = uow.releases.get(app.id)
@@ -77,16 +84,23 @@ def _parse_schedule(value, timezone):
 
 @router.post("/outbound-tasks/import-preview")
 async def import_preview(
+    request: Request,
     robot_code: str = Form(...),
     default_country_code: str = Form("86", pattern=r"^[0-9]{1,4}$"),
     file: UploadFile = File(...),
     uow=Depends(get_uow),
     session: ConsoleSession = Depends(console_operator_write_session),
 ):
-    _, variables = _published_app(uow, robot_code)
+    _, variables = _published_app(uow, robot_code, session.tenant_id)
     content = await _read_upload(file)
     rows = parse_contact_file(file.filename, content)
     preview = validate_contact_rows(rows, variables, default_country_code)
+    if request.app.state.settings.auto_routing_enabled:
+        for contact in preview.contacts:
+            if not uow.routing.has_destination_coverage(session.tenant_id, contact["phone"]):
+                raise RobotConfigError(
+                    "DESTINATION_NOT_COVERED", "No provisioned Trunk covers destination"
+                )
     result = preview.as_dict()
     result["sample"] = [
         {
@@ -117,7 +131,7 @@ async def create_task(
     codec=Depends(get_secret_codec),
     session: ConsoleSession = Depends(console_operator_write_session),
 ):
-    app, variables = _published_app(uow, robot_code)
+    app, variables = _published_app(uow, robot_code, session.tenant_id)
     name = name.strip()
     if not name:
         raise RobotConfigError("CONFIG_VALIDATION_FAILED", "任务名称不能为空")
@@ -162,7 +176,7 @@ async def create_task(
         "retry_policy": retry,
         "callback_url": callback_url or None,
     }
-    tasks = _tasks(uow, codec, request)
+    tasks = _tasks(uow, codec, request, session.scope)
     customer_task_id = f"console-{uuid.uuid4().hex}"
     items = [
         {
@@ -191,14 +205,14 @@ def list_tasks(
     uow=Depends(get_uow),
     session: ConsoleSession = Depends(console_session),
 ):
-    return OutboundQueryUseCase(uow).list_tasks(
+    return OutboundQueryUseCase(uow, session.scope).list_tasks(
         status, robot_app_id, search, cursor, limit
     )
 
 
 @router.get("/outbound-tasks/{task_id}")
 def get_task(task_id: str, uow=Depends(get_uow), session=Depends(console_session)):
-    return OutboundQueryUseCase(uow).get_console_task(task_id)
+    return OutboundQueryUseCase(uow, session.scope).get_console_task(task_id)
 
 
 @router.get("/outbound-tasks/{task_id}/contacts")
@@ -211,7 +225,7 @@ def list_contacts(
     uow=Depends(get_uow),
     session=Depends(console_session),
 ):
-    return OutboundQueryUseCase(uow).list_contacts(
+    return OutboundQueryUseCase(uow, session.scope).list_contacts(
         task_id, status, result_code, cursor, limit
     )
 
@@ -227,7 +241,7 @@ def list_calls(
     uow=Depends(get_uow),
     session=Depends(console_session),
 ):
-    return OutboundQueryUseCase(uow).list_console_calls(
+    return OutboundQueryUseCase(uow, session.scope).list_console_calls(
         task_id, status, result_code, contact_id, cursor, limit
     )
 
@@ -241,8 +255,8 @@ def start_task(
     codec=Depends(get_secret_codec),
     session=Depends(console_operator_write_session),
 ):
-    task = _tasks(uow, codec, request).start(task_id, data.expected_state_version)
-    return OutboundQueryUseCase(uow).get_console_task(task["task_id"])
+    task = _tasks(uow, codec, request, session.scope).start(task_id, data.expected_state_version)
+    return OutboundQueryUseCase(uow, session.scope).get_console_task(task["task_id"])
 
 
 @router.post("/outbound-tasks/{task_id}/pause")
@@ -254,8 +268,8 @@ def pause_task(
     codec=Depends(get_secret_codec),
     session=Depends(console_operator_write_session),
 ):
-    task = _tasks(uow, codec, request).pause(task_id, data.expected_state_version)
-    return OutboundQueryUseCase(uow).get_console_task(task["task_id"])
+    task = _tasks(uow, codec, request, session.scope).pause(task_id, data.expected_state_version)
+    return OutboundQueryUseCase(uow, session.scope).get_console_task(task["task_id"])
 
 
 @router.post("/outbound-tasks/{task_id}/resume")
@@ -267,8 +281,8 @@ def resume_task(
     codec=Depends(get_secret_codec),
     session=Depends(console_operator_write_session),
 ):
-    task = _tasks(uow, codec, request).resume(task_id, data.expected_state_version)
-    return OutboundQueryUseCase(uow).get_console_task(task["task_id"])
+    task = _tasks(uow, codec, request, session.scope).resume(task_id, data.expected_state_version)
+    return OutboundQueryUseCase(uow, session.scope).get_console_task(task["task_id"])
 
 
 @router.post("/outbound-tasks/{task_id}/cancel")
@@ -279,12 +293,22 @@ async def cancel_task(
     uow=Depends(get_uow),
     session=Depends(console_operator_write_session),
 ):
-    task = await CancelTaskUseCase(uow, request.app.state.hangup_client).execute(
+    task = await CancelTaskUseCase(
+        uow, request.app.state.hangup_client, scope=session.scope
+    ).execute(
         task_id, data.expected_state_version, data.hangup_active
     )
-    return OutboundQueryUseCase(uow).get_console_task(task["task_id"])
+    return OutboundQueryUseCase(uow, session.scope).get_console_task(task["task_id"])
 
 
 @router.get("/calls/{call_id}")
 def get_call(call_id: str, uow=Depends(get_uow), session=Depends(console_session)):
-    return OutboundQueryUseCase(uow).get_console_call(call_id)
+    return OutboundQueryUseCase(uow, session.scope).get_console_call(call_id)
+
+
+@router.post("/webhook-deliveries/{delivery_id}:reset")
+def reset_webhook(
+    delivery_id: str, uow=Depends(get_uow),
+    session=Depends(console_admin_write_session),
+):
+    return ResetWebhookDeliveryUseCase(uow, scope=session.scope).execute(delivery_id)

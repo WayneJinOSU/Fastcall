@@ -52,10 +52,13 @@ class CancelRequest(StateVersionRequest):
     hangup_active: bool = True
 
 
-def _tasks(uow, codec, request: Request):
+def _tasks(uow, codec, request: Request, scope):
     return OutboundTasksUseCase(
         uow, codec, request.app.state.phone_hmac,
         sip_enabled=request.app.state.settings.sip_enabled,
+        scope=scope,
+        require_webhook_credentials=request.app.state.settings.tenant_rbac_enabled,
+        require_destination_coverage=request.app.state.settings.auto_routing_enabled,
     )
 
 
@@ -63,39 +66,41 @@ def _tasks(uow, codec, request: Request):
 def create_task(
     customer_task_id: str = Path(min_length=1, max_length=128),
     data: TaskPutRequest = None, request: Request = None,
-    uow=Depends(get_uow), codec=Depends(get_secret_codec), _=auth,
+    uow=Depends(get_uow), codec=Depends(get_secret_codec), scope=auth,
 ):
-    return _tasks(uow, codec, request).create(customer_task_id, data.model_dump())
+    return _tasks(uow, codec, request, scope).create(customer_task_id, data.model_dump())
 
 
 @router.post("/outbound-tasks/{task_id}/contacts")
-def import_contacts(task_id: str, data: ImportContactsRequest, request: Request, uow=Depends(get_uow), codec=Depends(get_secret_codec), _=auth):
-    return _tasks(uow, codec, request).import_contacts(task_id, [item.model_dump() for item in data.contacts])
+def import_contacts(task_id: str, data: ImportContactsRequest, request: Request, uow=Depends(get_uow), codec=Depends(get_secret_codec), scope=auth):
+    return _tasks(uow, codec, request, scope).import_contacts(task_id, [item.model_dump() for item in data.contacts])
 
 
 @router.get("/outbound-tasks/{task_id}")
-def get_task(task_id: str, uow=Depends(get_uow), _=auth):
-    return OutboundTasksUseCase(uow, None, None).get(task_id)
+def get_task(task_id: str, uow=Depends(get_uow), scope=auth):
+    return OutboundTasksUseCase(uow, None, None, scope=scope).get(task_id)
 
 
 @router.post("/outbound-tasks/{task_id}/start")
-def start_task(task_id: str, data: StateVersionRequest, request: Request, uow=Depends(get_uow), codec=Depends(get_secret_codec), _=auth):
-    return _tasks(uow, codec, request).start(task_id, data.expected_state_version)
+def start_task(task_id: str, data: StateVersionRequest, request: Request, uow=Depends(get_uow), codec=Depends(get_secret_codec), scope=auth):
+    return _tasks(uow, codec, request, scope).start(task_id, data.expected_state_version)
 
 
 @router.post("/outbound-tasks/{task_id}/pause")
-def pause_task(task_id: str, data: StateVersionRequest, request: Request, uow=Depends(get_uow), codec=Depends(get_secret_codec), _=auth):
-    return _tasks(uow, codec, request).pause(task_id, data.expected_state_version)
+def pause_task(task_id: str, data: StateVersionRequest, request: Request, uow=Depends(get_uow), codec=Depends(get_secret_codec), scope=auth):
+    return _tasks(uow, codec, request, scope).pause(task_id, data.expected_state_version)
 
 
 @router.post("/outbound-tasks/{task_id}/resume")
-def resume_task(task_id: str, data: StateVersionRequest, request: Request, uow=Depends(get_uow), codec=Depends(get_secret_codec), _=auth):
-    return _tasks(uow, codec, request).resume(task_id, data.expected_state_version)
+def resume_task(task_id: str, data: StateVersionRequest, request: Request, uow=Depends(get_uow), codec=Depends(get_secret_codec), scope=auth):
+    return _tasks(uow, codec, request, scope).resume(task_id, data.expected_state_version)
 
 
 @router.post("/outbound-tasks/{task_id}/cancel")
-async def cancel_task(task_id: str, data: CancelRequest, request: Request, uow=Depends(get_uow), _=auth):
-    return await CancelTaskUseCase(uow, request.app.state.hangup_client).execute(
+async def cancel_task(task_id: str, data: CancelRequest, request: Request, uow=Depends(get_uow), scope=auth):
+    return await CancelTaskUseCase(
+        uow, request.app.state.hangup_client, scope=scope
+    ).execute(
         task_id, data.expected_state_version, data.hangup_active
     )
 
@@ -104,25 +109,25 @@ async def cancel_task(task_id: str, data: CancelRequest, request: Request, uow=D
 def list_contacts(
     task_id: str, status: str | None = None, result_code: str | None = None,
     cursor: str | None = None, limit: int = Query(50, ge=1, le=200),
-    uow=Depends(get_uow), _=auth,
+    uow=Depends(get_uow), scope=auth,
 ):
-    return OutboundQueryUseCase(uow).list_contacts(task_id, status, result_code, cursor, limit)
+    return OutboundQueryUseCase(uow, scope).list_contacts(task_id, status, result_code, cursor, limit)
 
 
 @router.get("/outbound-tasks/{task_id}/calls")
 def list_calls(
     task_id: str, status: str | None = None, result_code: str | None = None,
     contact_id: str | None = None, cursor: str | None = None,
-    limit: int = Query(50, ge=1, le=200), uow=Depends(get_uow), _=auth,
+    limit: int = Query(50, ge=1, le=200), uow=Depends(get_uow), scope=auth,
 ):
-    return OutboundQueryUseCase(uow).list_calls(task_id, status, result_code, contact_id, cursor, limit)
+    return OutboundQueryUseCase(uow, scope).list_calls(task_id, status, result_code, contact_id, cursor, limit)
 
 
 @router.get("/task-contacts/{contact_id}")
-def get_contact(contact_id: str, uow=Depends(get_uow), _=auth):
-    return OutboundQueryUseCase(uow).get_contact(contact_id)
+def get_contact(contact_id: str, uow=Depends(get_uow), scope=auth):
+    return OutboundQueryUseCase(uow, scope).get_contact(contact_id)
 
 
 @router.get("/calls/{call_id}")
-def get_call(call_id: str, uow=Depends(get_uow), _=auth):
-    return OutboundQueryUseCase(uow).get_call(call_id)
+def get_call(call_id: str, uow=Depends(get_uow), scope=auth):
+    return OutboundQueryUseCase(uow, scope).get_call(call_id)

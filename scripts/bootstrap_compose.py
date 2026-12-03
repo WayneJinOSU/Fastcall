@@ -274,7 +274,8 @@ def sip_settings(source):
     gateway_host = source.get("FREESWITCH_SIP_HOST", "").strip()
     app_env = source.get("APP_ENV", "").strip()
     dial_mode = source.get("FREESWITCH_DIAL_MODE", "gateway").strip()
-    if app_env == "prod" and (not gateway or not gateway_host):
+    inventory = source.get("FASTCALL_SIP_INVENTORY_JSON", "").strip()
+    if app_env == "prod" and not inventory and (not gateway or not gateway_host):
         raise RuntimeError(
             "FREESWITCH_SIP_GATEWAY and FREESWITCH_SIP_HOST are required when APP_ENV=prod"
         )
@@ -374,6 +375,12 @@ def main():
         ),
         "FASTCALL_GLOBAL_MAX_CONCURRENT": source.get("FASTCALL_GLOBAL_MAX_CONCURRENT", "50"),
         "FASTCALL_GLOBAL_CALLS_PER_MINUTE": source.get("FASTCALL_GLOBAL_CALLS_PER_MINUTE", "60"),
+        "FASTCALL_TENANT_RBAC_ENABLED": source.get("FASTCALL_TENANT_RBAC_ENABLED", "false"),
+        "FASTCALL_TENANT_CREATION_MODE": source.get("FASTCALL_TENANT_CREATION_MODE", "disabled"),
+        "FASTCALL_TENANT_ALLOWLIST": source.get("FASTCALL_TENANT_ALLOWLIST", ""),
+        "FASTCALL_AUTO_ROUTING_ENABLED": source.get("FASTCALL_AUTO_ROUTING_ENABLED", "false"),
+        "FASTCALL_SIP_INVENTORY_JSON": source.get("FASTCALL_SIP_INVENTORY_JSON", ""),
+        "FASTCALL_SIP_CREDENTIALS_JSON": source.get("FASTCALL_SIP_CREDENTIALS_JSON", ""),
     }
     generated_sip_password = not source.get("FREESWITCH_LOCAL_PASSWORD")
     result.update(sip_settings({**source, "APP_ENV": result["APP_ENV"]}))

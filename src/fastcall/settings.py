@@ -1,4 +1,5 @@
 import os
+import json
 from dataclasses import dataclass
 
 
@@ -15,6 +16,16 @@ def _env_bool(name, default):
     if normalized in {"0", "false", "no", "off"}:
         return False
     raise RuntimeError(f"{name} must be a boolean")
+
+
+def _webhook_secret_refs():
+    raw = os.getenv("FASTCALL_WEBHOOK_SECRETS_JSON", "").strip()
+    if not raw:
+        return ()
+    values = json.loads(raw)
+    if not isinstance(values, dict):
+        raise RuntimeError("FASTCALL_WEBHOOK_SECRETS_JSON must be a JSON object")
+    return tuple(values)
 
 
 @dataclass(frozen=True)
@@ -36,6 +47,11 @@ class Settings:
     agent_token: str = ""
     media_token: str = ""
     sip_enabled: bool = True
+    tenant_rbac_enabled: bool = False
+    tenant_creation_mode: str = "disabled"
+    tenant_allowlist: tuple[str, ...] = ()
+    webhook_secret_refs: tuple[str, ...] = ()
+    auto_routing_enabled: bool = False
 
     @classmethod
     def from_env(cls):
@@ -66,6 +82,13 @@ class Settings:
             agent_token=os.getenv("FASTCALL_AGENT_TOKEN", "").strip(),
             media_token=os.getenv("FASTCALL_MEDIA_TOKEN", "").strip(),
             sip_enabled=_env_bool("FASTCALL_SIP_ENABLED", True),
+            tenant_rbac_enabled=_env_bool("FASTCALL_TENANT_RBAC_ENABLED", False),
+            tenant_creation_mode=os.getenv("FASTCALL_TENANT_CREATION_MODE", "disabled").strip(),
+            tenant_allowlist=tuple(filter(None, (
+                value.strip() for value in os.getenv("FASTCALL_TENANT_ALLOWLIST", "").split(",")
+            ))),
+            webhook_secret_refs=_webhook_secret_refs(),
+            auto_routing_enabled=_env_bool("FASTCALL_AUTO_ROUTING_ENABLED", False),
         )
 
     def validate(self):
@@ -87,3 +110,9 @@ class Settings:
             raise RuntimeError("Console session secret must be at least 32 characters")
         if not self.sip_enabled:
             raise RuntimeError("SIP must be enabled")
+        if self.tenant_creation_mode not in {"disabled", "test", "allowlist", "ga"}:
+            raise RuntimeError("FASTCALL_TENANT_CREATION_MODE must be disabled, test, allowlist or ga")
+        if self.tenant_creation_mode == "ga" and not self.tenant_rbac_enabled:
+            raise RuntimeError("Tenant GA requires FASTCALL_TENANT_RBAC_ENABLED=true")
+        if self.auto_routing_enabled and not self.tenant_rbac_enabled:
+            raise RuntimeError("Automatic Trunk routing requires Tenant RBAC")

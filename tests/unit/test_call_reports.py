@@ -144,6 +144,46 @@ class CallReportRepositoryTests(unittest.TestCase):
         self.assertNotIn("secret", str(detail))
         self.assertIsNone(self.client.get_record(999))
 
+    def test_tenant_scope_covers_lists_aggregates_facets_detail_and_cursor(self):
+        with self.engine.begin() as conn:
+            rows = (
+                (10, "call-a", "org-a", "tenant-a", "app-a", "attributed", "robot-a"),
+                (14, "call-a-2", "org-a", "tenant-a", "app-a", "attributed", "robot-a"),
+                (11, "call-b", "org-a", "tenant-b", "app-b", "attributed", "robot-b"),
+                (12, "call-u", None, None, None, "unassigned", "robot-u"),
+                (13, "call-l", None, None, None, "legacy_unassigned", "robot-l"),
+            )
+            for row_id, call_uuid, org_id, tenant_id, app_id, attribution, robot_code in rows:
+                conn.execute(text("""
+                    INSERT INTO call_record (
+                        id, call_uuid, organization_id, tenant_id, robot_app_id,
+                        attribution_status, call_source, robot_code, bot_mode,
+                        task_start_time, task_duration_sec, created_at
+                    ) VALUES (
+                        :id, :call_uuid, :org_id, :tenant_id, :app_id,
+                        :attribution, 'fastcall_outbound', :robot_code, 'standard',
+                        :started, 10, CURRENT_TIMESTAMP
+                    )
+                """), {
+                    "id": row_id, "call_uuid": call_uuid, "org_id": org_id,
+                    "tenant_id": tenant_id, "app_id": app_id,
+                    "attribution": attribution, "robot_code": robot_code,
+                    "started": START + 4 * HOUR + row_id,
+                })
+        tenant_a = CallReportRepository("org-a", "tenant-a")
+        listed = tenant_a.list_records(limit=1)
+        self.assertEqual([item["record_id"] for item in listed["items"]], [14])
+        self.assertEqual(listed["summary"]["total_records"], 2)
+        self.assertEqual(tenant_a.get_summary()["total_records"], 2)
+        self.assertEqual(tenant_a.get_facets()["robot_codes"], ["robot-a"])
+        self.assertEqual(tenant_a.get_record(10)["record_id"], 10)
+        self.assertIsNone(tenant_a.get_record(11))
+        self.assertIsNone(tenant_a.get_record(12))
+        tenant_b = CallReportRepository("org-a", "tenant-b")
+        with self.assertRaises(ValueError):
+            tenant_b.list_records(cursor=listed["next_cursor"])
+        self.assertEqual([item["record_id"] for item in tenant_b.list_records()["items"]], [11])
+
     def test_existing_sqlite_table_is_upgraded(self):
         engine = create_engine("sqlite://")
         with engine.begin() as conn:

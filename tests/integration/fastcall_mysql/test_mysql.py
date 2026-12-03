@@ -1,4 +1,5 @@
 import os
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import unquote, urlsplit
@@ -6,16 +7,24 @@ from urllib.parse import unquote, urlsplit
 import pymysql
 from pymysql.constants import CLIENT
 from sqlalchemy import create_engine, select, text
+from sqlalchemy.exc import DatabaseError, IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from fastcall.application.publication import PublicationUseCase
 from fastcall.application.robot_apps import RobotAppsUseCase
 from fastcall.application.validation import ValidateConfigUseCase
 from fastcall.capabilities.loader import load_catalog
+from fastcall_core.application.dto import new_id
 from fastcall_core.application.outbound_ports import CallEventRecord
+from fastcall_core.domain.errors import RobotConfigError
+from fastcall_core.domain.tenancy import TenantScope
 from fastcall_core.infrastructure.orm import RobotAppVersionModel, RobotConfigAuditLogModel
-from fastcall_core.infrastructure.outbound_orm import CallEventModel
+from fastcall_core.infrastructure.outbound_orm import CallEventModel, OutboundCallModel
 from fastcall.application.outbound_tasks import OutboundTasksUseCase
+from fastcall.application.console_users import ConsoleUsersUseCase
+from fastcall.application.credential_admin import CredentialAdminUseCase
+from fastcall.application.tenancy import seed_default_tenancy
+from fastcall.application.tenant_admin import TenantAdminUseCase
 from fastcall.infrastructure.security import PhoneHmac, SecretCodec
 from fastcall.infrastructure.unit_of_work import SqlAlchemyUnitOfWork
 from tests.unit.fastcall.fixtures import valid_config
@@ -57,6 +66,9 @@ class MySQLIntegrationTests(unittest.TestCase):
             self.engine.dispose()
 
     def _initialize_schema(self):
+        self._execute_sql_file("deploy/mysql/fastcall_current_schema.sql")
+
+    def _execute_sql_file(self, path):
         from tests.integration.fastcall_mysql.sql_snapshot import execute_sql_file
 
         parsed = urlsplit(self.database_url)
@@ -67,7 +79,7 @@ class MySQLIntegrationTests(unittest.TestCase):
             client_flag=CLIENT.MULTI_STATEMENTS,
         )
         try:
-            execute_sql_file(connection, "deploy/mysql/fastcall_current_schema.sql")
+            execute_sql_file(connection, path)
         finally:
             connection.close()
 
@@ -77,11 +89,13 @@ class MySQLIntegrationTests(unittest.TestCase):
                 connection.execute(text(f"DROP TRIGGER IF EXISTS {table}_no_update"))
                 connection.execute(text(f"DROP TRIGGER IF EXISTS {table}_no_delete"))
             for table in (
-                "scheduler_state", "outbound_call_analysis", "call_analysis",
+                "call_record", "scheduler_state", "outbound_call_analysis", "call_analysis",
+                "sip_trunk_health", "tenant_trunk_grant", "sip_trunk",
                 "webhook_delivery", "call_blacklist", "call_event",
                 "outbound_call", "task_contact", "outbound_task",
                 "robot_config_audit_log", "robot_release", "robot_app_version",
-                "robot_app",
+                "robot_app", "api_credential", "webhook_credential", "tenant_membership",
+                "organization_membership", "tenant", "organization",
             ):
                 connection.execute(text(f"DROP TABLE IF EXISTS {table}"))
 
@@ -137,6 +151,257 @@ class MySQLIntegrationTests(unittest.TestCase):
         self.assertEqual(resolved["config_hash"], report["config_hash"])
         self.assertEqual(resolved["app_config"], valid_config())
 
+    def test_tenant_membership_and_webhook_ids_fit_real_schema(self):
+        scope = TenantScope("org_default", "tenant_default")
+        seed_default_tenancy(self.uow)
+        created = ConsoleUsersUseCase(self.uow).create_user(
+            f"{new_id('member')}@example.test", "Member", "viewer", "integration"
+        )
+        member = TenantAdminUseCase(self.uow, scope).add_member(
+            created["user"]["user_id"], "admin", "integration"
+        )["member"]
+        webhook = CredentialAdminUseCase(self.uow, scope).bind_webhook_secret(
+            "mysql-hook", ("mysql-hook",)
+        )
+        self.assertEqual(member["role"], "admin")
+        self.assertLessEqual(len(webhook["credential_id"]), 40)
+        self.assertEqual(webhook["secret_ref"], "mysql-hook")
+
+    def test_concurrent_tenant_disable_preserves_last_active(self):
+        scope = TenantScope("org_default", "tenant_default")
+        seed_default_tenancy(self.uow)
+        tenant = TenantAdminUseCase(self.uow, scope).create_tenant(
+            "tenant-b", "Tenant B", "integration", "test", "test", ()
+        )
+
+        def disable(tenant_id):
+            uow = SqlAlchemyUnitOfWork(self.sessions())
+            try:
+                TenantAdminUseCase(uow, scope).set_tenant_status(
+                    tenant_id, "disabled", "integration"
+                )
+                return "disabled"
+            except RobotConfigError as error:
+                uow.rollback()
+                return error.code
+            finally:
+                uow.close()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(
+                disable, ["tenant_default", tenant["tenant_id"]]
+            ))
+        self.assertEqual(sorted(results), ["LAST_ACTIVE_TENANT", "disabled"])
+        self.assertEqual(
+            self.uow.tenants.count_active_organization_tenants("org_default"), 1
+        )
+
+    def test_single_identity_transfer_and_unique_constraint(self):
+        scope = TenantScope("org_default", "tenant_default")
+        seed_default_tenancy(self.uow)
+        tenant = TenantAdminUseCase(self.uow, scope).create_tenant(
+            "tenant-b", "Tenant B", "integration", "test", "test", ()
+        )
+        created = ConsoleUsersUseCase(self.uow).create_user(
+            f"{new_id('member')}@example.test", "Member", "viewer", "integration"
+        )
+        user_id = created["user"]["user_id"]
+
+        def add(tenant_id):
+            uow = SqlAlchemyUnitOfWork(self.sessions())
+            try:
+                TenantAdminUseCase(uow, TenantScope("org_default", tenant_id)).add_member(
+                    user_id, "operator", "integration"
+                )
+                return "created"
+            except RobotConfigError as error:
+                uow.rollback()
+                return error.code
+            finally:
+                uow.close()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(add, ["tenant_default", tenant["tenant_id"]]))
+        self.assertEqual(sorted(results), ["TENANT_IDENTITY_CONFLICT", "created"])
+        active = self.uow.tenants.get_active_tenant_membership(user_id)
+        self.assertIsNotNone(active)
+        first_tenant = active.tenant_id
+        second_tenant = (
+            tenant["tenant_id"] if first_tenant == "tenant_default" else "tenant_default"
+        )
+        with self.engine.begin() as connection:
+            with self.assertRaises(DatabaseError):
+                connection.execute(text("""
+                    INSERT INTO tenant_membership
+                        (id, tenant_id, user_id, role, status, created_at, updated_at)
+                    VALUES
+                        ('manual-duplicate', :tenant_id, :user_id, 'viewer', 'active', NOW(), NOW())
+                """), {"tenant_id": second_tenant, "user_id": user_id})
+        original_version = self.uow.console_users.get(user_id).auth_version
+        TenantAdminUseCase(self.uow, scope).transfer_membership(
+            user_id, second_tenant, "admin", "integration"
+        )
+        TenantAdminUseCase(self.uow, scope).transfer_membership(
+            user_id, first_tenant, "viewer", "integration"
+        )
+        memberships = self.uow.tenants.list_tenant_memberships_for_user(user_id)
+        self.assertEqual(len(memberships), 2)
+        self.assertEqual(sum(item.status == "active" for item in memberships), 1)
+        current = next(item for item in memberships if item.status == "active")
+        self.assertEqual(current.tenant_id, first_tenant)
+        self.assertEqual(self.uow.console_users.get(user_id).auth_version, original_version + 2)
+        from fastcall.infrastructure.database import Database
+        Database(self.engine, self.sessions).verify()
+
+    def test_unique_identity_writes_map_to_business_errors(self):
+        scope = TenantScope("org_default", "tenant_default")
+        seed_default_tenancy(self.uow)
+        email = f"{new_id('member')}@example.test"
+
+        def create_user(_):
+            uow = SqlAlchemyUnitOfWork(self.sessions())
+            try:
+                ConsoleUsersUseCase(uow).create_user(email, "Member", "viewer", "integration")
+                return "created"
+            except RobotConfigError as error:
+                uow.rollback()
+                return error.code
+            finally:
+                uow.close()
+
+        def create_tenant(_):
+            uow = SqlAlchemyUnitOfWork(self.sessions())
+            try:
+                TenantAdminUseCase(uow, scope).create_tenant(
+                    "same-code", "Same", "integration", "test", "test", ()
+                )
+                return "created"
+            except RobotConfigError as error:
+                uow.rollback()
+                return error.code
+            finally:
+                uow.close()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            user_results = list(executor.map(create_user, range(2)))
+            tenant_results = list(executor.map(create_tenant, range(2)))
+        self.assertEqual(sorted(user_results), ["USER_EXISTS", "created"])
+        self.assertEqual(sorted(tenant_results), ["TENANT_EXISTS", "created"])
+
+    def test_single_identity_upgrade_precheck_and_metadata(self):
+        scope = TenantScope("org_default", "tenant_default")
+        seed_default_tenancy(self.uow)
+        tenant = TenantAdminUseCase(self.uow, scope).create_tenant(
+            "tenant-b", "Tenant B", "integration", "test", "test", ()
+        )
+        created = ConsoleUsersUseCase(self.uow).create_user(
+            f"{new_id('member')}@example.test", "Member", "viewer", "integration"
+        )
+        user_id = created["user"]["user_id"]
+        with self.engine.begin() as connection:
+            connection.execute(text(
+                "ALTER TABLE tenant_membership "
+                "DROP INDEX uq_tenant_membership_active_user, DROP COLUMN active_user_id"
+            ))
+            connection.execute(text("""
+                INSERT INTO tenant_membership
+                    (id, tenant_id, user_id, role, status, created_at, updated_at)
+                VALUES
+                    ('membership-default', 'tenant_default', :user_id, 'admin', 'active', NOW(), NOW()),
+                    ('membership-b', :tenant_id, :user_id, 'viewer', 'active', NOW(), NOW())
+            """), {"tenant_id": tenant["tenant_id"], "user_id": user_id})
+            connection.execute(text("""
+                INSERT INTO organization_membership
+                    (id, organization_id, user_id, role, status, created_at, updated_at)
+                VALUES
+                    ('owner-conflict', 'org_default', :user_id, 'owner', 'active', NOW(), NOW())
+            """), {"user_id": user_id})
+        with self.assertRaises(pymysql.err.OperationalError):
+            self._execute_sql_file("deploy/mysql/fastcall_single_identity_upgrade.sql")
+        with self.engine.begin() as connection:
+            connection.execute(text("DELETE FROM tenant_membership WHERE id = 'membership-b'"))
+        with self.assertRaises(pymysql.err.OperationalError):
+            self._execute_sql_file("deploy/mysql/fastcall_single_identity_upgrade.sql")
+        with self.engine.begin() as connection:
+            connection.execute(text("DELETE FROM organization_membership WHERE id = 'owner-conflict'"))
+        self._execute_sql_file("deploy/mysql/fastcall_single_identity_upgrade.sql")
+        with self.engine.connect() as connection:
+            extra = connection.execute(text("""
+                SELECT EXTRA FROM information_schema.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tenant_membership'
+                  AND COLUMN_NAME = 'active_user_id'
+            """)).scalar_one()
+            unique = connection.execute(text("""
+                SELECT NON_UNIQUE FROM information_schema.STATISTICS
+                WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tenant_membership'
+                  AND INDEX_NAME = 'uq_tenant_membership_active_user'
+            """)).scalar_one()
+        self.assertEqual(extra, "STORED GENERATED")
+        self.assertEqual(unique, 0)
+        from fastcall.infrastructure.database import Database
+        Database(self.engine, self.sessions).verify()
+
+    def test_primary_credential_concurrent_create_copy_and_rotate(self):
+        scope = TenantScope("org_default", "tenant_default")
+        seed_default_tenancy(self.uow)
+        codec = SecretCodec({"v1": b"k" * 32}, "v1")
+
+        def create(_):
+            uow = SqlAlchemyUnitOfWork(self.sessions())
+            try:
+                result = CredentialAdminUseCase(uow, scope, secret_codec=codec).create_credential(
+                    "tenant", "Primary", "integration"
+                )
+                return result
+            except RobotConfigError as error:
+                uow.rollback()
+                return error.code
+            finally:
+                uow.close()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(create, range(2)))
+        errors = [item for item in results if isinstance(item, str)]
+        created = next(item for item in results if isinstance(item, dict))
+        self.assertEqual(errors, ["PRIMARY_CREDENTIAL_EXISTS"])
+        credential_id = created["credential"]["credential_id"]
+        copied = CredentialAdminUseCase(self.uow, scope, secret_codec=codec).reveal_credential(
+            credential_id, "integration"
+        )
+        self.assertEqual(copied["token"], created["token"])
+        rotated = CredentialAdminUseCase(self.uow, scope, secret_codec=codec).rotate_credential(
+            credential_id, "integration"
+        )
+        self.assertNotEqual(rotated["token"], created["token"])
+        with self.assertRaisesRegex(RobotConfigError, "not active"):
+            CredentialAdminUseCase(self.uow, scope, secret_codec=codec).reveal_credential(
+                credential_id, "integration"
+            )
+        self.assertEqual(self.uow.credentials.get_active_main("tenant_default") is not None, True)
+        from fastcall.infrastructure.database import Database
+        Database(self.engine, self.sessions).verify()
+
+    def test_credential_upgrade_adds_copyable_primary_token_schema(self):
+        with self.engine.begin() as connection:
+            connection.execute(text("""
+                ALTER TABLE api_credential
+                DROP INDEX uq_api_credential_active_main,
+                DROP COLUMN active_main_tenant_id,
+                DROP COLUMN token_suffix,
+                DROP COLUMN token_key_version,
+                DROP COLUMN token_ciphertext
+            """))
+        self._execute_sql_file("deploy/mysql/fastcall_credential_upgrade.sql")
+        with self.engine.connect() as connection:
+            unique = connection.execute(text("""
+                SELECT NON_UNIQUE FROM information_schema.STATISTICS
+                WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'api_credential'
+                  AND INDEX_NAME = 'uq_api_credential_active_main'
+            """)).scalar_one()
+        self.assertEqual(unique, 0)
+        from fastcall.infrastructure.database import Database
+        Database(self.engine, self.sessions).verify()
+
     def test_outbound_reservation_and_concurrent_event_deduplication(self):
         report = self.apps.validate(self.app["app_id"], 1, self.validator)
         published = PublicationUseCase(self.uow, self.validator).publish(
@@ -181,6 +446,345 @@ class MySQLIntegrationTests(unittest.TestCase):
         self.assertEqual(outbound.calls.count_active(), 0)
         outbound.close()
 
+    def test_failover_parent_unique_constraint_rejects_second_child(self):
+        report = self.apps.validate(self.app["app_id"], 1, self.validator)
+        published = PublicationUseCase(self.uow, self.validator).publish(
+            self.app["app_id"], 1, report["config_hash"], "integration"
+        )
+        task = task_record()
+        task.robot_app_id = self.app["app_id"]
+        task.robot_version_id = published["robot_app_version_id"]
+        task.config_hash = published["config_hash"]
+        self.uow.tasks.add(task)
+        self.uow.contacts.add(contact_record())
+        self.uow.calls.reserve("contact_1", "parent_call", "parent_origin", NOW, NOW)
+        self.uow.commit()
+        for index in (1, 2):
+            self.uow.session.add(OutboundCallModel(
+                id=f"child_call_{index}", task_id="task_1", contact_id="contact_1",
+                call_no=index + 1, status="reserved", robot_version_id=published["robot_app_version_id"],
+                config_hash=published["config_hash"], origination_uuid=f"child_origin_{index}",
+                claim_generation=0, session_state="unclaimed", dial_phase="prepared",
+                state_version=1, created_at=NOW, failover_from_call_id="parent_call",
+                route_attempt_no=2,
+            ))
+            if index == 1:
+                self.uow.commit()
+        with self.assertRaises(IntegrityError):
+            self.uow.commit()
+        self.uow.rollback()
+        self.assertEqual(self.uow.session.query(OutboundCallModel).count(), 2)
+
+    def test_scheduler_state_lock_serializes_independent_transactions(self):
+        intervals = [None, None]
+
+        def worker(index):
+            uow = SqlAlchemyUnitOfWork(self.sessions())
+            try:
+                state = uow.scheduler_state.initialize()
+                started_at = time.monotonic()
+                time.sleep(0.1)
+                state.next_dial_at = NOW
+                ended_at = time.monotonic()
+                uow.commit()
+                intervals[index] = (started_at, ended_at)
+            finally:
+                uow.close()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            list(executor.map(worker, range(2)))
+        first, second = sorted(intervals)
+        self.assertLessEqual(first[1], second[0])
+
+    def test_concurrent_routed_reservations_respect_trunk_capacity(self):
+        from fastcall.application.trunk_admin import TrunkAdminUseCase
+        from fastcall_core.domain.tenancy import TenantScope
+        from fastcall.infrastructure.tenant_orm import TenantModel
+        scope = TenantScope("org_default", "tenant_default")
+        self.uow.tenants.add_tenant(TenantModel(
+            id="tenant_default", organization_id="org_default", code="default",
+            name="Default", status="active", created_at=NOW, updated_at=NOW,
+        ))
+        report = self.apps.validate(self.app["app_id"], 1, self.validator)
+        published = PublicationUseCase(self.uow, self.validator).publish(
+            self.app["app_id"], 1, report["config_hash"], "integration"
+        )
+        task = task_record("route_task", "route_customer")
+        task.robot_app_id = self.app["app_id"]
+        task.robot_version_id = published["robot_app_version_id"]
+        task.config_hash = published["config_hash"]
+        self.uow.tasks.add(task)
+        for index in (1, 2):
+            contact = contact_record(
+                f"route_contact_{index}", "route_task", chr(ord("a") + index) * 64
+            )
+            contact.customer_contact_id = f"customer-{index}"
+            contact.import_seq = index
+            self.uow.contacts.add(contact)
+        trunk = TrunkAdminUseCase(self.uow, scope).create_trunk({
+            "code": "route-mysql", "display_name": "Route MySQL", "provider": "test",
+            "destination_prefix": "1", "max_concurrent_calls": 1, "calls_per_minute": 60,
+        }, "integration")
+        grant = TrunkAdminUseCase(self.uow, scope).create_grant(
+            trunk["trunk_id"], "tenant_default",
+            {"max_concurrent_calls": 1, "calls_per_minute": 60}, "integration",
+        )
+        TrunkAdminUseCase(self.uow, scope).update_trunk(
+            trunk["trunk_id"], {"admin_status": "enabled"}, 1
+        )
+        health = self.uow.routing.get_health(trunk["trunk_id"])
+        health.inventory_present = True
+        health.health_state = "healthy"
+        health.registration_state = "reged"
+        health.observed_at = NOW
+        self.uow.commit()
+        selected = self.uow.routing.select_route_for_reservation(
+            task, self.uow.contacts.get("route_contact_1"), "+12025550101", NOW
+        )
+        self.assertEqual(selected, trunk["trunk_id"])
+        self.uow.commit()
+
+        def reserve(index):
+            uow = SqlAlchemyUnitOfWork(self.sessions())
+            try:
+                call = uow.scheduling.reserve_dialable(
+                    f"route_contact_{index}", f"route_call_{index}", f"route_origin_{index}",
+                    NOW, NOW, [("a" * 64, "v1")], 10, 60, auto_route=True, phone="+12025550101",
+                )
+                if call is not None:
+                    uow.commit()
+                return call
+            finally:
+                uow.close()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(reserve, (1, 2)))
+        self.assertEqual(sum(call is not None for call in results), 1)
+        self.uow.session.rollback()
+        statuses = sorted(
+            self.uow.contacts.get(f"route_contact_{index}").status for index in (1, 2)
+        )
+        self.assertEqual(statuses, ["calling", "pending"])
+
+    def test_concurrent_grants_cannot_overallocate_trunk(self):
+        from fastcall.application.trunk_admin import TrunkAdminUseCase
+        from fastcall_core.domain.tenancy import TenantScope
+        from fastcall.infrastructure.tenant_orm import TenantModel
+        scope = TenantScope("org_default", "tenant_default")
+        now = NOW
+        for tenant_id in ("tenant-a", "tenant-b"):
+            self.uow.tenants.add_tenant(TenantModel(
+                id=tenant_id, organization_id="org_default", code=tenant_id,
+                name=tenant_id, status="active", created_at=now, updated_at=now,
+            ))
+        trunk = TrunkAdminUseCase(self.uow, scope).create_trunk({
+            "code": "mysql-trunk", "display_name": "MySQL Trunk", "provider": "test",
+            "destination_prefix": "1", "max_concurrent_calls": 10, "calls_per_minute": 100,
+        }, "integration")
+
+        def create_grant(tenant_id):
+            uow = SqlAlchemyUnitOfWork(self.sessions())
+            try:
+                return TrunkAdminUseCase(uow, scope).create_grant(
+                    trunk["trunk_id"], tenant_id,
+                    {"max_concurrent_calls": 7, "calls_per_minute": 70}, "integration",
+                )
+            finally:
+                uow.close()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(create_grant, tenant_id) for tenant_id in ("tenant-a", "tenant-b")]
+            successes = []
+            failures = []
+            for future in futures:
+                try:
+                    successes.append(future.result())
+                except Exception as error:
+                    failures.append(error)
+        self.assertEqual(len(successes), 1)
+        self.assertEqual(len(failures), 1)
+        self.uow.session.rollback()
+        concurrent, cpm = self.uow.routing.grant_capacity_sum(trunk["trunk_id"])
+        self.assertEqual((concurrent, cpm), (7, 70))
+
+    def test_agent_upgrade_and_reliable_call_backfill(self):
+        report = self.apps.validate(self.app["app_id"], 1, self.validator)
+        published = PublicationUseCase(self.uow, self.validator).publish(
+            self.app["app_id"], 1, report["config_hash"], "integration"
+        )
+        task = task_record()
+        task.robot_app_id = self.app["app_id"]
+        task.robot_version_id = published["robot_app_version_id"]
+        task.config_hash = published["config_hash"]
+        self.uow.tasks.add(task)
+        self.uow.contacts.add(contact_record())
+        self.uow.calls.reserve("contact_1", "call_1", "origin_1", NOW, NOW)
+        self.uow.commit()
+        with self.engine.begin() as connection:
+            connection.execute(text("""
+                CREATE TABLE call_record (
+                    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+                    call_uuid VARCHAR(128),
+                    call_source VARCHAR(32),
+                    claim_generation INT,
+                    robot_version_id VARCHAR(128),
+                    task_start_time BIGINT,
+                    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+            """))
+            connection.execute(text("""
+                INSERT INTO call_record
+                    (call_uuid, call_source, claim_generation, robot_version_id)
+                VALUES
+                    ('call_1', 'fastcall_outbound', 1, :version_id),
+                    ('unknown-call', 'fastcall_outbound', 1, :version_id)
+            """), {"version_id": published["robot_app_version_id"]})
+        self._execute_sql_file("deploy/mysql/agent_tenant_upgrade.sql")
+        with self.engine.begin() as connection:
+            connection.execute(text("""
+                INSERT INTO call_record
+                    (call_uuid, call_source, robot_version_id, organization_id,
+                     tenant_id, robot_app_id, attribution_status)
+                VALUES
+                    ('call_1', 'fastcall_outbound', NULL, 'org-other',
+                     'tenant-other', 'app-other', 'attributed')
+            """))
+        from scripts.backfill_agent_tenancy import backfill_agent_tenancy
+        dry_run = backfill_agent_tenancy(self.engine, self.engine, apply=False)
+        self.assertEqual(dry_run["matched_records"], 1)
+        applied = backfill_agent_tenancy(self.engine, self.engine, apply=True)
+        self.assertEqual(applied["matched_records"], 1)
+        with self.engine.connect() as connection:
+            rows = connection.execute(text("""
+                SELECT call_uuid, organization_id, tenant_id, robot_app_id, attribution_status
+                FROM call_record ORDER BY id
+            """)).all()
+            self.assertEqual(
+                tuple(rows[0]),
+                ("call_1", "org_default", "tenant_default", self.app["app_id"], "attributed"),
+            )
+            self.assertEqual(rows[1].attribution_status, "legacy_unassigned")
+            self.assertEqual(
+                tuple(rows[2]),
+                ("call_1", "org-other", "tenant-other", "app-other", "attributed"),
+            )
+        with self.engine.begin() as connection:
+            with self.assertRaises(DatabaseError):
+                connection.execute(text("""
+                    INSERT INTO call_record (call_uuid, call_source, attribution_status)
+                    VALUES ('invalid-attribution', 'fastcall_outbound', 'attributed')
+                """))
+
+    def test_explicit_upgrade_converts_existing_pre_tenant_rows(self):
+        with self.engine.begin() as connection:
+            for statement in (
+                "DROP TABLE sip_trunk_health",
+                "DROP TABLE tenant_trunk_grant",
+                "DROP TABLE sip_trunk",
+                "DROP TABLE api_credential",
+                "DROP TABLE webhook_credential",
+                "DROP TABLE tenant_membership",
+                "DROP TABLE organization_membership",
+                "DROP TABLE tenant",
+                "DROP TABLE organization",
+                """ALTER TABLE robot_app
+                   DROP INDEX uq_robot_app_tenant_code, ADD UNIQUE KEY app_code (app_code),
+                   DROP COLUMN tenant_id, DROP COLUMN organization_id""",
+                """ALTER TABLE outbound_task
+                   DROP INDEX ix_task_tenant_status, DROP INDEX uq_task_tenant_customer_id,
+                   ADD UNIQUE KEY customer_task_id (customer_task_id),
+                   DROP COLUMN tenant_id, DROP COLUMN organization_id""",
+                """ALTER TABLE task_contact
+                   DROP COLUMN pending_failover_from_call_id,
+                   DROP COLUMN tenant_id, DROP COLUMN organization_id""",
+                """ALTER TABLE outbound_call
+                   DROP INDEX uq_call_failover_parent, DROP INDEX ix_call_tenant_trunk_status,
+                   DROP INDEX ix_call_trunk_status, DROP INDEX ix_call_tenant_status,
+                   DROP CHECK ck_call_route_attempt,
+                   DROP COLUMN raw_sip_status, DROP COLUMN failover_reason,
+                   DROP COLUMN route_attempt_no, DROP COLUMN failover_from_call_id,
+                   DROP COLUMN trunk_id, DROP COLUMN tenant_id, DROP COLUMN organization_id""",
+                "ALTER TABLE call_blacklist DROP COLUMN tenant_id, DROP COLUMN organization_id",
+                "ALTER TABLE webhook_delivery DROP COLUMN tenant_id, DROP COLUMN organization_id",
+            ):
+                connection.execute(text(statement))
+        self.uow.session.expire_all()
+        self._execute_sql_file("deploy/mysql/fastcall_tenant_upgrade.sql")
+        from fastcall.infrastructure.database import Database
+        Database(self.engine, self.sessions).verify()
+        with self.engine.connect() as connection:
+            row = connection.execute(text("""
+                SELECT organization_id, tenant_id FROM robot_app WHERE id = :app_id
+            """), {"app_id": self.app["app_id"]}).one()
+            self.assertEqual(tuple(row), ("org_default", "tenant_default"))
+
+    def test_legacy_inserts_receive_default_ownership_through_webhook(self):
+        report = self.apps.validate(self.app["app_id"], 1, self.validator)
+        published = PublicationUseCase(self.uow, self.validator).publish(
+            self.app["app_id"], 1, report["config_hash"], "integration"
+        )
+        with self.engine.begin() as connection:
+            connection.execute(text("""
+                INSERT INTO robot_app
+                    (id, app_code, name, enabled, draft_json, draft_revision, created_at, updated_at)
+                VALUES
+                    ('legacy_app', 'legacy-app', 'Legacy', TRUE, '{}', 1, NOW(), NOW())
+            """))
+            connection.execute(text("""
+                INSERT INTO outbound_task
+                    (id, customer_task_id, name, robot_app_id, robot_version_id, config_hash,
+                     status, health_status, timezone, default_country_code, calling_windows_json,
+                     excluded_dates_json, max_concurrent_calls, calls_per_minute, retry_policy_json,
+                     state_version, result_revision, created_at, created_by)
+                VALUES
+                    ('legacy_task', 'legacy-task', 'Legacy', :app_id, :version_id, :config_hash,
+                     'running', 'healthy', 'UTC', '1', '[]', '[]', 1, 60,
+                     :retry_policy, 1, 0, NOW(), 'legacy')
+            """), {
+                "app_id": self.app["app_id"],
+                "version_id": published["robot_app_version_id"],
+                "config_hash": published["config_hash"],
+                "retry_policy": '{"max_retries":0,"retry_intervals_sec":[],"retry_on":[]}',
+            })
+            connection.execute(text("""
+                INSERT INTO task_contact
+                    (id, task_id, customer_contact_id, import_seq, phone_ciphertext, phone_last4,
+                     phone_hmac, hmac_key_version, variables_ciphertext, encryption_key_version,
+                     status, retry_count, result_revision, state_version, created_at, updated_at)
+                VALUES
+                    ('legacy_contact', 'legacy_task', 'contact-1', 1, x'00', '0101',
+                     'legacy-hmac', 'v1', x'00', 'v1', 'calling', 0, 0, 2, NOW(), NOW())
+            """))
+            connection.execute(text("""
+                INSERT INTO outbound_call
+                    (id, task_id, contact_id, call_no, status, robot_version_id, config_hash,
+                     origination_uuid, claim_generation, session_state, dial_phase,
+                     state_version, created_at)
+                VALUES
+                    ('legacy_call', 'legacy_task', 'legacy_contact', 1, 'reserved', :version_id,
+                     :config_hash, 'legacy-origination', 0, 'unclaimed', 'prepared', 1, NOW())
+            """), {
+                "version_id": published["robot_app_version_id"],
+                "config_hash": published["config_hash"],
+            })
+            connection.execute(text("""
+                INSERT INTO webhook_delivery
+                    (id, event_id, aggregate_type, aggregate_id, aggregate_revision, task_id,
+                     contact_id, call_id, event_type, endpoint_url, payload_json, status,
+                     attempt_count, created_at)
+                VALUES
+                    ('legacy_webhook', 'legacy-event', 'contact', 'legacy_contact', 1, 'legacy_task',
+                     'legacy_contact', 'legacy_call', 'contact.completed', 'https://example.com/hook',
+                     '{}', 'pending', 0, NOW())
+            """))
+            for table in (
+                "robot_app", "outbound_task", "task_contact", "outbound_call", "webhook_delivery"
+            ):
+                row = connection.execute(text(f"""
+                    SELECT organization_id, tenant_id FROM {table}
+                """)).first()
+                self.assertEqual(row, ("org_default", "tenant_default"))
+
     def test_outbound_task_and_encrypted_contacts_on_mysql(self):
         report = self.apps.validate(self.app["app_id"], 1, self.validator)
         PublicationUseCase(self.uow, self.validator).publish(
@@ -203,6 +807,10 @@ class MySQLIntegrationTests(unittest.TestCase):
             "variables": {"user_name": "Alice"},
         }])
         self.assertEqual(len(imported["accepted_contacts"]), 1)
+        stored_task = self.uow.tasks.get(task["task_id"])
+        stored_contact = self.uow.contacts.get_by_customer_id(task["task_id"], "c1")
+        self.assertEqual((stored_task.organization_id, stored_task.tenant_id), ("org_default", "tenant_default"))
+        self.assertEqual((stored_contact.organization_id, stored_contact.tenant_id), ("org_default", "tenant_default"))
         started = use_case.start(task["task_id"], 1)
         self.assertEqual(started["status"], "running")
         paused = use_case.pause(task["task_id"], started["state_version"])

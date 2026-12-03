@@ -17,6 +17,11 @@ from fastcall_adapter.application.telephony_events import FreeSwitchEventService
 from fastcall_adapter.infrastructure.uow import SqlAlchemyAdapterUnitOfWork
 from fastcall_adapter.settings import Settings, result_changed_events_enabled
 from fastcall_core.infrastructure.orm import Base, RobotAppModel, RobotAppVersionModel
+from fastcall_core.infrastructure.routing_orm import (
+    SipTrunkHealthModel, SipTrunkModel, TenantTrunkGrantModel,
+)
+from fastcall_core.infrastructure.outbound_orm import OutboundCallModel
+from fastcall_core.infrastructure.tenant_orm import TenantModel
 from fastcall_core.infrastructure.crypto import PhoneHmac, SecretCodec
 from fastcall.infrastructure.unit_of_work import SqlAlchemyUnitOfWork
 from fastcall_core.domain.errors import RobotConfigError
@@ -29,6 +34,7 @@ class FakeGateway:
         self.fail = fail
         self.fail_capability = fail_capability
         self.originate_calls = []
+        self.probe_calls = []
 
     async def health_check(self, capability=None):
         if capability == self.fail_capability:
@@ -37,6 +43,10 @@ class FakeGateway:
 
     async def channel_exists(self, channel_uuid):
         return False
+
+    async def probe_gateway(self, code, register=True):
+        self.probe_calls.append(code)
+        return {"registration_state": "reged"}
 
     async def originate(self, **kwargs):
         self.originate_calls.append(kwargs)
@@ -55,6 +65,10 @@ class DispatchTests(unittest.TestCase):
         self.codec = SecretCodec({"v1": b"k" * 32}, "v1")
         self.hmac = PhoneHmac({"v1": b"h" * 32}, "v1")
         self.uow = SqlAlchemyUnitOfWork(self.sessions())
+        self.uow.session.add(TenantModel(
+            id="tenant_default", organization_id="org_default", code="default",
+            name="Default", status="active", created_at=NOW, updated_at=NOW,
+        ))
         self._create_robot()
         task = task_record()
         self.uow.tasks.add(task)
@@ -86,12 +100,14 @@ class DispatchTests(unittest.TestCase):
             created_by="test", created_at=NOW,
         ))
 
-    def _service(self, gateway):
+    def _service(self, gateway, auto_route=False):
         return DispatchService(
             lambda: SqlAlchemyAdapterUnitOfWork(
                 self.sessions(), result_changed_enabled=result_changed_events_enabled
             ), gateway, self.codec, self.hmac,
             clock=lambda: NOW, adapter_boot_id="boot-1",
+            auto_routing_enabled=auto_route,
+            inventory={"route-a": {"register": True}},
         )
 
     def _move_call_to_unknown(self):
@@ -115,6 +131,126 @@ class DispatchTests(unittest.TestCase):
             event_type="CHANNEL_DESTROY", event_sequence=2, raw_hangup_cause="NO_ANSWER",
         )
 
+    def _enable_route(self):
+        self.uow.session.add(SipTrunkModel(
+            id="route-1", organization_id="org_default", code="route-a",
+            display_name="Route A", provider="test", destination_prefix="1",
+            admin_status="enabled", max_concurrent_calls=1, calls_per_minute=60,
+            next_dial_at=None, last_dispatched_at=None, state_version=1,
+            created_at=NOW, updated_at=NOW,
+        ))
+        self.uow.session.add(TenantTrunkGrantModel(
+            id="grant-1", tenant_id="tenant_default", trunk_id="route-1",
+            status="enabled", max_concurrent_calls=1, calls_per_minute=60,
+            next_dial_at=None, last_dispatched_at=None, state_version=1,
+            created_at=NOW, updated_at=NOW, created_by="test",
+        ))
+        self.uow.session.add(SipTrunkHealthModel(
+            trunk_id="route-1", inventory_present=True, health_state="healthy",
+            registration_state="reged", observed_at=NOW, last_success_at=NOW,
+            last_failure_at=None, consecutive_failures=0, consecutive_successes=2,
+            last_error_code=None, unhealthy_reason="none", recent_window_started_at=None,
+            recent_technical_failure_count=0, recent_distinct_failure_call_count=0,
+            recovering_probe_call_id=None, probe_lease_until=None,
+        ))
+        call = self.uow.session.get(OutboundCallModel, "call_1")
+        call.trunk_id = "route-1"
+        self.uow.commit()
+
+    def test_routed_dispatch_uses_selected_gateway_and_advances_route_hot_state(self):
+        self._enable_route()
+
+        async def scenario():
+            gateway = FakeGateway()
+            result = await self._service(gateway, auto_route=True).dispatch("call_1")
+            self.assertEqual(result["dispatch"], "started")
+            self.assertEqual(gateway.probe_calls, ["route-a"])
+            self.assertEqual(gateway.originate_calls[0]["gateway"], "route-a")
+            trunk = self.uow.session.get(SipTrunkModel, "route-1")
+            grant = self.uow.session.get(TenantTrunkGrantModel, "grant-1")
+            self.assertEqual(trunk.next_dial_at, NOW + datetime.timedelta(seconds=1))
+            self.assertEqual(grant.next_dial_at, NOW + datetime.timedelta(seconds=1))
+
+        asyncio.run(scenario())
+
+    def test_dispatch_rejects_recent_authorized_call_at_global_rate_limit(self):
+        existing = self.uow.session.get(OutboundCallModel, "call_1")
+        values = {column.name: getattr(existing, column.name) for column in OutboundCallModel.__table__.columns}
+        values.update(id="authorized-other", origination_uuid="origin-other", call_no=2, status="succeeded", dial_requested_at=NOW - datetime.timedelta(seconds=1))
+        self.uow.session.add(OutboundCallModel(**values))
+        self.uow.commit()
+
+        async def scenario():
+            service = self._service(FakeGateway())
+            service.global_calls_per_minute = 1
+            with self.assertRaisesRegex(RobotConfigError, "Global dial rate limit is active"):
+                await service.dispatch("call_1")
+
+        asyncio.run(scenario())
+
+    def test_routed_dispatch_releases_stale_route_without_business_retry(self):
+        self._enable_route()
+        self.uow.session.get(SipTrunkHealthModel, "route-1").observed_at = (
+            NOW - datetime.timedelta(seconds=31)
+        )
+        self.uow.commit()
+
+        async def scenario():
+            gateway = FakeGateway()
+            with self.assertRaises(RobotConfigError):
+                await self._service(gateway, auto_route=True).dispatch("call_1")
+            self.assertEqual(gateway.originate_calls, [])
+            self.assertEqual(self.uow.contacts.get("contact_1").status, "pending")
+            self.assertEqual(self.uow.contacts.get("contact_1").retry_count, 0)
+            self.assertIsNone(self.uow.calls.get("call_1").dial_requested_at)
+
+        asyncio.run(scenario())
+
+    def test_recovery_answer_marks_probe_healthy_and_releases_lease(self):
+        self._enable_route()
+        health = self.uow.session.get(SipTrunkHealthModel, "route-1")
+        health.health_state = "recovering"
+        health.unhealthy_reason = "dial_technical"
+        health.recovering_probe_call_id = "call_1"
+        health.probe_lease_until = NOW + datetime.timedelta(seconds=60)
+        self.uow.commit()
+
+        async def scenario():
+            await self._service(FakeGateway(), auto_route=True).dispatch("call_1")
+
+        asyncio.run(scenario())
+        FreeSwitchEventService(self.uow, clock=lambda: NOW).handle(
+            instance_id="fs-1", stream_epoch="boot-1", channel_uuid="origin_1",
+            origination_uuid="origin_1", fastcall_call_id="call_1", occurred_at=NOW,
+            event_type="CHANNEL_ANSWER", event_sequence=91,
+        )
+        self.assertEqual(health.health_state, "healthy")
+        self.assertEqual(health.unhealthy_reason, "none")
+        self.assertIsNone(health.recovering_probe_call_id)
+        self.assertIsNone(health.probe_lease_until)
+
+    def test_technical_terminal_event_marks_pending_failover_without_dispatching_child(self):
+        self._enable_route()
+
+        async def scenario():
+            await self._service(FakeGateway(), auto_route=True).dispatch("call_1")
+
+        asyncio.run(scenario())
+        FreeSwitchEventService(self.uow, clock=lambda: NOW).handle(
+            instance_id="fs-1", stream_epoch="boot-1", channel_uuid="origin_1",
+            origination_uuid="origin_1", fastcall_call_id="call_1", occurred_at=NOW,
+            event_type="CHANNEL_DESTROY", event_sequence=90,
+            raw_hangup_cause="SERVICE_UNAVAILABLE", raw_sip_status="503",
+        )
+        contact = self.uow.contacts.get("contact_1")
+        call = self.uow.calls.get("call_1")
+        self.assertEqual(contact.status, "pending_failover")
+        self.assertEqual(contact.pending_failover_from_call_id, "call_1")
+        self.assertEqual(contact.retry_count, 0)
+        self.assertEqual(call.failover_reason, "SERVICE_UNAVAILABLE")
+        self.assertEqual(call.raw_sip_status, "503")
+        self.assertEqual(self.uow.session.query(OutboundCallModel).count(), 1)
+
     def test_duplicate_dispatch_and_restart_never_resend_originate(self):
         async def scenario():
             gateway = FakeGateway()
@@ -131,6 +267,9 @@ class DispatchTests(unittest.TestCase):
             call = self.uow.calls.get("call_1")
             self.assertEqual(call.dial_requested_at, NOW)
             self.assertIsNotNone(call.dial_acknowledged_at)
+            self.assertIn("call_1", service._contexts)
+            await service.discard_context("call_1")
+            self.assertNotIn("call_1", service._contexts)
 
         asyncio.run(scenario())
 
@@ -402,6 +541,61 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["status"], "succeeded")
         self.assertEqual(self.uow.contacts.get("contact_1").result_revision, 2)
+    def test_second_attempt_technical_failure_opens_circuit_without_failover(self):
+        self._enable_route()
+
+        async def scenario():
+            await self._service(FakeGateway(), auto_route=True).dispatch("call_1")
+
+        asyncio.run(scenario())
+        self.uow.session.get(OutboundCallModel, "call_1").route_attempt_no = 2
+        self.uow.commit()
+        FreeSwitchEventService(self.uow, clock=lambda: NOW).handle(
+            instance_id="fs-1", stream_epoch="boot-1", channel_uuid="origin_1",
+            origination_uuid="origin_1", fastcall_call_id="call_1", occurred_at=NOW,
+            event_type="CHANNEL_DESTROY", event_sequence=92,
+            raw_hangup_cause="GATEWAY_DOWN", raw_sip_status="503",
+        )
+        health = self.uow.session.get(SipTrunkHealthModel, "route-1")
+        self.assertEqual(health.health_state, "unhealthy")
+        self.assertEqual(health.unhealthy_reason, "dial_technical")
+        self.assertEqual(self.uow.contacts.get("contact_1").status, "failed")
+
+    def test_cancelled_task_technical_terminal_does_not_enter_pending_failover(self):
+        self._enable_route()
+
+        async def scenario():
+            await self._service(FakeGateway(), auto_route=True).dispatch("call_1")
+
+        asyncio.run(scenario())
+        task = self.uow.tasks.get("task_1")
+        self.uow.tasks.transition_status("task_1", "cancelled", task.state_version, NOW)
+        self.uow.commit()
+        FreeSwitchEventService(self.uow, clock=lambda: NOW).handle(
+            instance_id="fs-1", stream_epoch="boot-1", channel_uuid="origin_1",
+            origination_uuid="origin_1", fastcall_call_id="call_1", occurred_at=NOW,
+            event_type="CHANNEL_DESTROY", event_sequence=91,
+            raw_hangup_cause="SERVICE_UNAVAILABLE", raw_sip_status="503",
+        )
+        contact = self.uow.contacts.get("contact_1")
+        self.assertEqual(contact.status, "failed")
+        self.assertEqual(contact.result_revision, 1)
+        self.assertIsNone(contact.pending_failover_from_call_id)
+
+    def test_late_technical_fact_from_unknown_never_retries_or_failover(self):
+        self._move_call_to_unknown()
+        FreeSwitchEventService(self.uow, clock=lambda: NOW).handle(
+            instance_id="fs-1", stream_epoch="boot-1", channel_uuid="origin_1",
+            origination_uuid="origin_1", fastcall_call_id="call_1", occurred_at=NOW,
+            event_type="CHANNEL_DESTROY", event_sequence=77,
+            raw_hangup_cause="SERVICE_UNAVAILABLE", raw_sip_status="503",
+        )
+        contact = self.uow.contacts.get("contact_1")
+        call = self.uow.calls.get("call_1")
+        self.assertEqual(contact.status, "failed")
+        self.assertEqual(call.raw_hangup_cause, "SERVICE_UNAVAILABLE")
+        self.assertEqual(call.raw_sip_status, "503")
+        self.assertEqual(self.uow.session.query(OutboundCallModel).count(), 1)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 import httpx
 
 from fastcall_core.domain.errors import RobotConfigError
+from fastcall_core.domain.tenancy import DEFAULT_TENANT_SCOPE
 
 
 class AgentReportClient:
@@ -8,20 +9,41 @@ class AgentReportClient:
         self.base_url = base_url.rstrip("/")
         self.agent_token = agent_token
 
-    async def list_records(self, filters):
-        return await self._get("/internal/v1/call-records", params=filters)
+    async def list_records(self, filters, scope=DEFAULT_TENANT_SCOPE):
+        return await self._get(
+            "/internal/v1/call-records", params=self._scoped(filters, scope)
+        )
 
-    async def get_summary(self, filters):
-        return await self._get("/internal/v1/call-records/summary", params=filters)
+    async def get_summary(self, filters, scope=DEFAULT_TENANT_SCOPE):
+        return await self._get(
+            "/internal/v1/call-records/summary", params=self._scoped(filters, scope)
+        )
 
-    async def get_daily(self, filters):
-        return await self._get("/internal/v1/call-records/daily", params=filters)
+    async def get_daily(self, filters, scope=DEFAULT_TENANT_SCOPE):
+        return await self._get(
+            "/internal/v1/call-records/daily", params=self._scoped(filters, scope)
+        )
 
-    async def get_facets(self):
-        return await self._get("/internal/v1/call-records/facets")
+    async def get_facets(self, scope=DEFAULT_TENANT_SCOPE):
+        return await self._get(
+            "/internal/v1/call-records/facets", params=self._scoped({}, scope)
+        )
 
-    async def get_record(self, record_id):
-        return await self._get(f"/internal/v1/call-records/{record_id}")
+    async def list_unassigned(self, filters):
+        return await self._get("/internal/v1/unassigned-call-records", params=filters)
+
+    async def get_record(self, record_id, scope=DEFAULT_TENANT_SCOPE):
+        return await self._get(
+            f"/internal/v1/call-records/{record_id}", params=self._scoped({}, scope)
+        )
+
+    @staticmethod
+    def _scoped(filters, scope):
+        return {
+            **filters,
+            "organization_id": scope.organization_id,
+            "tenant_id": scope.tenant_id,
+        }
 
     async def _get(self, path, params=None):
         try:

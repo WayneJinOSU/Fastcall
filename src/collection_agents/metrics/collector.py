@@ -106,6 +106,9 @@ class CallMetricsCollector:
         call_source: Optional[str] = None,
         claim_generation: Optional[int] = None,
         pricing_version: Optional[str] = None,
+        organization_id: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+        robot_app_id: Optional[str] = None,
     ):
         self.call_uuid = call_uuid
         self.bot_mode = bot_mode
@@ -115,6 +118,14 @@ class CallMetricsCollector:
             "console_voice_test" if call_uuid.startswith("console-test-") else "generic_ws"
         )
         self.claim_generation = claim_generation
+        self.organization_id = organization_id or None
+        self.tenant_id = tenant_id or None
+        self.robot_app_id = robot_app_id or None
+        self.attribution_status = (
+            "attributed"
+            if self.organization_id and self.tenant_id and self.robot_app_id
+            else "unassigned"
+        )
         self.pricing_version = pricing_version or (
             "custom" if pricing_config else "2026-11-15.1"
         )
@@ -282,6 +293,10 @@ class CallMetricsCollector:
             "call_uuid": self.call_uuid,
             "call_source": self.call_source,
             "claim_generation": self.claim_generation,
+            "organization_id": self.organization_id,
+            "tenant_id": self.tenant_id,
+            "robot_app_id": self.robot_app_id,
+            "attribution_status": self.attribution_status,
             "task_duration_sec": self.task_duration_sec,
             "asr_cost": self.asr_cost,
             "llm_cost": self.llm_cost,
@@ -343,6 +358,7 @@ class CallMetricsCollector:
             sql = text("""
                 INSERT INTO call_record (
                     call_uuid, call_source, claim_generation,
+                    organization_id, tenant_id, robot_app_id, attribution_status,
                     bot_mode, robot_code, robot_version_id,
                     task_duration_sec, task_start_time, task_end_time,
                     is_voicemail, technical_config,
@@ -358,6 +374,7 @@ class CallMetricsCollector:
                     tts_reconnect_count, tts_connection_requests, created_at
                 ) VALUES (
                     :call_uuid, :call_source, :claim_generation,
+                    :organization_id, :tenant_id, :robot_app_id, :attribution_status,
                     :bot_mode, :robot_code, :robot_version_id,
                     :task_duration_sec, :task_start_time, :task_end_time,
                     :is_voicemail, :technical_config,

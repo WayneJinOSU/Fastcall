@@ -4,8 +4,10 @@
 
 `fastcall` 是外呼控制面，同时承载 Robot Config。负责：
 
+- 单 Organization 多 Tenant、membership、Tenant-bound credential 与 Webhook secret_ref 管理。
+- 公司级 Trunk、Tenant grant、自动选路和一次 route failover。
 - Robot 应用、草稿、校验、发布、版本和精确 Resolve。
-- 外呼任务、联系人、控制、查询、禁呼和结果读取。
+- 外呼任务、联系人、控制、查询、共享/专属禁呼和结果读取。
 - Scheduler 的到期扫描、预留、容量、速率、重试和恢复。
 - Webhook Outbox 投递、租约、重试和安全校验。
 - 本地 API + Scheduler + Webhook Worker 聚合。
@@ -19,7 +21,7 @@ src/fastcall/
 ├── api/
 │   ├── openapi/outbound.py          # 客户任务接口
 │   ├── adminapi/calls.py            # Admin 查询、reset、review 代理
-│   ├── console/                     # Console API、认证与静态资源
+│   ├── console/                     # Console、Session v3、Tenant/凭据/Trunk 管理
 │   ├── management.py、resolve.py    # Robot 管理与内部 Resolve
 │   ├── health.py
 │   ├── dependencies.py              # 认证与能力注入，不创建具体 DAO/crypto
@@ -30,6 +32,8 @@ src/fastcall/
 │   ├── task_control.py              # 取消事务与挂断通知
 │   ├── scheduler.py                 # 调度工作流
 │   ├── webhooks.py、webhook_delivery.py
+│   ├── tenancy.py、tenant_admin.py、credentials.py、credential_admin.py
+│   ├── trunk_admin.py
 │   ├── event_worker.py
 │   ├── outbound_queries.py
 │   ├── robot_apps.py、publication.py、resolve.py、validation.py
@@ -88,10 +92,20 @@ GET  /openapi/v1/calls/{call_id}
 
 ### Admin 与 review 代理
 
-- Admin 查询和 delivery reset 由控制面 Service/DAO 处理。
+- 部署级 `FASTCALL_ADMIN_TOKEN` 只向受信运维开放。Admin Call 队列和按 ID 查询使用显式跨 Tenant scope（`scope=None`）；Admin delivery reset 则因 `ResetWebhookDeliveryUseCase` 的默认 scope 仍仅处理 default Tenant，并不是跨 Tenant 运维重置。客户侧 Console BFF 的 `POST /console/api/v1/webhook-deliveries/{delivery_id}:reset` 始终使用当前 Session 的 Tenant scope，跨 Tenant 按不存在处理。三种语义必须分别维护，不得混写。
+- 每个 Tenant 最多一个 active 主 Token（`kind=tenant`），同时覆盖 Robot management 与外呼 OpenAPI。哈希用于认证，SecretCodec 密文用于 owner/admin 随时复制；创建、轮换、复制响应均 `Cache-Control: no-store`，轮换先撤销旧值再写新值，管理动作写审计。环境 Token 不再自动入库或绕过主 Token。Webhook 只保存已部署 secret 的引用，跨 Tenant 引用按不存在处理。
+- 当前凭据接口为 `POST /credentials`、`POST /credentials/{id}/rotate`、`POST /credentials/{id}/revoke` 和 `POST /credentials/{id}/token`。复制仅允许 owner/当前 Tenant admin；operator/viewer 拒绝。创建/轮换/撤销/复制均写审计，秘密不进入日志、URL 或浏览器持久存储。
 - `POST /adminapi/v1/calls/{call_id}/review` 保留控制面地址，但只做认证和固定 Adapter 上游代理。
 - 代理转发 payload 和 actor，不透出上游地址，不跟随重定向，不在控制面操作 review 数据库事务。
 - Adapter 超时/网络错误映射为结构化 504/502；其他响应状态和 body 保持。
+
+### 4.1 Trunk、grant 与线路管理接口
+
+- owner 使用 `GET/POST /trunks`、`PUT /trunks/{id}` 管理公司级 Trunk；普通成员不能登记物理线路。`code` 与 FreeSWITCH Gateway 同名且创建后不可变，新 Trunk 初始为 disabled。
+- owner 使用 `POST /trunks/{id}/grants`、`GET /grants`、`PUT /grants/{id}` 管理 Tenant grant；成员使用 `GET /tenant-grants` 只读当前 Tenant 的授权，不能通过 ID 查询其他 Tenant。
+- Trunk/grant 均使用 `enabled/draining/disabled` 控制新授权；不硬删除历史 grant，停用或排空不强制挂断在途 Call。
+- grant 创建和修改按 Trunk → grant 锁序复核；全部 grant 的保障并发与 CPM 总和不得超过 Trunk 物理容量。disabled/draining grant 的保留额度仍计入容量展示。
+- 存在非终态任务时禁止修改 Trunk `destination_prefix`；新增同前缀或重叠前缀合法。Console 的 Trunk 物理容量与 Tenant grant 使用不同页面和字段。
 
 ## 5. 内部主流程
 
@@ -100,8 +114,10 @@ GET  /openapi/v1/calls/{call_id}
 1. `OutboundTasksUseCase` 校验配置、号码、变量和回调地址。
 2. 启动时 Resolve 当前发布版本并保存 `robot_version_id/config_hash`。
 3. `DialScheduler` 恢复过期预留、提升到期任务和重试、选择到期联系人。
-4. 调度 DAO 在同一事务中检查时间窗、禁呼、容量和速率并预留 Call。
-5. `AdapterDispatchClient` 请求 Adapter dispatch；Scheduler 不持有 originate 权限。
+4. 调度 DAO 在同一事务中检查 Tenant 状态、目的地覆盖、Trunk/grant 健康与容量、时间窗、共享/专属禁呼和全局/Task/线路速率并预留 Call；重叠或相同 prefix 的线路可组成候选池，reserve 后 Trunk 固定。
+5. `AdapterDispatchClient` 请求 Adapter dispatch；Scheduler 不持有 originate 权限。授权前失败释放后可重选；pending failover 由 Scheduler 创建唯一子 Call，普通业务重试与线路切换分别计次。
+
+候选 Trunk 先排除目的地、授权、管理状态、inventory、健康、容量和 CPS 不合格项，再按 `healthy → suspect → recovering`、活动并发/保障额度比例、最久未派发和稳定 code 排序。重叠或同前缀均合法，不做最长前缀路由；recovering 只能占用一个有效恢复探针。
 
 调度专用方法留在 Fast-Call：`list_due`、重试提升、`reserve_dialable` 等。core 的共享 Call 操作不包含这些工作流。共享的未授权释放由 `ReleaseUnauthorizedReservationUseCase` 处理；任务已取消时进入 cancelled 终态而非重新 pending。
 
@@ -154,11 +170,11 @@ GET  /openapi/v1/calls/{call_id}
 
 ## 7. 配置与数据所有权
 
-配置统一使用 `FASTCALL_*`（通用 `DATABASE_URL` 除外）。Adapter 地址使用 `FASTCALL_ADAPTER_INTERNAL_URL`，Agent 地址使用 `COLLECTION_AGENT_WS_URL` 和 `COLLECTION_AGENT_HTTP_URL`。Mock 配置和入口已移除；SIP 是当前唯一电话运行能力，`FASTCALL_SIP_ENABLED=false` 会拒绝启动。
+配置统一使用 `FASTCALL_*`（通用 `DATABASE_URL` 除外）。Adapter 地址使用 `FASTCALL_ADAPTER_INTERNAL_URL`，Agent 地址使用 `COLLECTION_AGENT_WS_URL` 和 `COLLECTION_AGENT_HTTP_URL`。`FASTCALL_TENANT_RBAC_ENABLED` 控制 Session v3 与 membership 授权；`FASTCALL_AUTO_ROUTING_ENABLED` 默认 false，开启时必须先启用 Tenant RBAC。额外 Tenant 创建默认 disabled，只可在测试或服务端 allowlist 灰度。Mock 配置和入口已移除；SIP 是当前唯一电话运行能力，`FASTCALL_SIP_ENABLED=false` 会拒绝启动。
 
 控制面启动要求 MySQL PyMySQL URL、七种互不相同的 API/内部 token，以及 Console actor、密码哈希和至少 32 字符 session secret。还必须提供 `FASTCALL_ENCRYPTION_KEYS_JSON`、`FASTCALL_ENCRYPTION_ACTIVE_VERSION`、`FASTCALL_HMAC_KEYS_JSON`、`FASTCALL_HMAC_ACTIVE_VERSION`。仅配置外呼 Open API 凭据不足以启动完整控制面。
 
-Fast-Call 当前 schema 由 `deploy/mysql/fastcall_current_schema.sql` 提供，包含全部业务表、索引、约束和审计触发器。全新数据库直接导入该文件；启动时检查实际必需表和关键字段，不再依赖 Alembic 或版本表。当前不提供老库自动升级，业务测试仍必须使用独立数据库。
+Fast-Call 当前 schema 由 `deploy/mysql/fastcall_current_schema.sql` 提供，包含 Organization/Tenant/membership、credential、Webhook、Trunk/grant/health、归属与 route failover 字段。全新数据库直接导入该文件；启动时检查实际必需表、Generated Column、唯一索引和身份冲突，不依赖 Alembic 或版本表。前 Tenant 旧库使用 `fastcall_tenant_upgrade.sql`；已有单身份中间库使用 `fastcall_single_identity_upgrade.sql`；可复制主 Token 升级使用 `fastcall_credential_upgrade.sql`。均须备份后显式执行，不做启动时自动迁移；业务测试仍必须使用独立数据库。
 
 ## 8. 测试与修改指引
 
@@ -215,7 +231,7 @@ Console 使用 React SPA + 同源 FastAPI BFF，BFF 直接调用现有 Applicati
 
 主要同源接口覆盖 login/logout/session、capabilities、应用列表、草稿、启停、Validate、Publish、版本、Diff 和 Rollback；不向浏览器提供 Resolve 路由。
 
-Console 现已增加任务列表/详情、联系人、Call、启动/暂停/恢复/取消，以及 Agent 记录读取、全局汇总、按天聚合和 facet 的同源 BFF。任务与 Call 使用显式脱敏 DTO；Agent 数据由 `AgentReportClient` 通过 `COLLECTION_AGENT_HTTP_URL` 和 Agent 内部 Bearer 凭据读取，浏览器不接触内部 Token 或 Agent 数据库。主 Call 与 Agent 记录在页面独立加载，Agent 404、超时和不可用分别映射，不掩盖电话事实。
+Console 现已增加任务列表/详情、联系人、Call、启动/暂停/恢复/取消，以及 Agent 记录读取、当前 Tenant 汇总、按天聚合和 facet 的同源 BFF。任务与 Call 使用显式脱敏 DTO；Agent 数据由 `AgentReportClient` 通过 `COLLECTION_AGENT_HTTP_URL` 和 Agent 内部 Bearer 凭据读取，浏览器不接触内部 Token 或 Agent 数据库。主 Call 与 Agent 记录在页面独立加载，Agent 404、超时和不可用分别映射，不掩盖电话事实。
 
 ### 10.2 浏览器认证
 
@@ -226,15 +242,17 @@ Console 现已增加任务列表/详情、联系人、Call、启动/暂停/恢�
 - 未认证返回 401，CSRF 失败返回 403。
 - 单管理员配置为 `FASTCALL_CONSOLE_ADMIN_ACTOR_ID`、`FASTCALL_CONSOLE_ADMIN_PASSWORD_HASH`、`FASTCALL_CONSOLE_SESSION_SECRET`；只保存密码哈希，后续可用 SSO 替换认证适配器。
 
-**多账号与角色（2026-11 起）**：
+**账号、Organization 与 Tenant（2026-12 起）**：
 
-- `console_user` 表存账号（email、password_hash、display_name、role、status、auth_version）；只停用不硬删。
-- 角色：`owner`（账号管理+全部业务）、`admin`（应用/任务/线路管理、语音测试）、`operator`（建任务/导入/启停/报表）、`viewer`（只读）。FastAPI 依赖分层：读接口用 `console_session`，业务写按 `console_operator_write_session`/`console_admin_write_session`，账号管理用 `console_owner_session`（读）与 `console_owner_write_session`（写）。
-- Session token v2 携带 `sub`（用户 id）与 `av`（auth_version），每次请求重新校验用户 active 与版本；角色变更、停用/启用、重置密码均递增 `auth_version`，旧会话立即失效。
-- 登录统一报"账号或密码错误"（不区分不存在/密码错/已停用），不存在账号也执行 dummy PBKDF2 校验；`LoginRateLimiter` 按 IP+邮箱做 15 分钟 5 次失败的单实例内存限流；登录成功换发全新 session 与 CSRF。
-- 邀请与重置密码均由 owner 触发，系统生成随机密码且仅在成功响应中显示一次；不提供自助找回密码流程。最后一名 active owner 不可降级/停用（锁内计数）。
-- 初始化：`seed_console_owner` 在空表时把环境变量管理员迁为首位 owner（幂等）；表非空后环境变量不再作为登录回退；非空表无 active owner 时启动失败。已有库需先执行 `console_user` DDL。
-- WebSocket（语音测试）在 accept 前完成 `authenticate_token` 活性校验；配置 `FASTCALL_CONSOLE_ORIGIN` 后额外校验 Origin。
+- 产品是**账号创建制**，不是邀请制。`POST /users` 只创建 `console_user` 并返回一次初始密码，不授予任何 membership；`POST /tenant-members` 只把已有账号加入当前 Tenant；`POST /organization-owners/{user_id}` 独立分配 owner。旧 `/users/invite` 仅为兼容保留。
+- owner 可通过 `PUT /tenants/{tenant_id}/status` 停用/恢复 Tenant。停用操作按 Organization → Tenant 锁序串行并保护最后一个 active Tenant；owner 的 Tenant 列表保留 disabled 记录用于恢复，普通成员只看到 active membership。
+- `console_user` 只承担全局身份、密码、账号状态和 `auth_version`。Tenant admin 只能管理本 Tenant membership，不能重置他人密码或停用全局账号；最后一名 active Organization owner 的移除、停用和 membership 变更都在锁内按 Organization membership 计数保护。
+- Session token v3 携带 `sub`、`av` 和 active Tenant。每个请求重新校验账号、Organization owner membership 或 Tenant membership；移除/停用 membership 后旧 Session 立即失去该 Tenant 权限。owner 可切换任意 active Tenant；普通账号只有唯一 active Tenant，不提供切换入口。
+- 普通账号同一时间最多一条 active Tenant membership，角色为 `admin/operator/viewer`；owner 是独立 Organization 角色，可跨 Tenant。owner 可原子创建账号并加入、显式分配/转移，转移复用历史 membership 并递增 `auth_version`；前端收到 401 后清除 Cookie 并重新登录。FastAPI 依赖分层：读接口用 `console_session`，业务写按 operator/admin/owner 依赖收敛；所有资源读取和修改仍必须带当前 Tenant scope。
+- 当前复合接口为 `POST /tenants/{tenant_id}/accounts`（owner 原子创建并加入）和 `PUT /users/{user_id}/tenant-membership`（owner 分配或转移）。`POST /tenant-members` 只接受未分配账号，`GET /tenant-member-candidates` 只返回可分配的 active 全局账号。角色变更和转移都写审计并使旧会话失效。
+- 登录统一报"账号或密码错误"，不存在账号也执行 dummy PBKDF2 校验；`LoginRateLimiter` 按 IP+邮箱做 15 分钟 5 次失败的单实例内存限流；登录成功换发全新 session 与 CSRF。
+- 初始化：`seed_console_owner` 在空表时把环境变量管理员迁为首位 owner；`seed_default_tenancy` 建立固定 `org_default/tenant_default` 并迁移旧角色。启用 Tenant RBAC 后，旧全局角色不再作为授权依据，环境变量也不再作为登录回退。
+- WebSocket（语音测试）在 accept 前完成 `authenticate_token` 活性与当前 Tenant 校验；配置 `FASTCALL_CONSOLE_ORIGIN` 后额外校验 Origin。
 
 ### 10.3 编辑器与版本管理
 
@@ -286,7 +304,7 @@ Robot 版本和配置审计只追加，不允许 UPDATE/DELETE；数据库 Trigg
 
 ## 13. Console 前端技术规范与目录规划
 
-本节记录已经评审并实施的第一批 Console 能力及其目标结构。任务、Call、Agent 技术报表和任务控制已经实现；任务创建、名单导入、异常 Call、Webhook 和 transcript 属于后续范围。所有实现保持第 10 节的同源 BFF、认证和静态托管契约，不增加前端 Deployment。
+本节记录已经评审并实施的 Console 能力及其结构。任务创建与名单导入、Call、Agent 技术报表、任务控制、Tenant/账号/主 Token/线路管理均已实现。所有实现保持第 10 节的同源 BFF、认证和静态托管契约，不增加前端 Deployment。
 
 ### 13.1 技术边界
 
@@ -306,8 +324,12 @@ SPA base 保持 `/console/`：
 | `/tasks` | 外呼任务列表 | 默认首页；状态、Robot、搜索和分页可恢复 |
 | `/tasks/:taskId` | 任务详情 | 联系人、Call 记录、只读任务配置和状态操作 |
 | `/calls/:callId?record=:recordId&from=:source` | 统一 Call 详情 | 主 Call 与 Agent 记录独立加载；`record` 可选，`from=tasks|reports` 只用于导航上下文 |
-| `/reports/agent` | 通话技术分析 | 全局汇总、垂直趋势图和每日报表；不含记录明细或 Call 搜索 |
-| `/apps` | Robot 应用列表 | 保留现有能力 |
+| `/reports/agent` | 通话技术分析 | 当前 Tenant 汇总、垂直趋势图和每日报表；不含记录明细或 Call 搜索 |
+| `/tenants` | Tenant 列表 | owner 创建、停用、恢复和进入 Tenant；普通账号无切换入口 |
+| `/tenants/:tenantId` | Tenant 详情 | 成员、API 凭据、线路额度三个页签；owner 不计入普通成员 |
+| `/trunks` | SIP 线路 | owner 管理物理 Trunk、容量、健康和只读授权摘要 |
+| `/users` | 全局账号 | owner 创建未分配账号、分配/转移、重置密码和账号状态；创建本身不授权 membership |
+| `/apps` | Robot 应用列表 | 保留现有能力，按当前 Tenant 隔离 |
 | `/apps/:appId/edit` | Robot 配置编辑 | 保留现有能力，应用导航保持高亮 |
 
 - `/` 和未知路径默认跳转 `/tasks`，不改变 `/console/api/v1` 的 JSON 404。
@@ -423,6 +445,7 @@ GET  /console/api/v1/agent-call-records/summary
 GET  /console/api/v1/agent-call-records/daily
 GET  /console/api/v1/agent-call-records/facets
 GET  /console/api/v1/agent-call-records/{record_id}
+GET  /console/api/v1/agent-unassigned-records   # 仅 owner，专用核查入口
 ```
 
 GET 使用 Console Session，写操作额外要求 CSRF。Agent 记录由 Fast-Call BFF 服务端调用 Agent 内部只读 API，浏览器不接触 Agent token、内部地址或 Agent 数据库。
@@ -481,7 +504,7 @@ npm run build
 3. 已实现：Agent 只读 API、报表页、统一 Call 页及双侧独立降级。
 4. 已实现：任务启动、暂停、恢复和取消；状态变更同时刷新联系人和 Call 子表。
 5. 已实现：全局通话技术分析、日期时间日历、七张垂直趋势图、合并 TTFB 分布和每日报表；测试通话不写技术指标。
-6. 后续：任务创建与名单导入；异常 Call、Webhook 和 transcript 不混入本次前端目录首批实施。
+6. 已实现：任务创建与名单导入、Tenant 列表/详情、单身份账号转移、主 Token 复制和 SIP 线路/grant 管理。异常 Call 的专门页面、Webhook 管理页和 transcript 页面仍不混入当前分册的既有实现。
 
 ## 14. 历史 Mock 数据兼容
 

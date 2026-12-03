@@ -12,8 +12,8 @@ class SqlAlchemyTaskControlRepository:
         self.session = session
         self.contacts = SqlAlchemyTaskContactRepository(session)
 
-    def cancel_pending_contact(self, contact_id, now):
-        contact = self.contacts.get_for_update(contact_id)
+    def cancel_pending_contact(self, contact_id, now, tenant_id=None):
+        contact = self.contacts.get_for_update(contact_id, tenant_id)
         if contact is None:
             raise RobotConfigError("TASK_CONTACT_NOT_FOUND", "Task contact not found")
         if contact.active_call_id is not None:
@@ -37,4 +37,4 @@ class SqlAlchemyTaskControlRepository:
             ),
         )
         self.session.flush()
-        return self.contacts.get(contact_id)
+        return self.contacts.get(contact_id, tenant_id)

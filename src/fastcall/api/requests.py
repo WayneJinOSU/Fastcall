@@ -17,6 +17,14 @@ class DuplicateAppRequest(RequestModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
 
 
+class CreateTenantRequest(RequestModel):
+    name: str = Field(min_length=1, max_length=255)
+
+
+class TenantStatusRequest(RequestModel):
+    status: str
+
+
 class DraftRequest(RequestModel):
     draft_revision: int = Field(ge=1)
     config: dict
@@ -40,6 +48,7 @@ class RollbackRequest(RequestModel):
 
 class ResolveRequest(RequestModel):
     robot_code: str = Field(min_length=1, max_length=128)
+    tenant_id: str | None = Field(default=None, max_length=40)
 
 
 class VoiceTestSessionRequest(RequestModel):

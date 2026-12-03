@@ -1,6 +1,6 @@
 from dataclasses import fields
 
-from sqlalchemy import func, or_, select, tuple_, update
+from sqlalchemy import func, or_, select, text, tuple_, update
 from sqlalchemy.exc import IntegrityError
 
 from fastcall_core.application.outbound_ports import (
@@ -41,12 +41,12 @@ def _to_record(record_type, model):
     })
 
 
-def _locked(session, model, resource_id):
+def _locked(session, model, resource_id, tenant_id=None):
+    statement = select(model).where(model.id == resource_id)
+    if tenant_id is not None:
+        statement = statement.where(model.tenant_id == tenant_id)
     return session.execute(
-        select(model)
-        .where(model.id == resource_id)
-        .execution_options(populate_existing=True)
-        .with_for_update()
+        statement.execution_options(populate_existing=True).with_for_update()
     ).scalar_one_or_none()
 
 
@@ -95,24 +95,36 @@ class SqlAlchemyOutboundTaskRepository:
         self.session.add(OutboundTaskModel(**record.__dict__))
         self.session.flush()
 
-    def get(self, task_id):
-        return _to_record(OutboundTaskRecord, self.session.get(OutboundTaskModel, task_id))
-
-    def get_by_customer_id(self, customer_task_id):
-        model = self.session.execute(
-            select(OutboundTaskModel).where(
-                OutboundTaskModel.customer_task_id == customer_task_id
-            )
-        ).scalar_one_or_none()
+    def get(self, task_id, tenant_id=None):
+        if tenant_id is None:
+            model = self.session.get(OutboundTaskModel, task_id)
+        else:
+            model = self.session.execute(
+                select(OutboundTaskModel).where(
+                    OutboundTaskModel.id == task_id,
+                    OutboundTaskModel.tenant_id == tenant_id,
+                )
+            ).scalar_one_or_none()
         return _to_record(OutboundTaskRecord, model)
 
-    def get_for_update(self, task_id):
+    def get_by_customer_id(self, customer_task_id, tenant_id=None):
+        statement = select(OutboundTaskModel).where(
+            OutboundTaskModel.customer_task_id == customer_task_id
+        )
+        if tenant_id is not None:
+            statement = statement.where(OutboundTaskModel.tenant_id == tenant_id)
+        model = self.session.execute(statement).scalar_one_or_none()
+        return _to_record(OutboundTaskRecord, model)
+
+    def get_for_update(self, task_id, tenant_id=None):
         return _to_record(
-            OutboundTaskRecord, _locked(self.session, OutboundTaskModel, task_id)
+            OutboundTaskRecord, _locked(self.session, OutboundTaskModel, task_id, tenant_id)
         )
 
-    def pin_robot(self, task_id, robot_version_id, config_hash, expected_state_version):
-        task = self.get_for_update(task_id)
+    def pin_robot(
+        self, task_id, robot_version_id, config_hash, expected_state_version, tenant_id=None
+    ):
+        task = self.get_for_update(task_id, tenant_id)
         if task is None:
             raise RobotConfigError("OUTBOUND_TASK_NOT_FOUND", "Outbound task not found")
         _require_version(task, expected_state_version)
@@ -127,10 +139,12 @@ class SqlAlchemyOutboundTaskRepository:
             (OutboundTaskModel.status == task.status,),
         )
         self.session.flush()
-        return self.get(task_id)
+        return self.get(task_id, tenant_id)
 
-    def transition_status(self, task_id, target, expected_state_version, now):
-        task = self.get_for_update(task_id)
+    def transition_status(
+        self, task_id, target, expected_state_version, now, tenant_id=None
+    ):
+        task = self.get_for_update(task_id, tenant_id)
         if task is None:
             raise RobotConfigError("OUTBOUND_TASK_NOT_FOUND", "Outbound task not found")
         _require_version(task, expected_state_version)
@@ -151,7 +165,7 @@ class SqlAlchemyOutboundTaskRepository:
             (OutboundTaskModel.status == task.status,),
         )
         self.session.flush()
-        return self.get(task_id)
+        return self.get(task_id, tenant_id)
 
 
 class SqlAlchemyTaskContactRepository:
@@ -162,12 +176,21 @@ class SqlAlchemyTaskContactRepository:
         self.session.add(TaskContactModel(**record.__dict__))
         self.session.flush()
 
-    def get(self, contact_id):
-        return _to_record(TaskContactRecord, self.session.get(TaskContactModel, contact_id))
+    def get(self, contact_id, tenant_id=None):
+        if tenant_id is None:
+            model = self.session.get(TaskContactModel, contact_id)
+        else:
+            model = self.session.execute(
+                select(TaskContactModel).where(
+                    TaskContactModel.id == contact_id,
+                    TaskContactModel.tenant_id == tenant_id,
+                )
+            ).scalar_one_or_none()
+        return _to_record(TaskContactRecord, model)
 
-    def get_for_update(self, contact_id):
+    def get_for_update(self, contact_id, tenant_id=None):
         return _to_record(
-            TaskContactRecord, _locked(self.session, TaskContactModel, contact_id)
+            TaskContactRecord, _locked(self.session, TaskContactModel, contact_id, tenant_id)
         )
 
     def get_by_customer_id(self, task_id, customer_contact_id):
@@ -227,17 +250,35 @@ class SqlAlchemyOutboundCallRepository:
         self.contacts = SqlAlchemyTaskContactRepository(session)
         self.tasks = SqlAlchemyOutboundTaskRepository(session)
 
-    def get(self, call_id):
-        return _to_record(OutboundCallRecord, self.session.get(OutboundCallModel, call_id))
+    def get(self, call_id, tenant_id=None):
+        if tenant_id is None:
+            model = self.session.get(OutboundCallModel, call_id)
+        else:
+            model = self.session.execute(
+                select(OutboundCallModel).where(
+                    OutboundCallModel.id == call_id,
+                    OutboundCallModel.tenant_id == tenant_id,
+                )
+            ).scalar_one_or_none()
+        return _to_record(OutboundCallRecord, model)
 
-    def get_for_update(self, call_id):
+    def get_for_update(self, call_id, tenant_id=None):
         return _to_record(
-            OutboundCallRecord, _locked(self.session, OutboundCallModel, call_id)
+            OutboundCallRecord, _locked(self.session, OutboundCallModel, call_id, tenant_id)
         )
 
     def count_active(self, task_id=None):
         statement = select(func.count(OutboundCallModel.id)).where(
             OutboundCallModel.status.in_(sorted(status.value for status in ACTIVE_CALL_STATUSES))
+        )
+        if task_id is not None:
+            statement = statement.where(OutboundCallModel.task_id == task_id)
+        return self.session.execute(statement).scalar_one()
+
+    def count_authorized_since(self, since, task_id=None):
+        statement = select(func.count(OutboundCallModel.id)).where(
+            OutboundCallModel.dial_requested_at.is_not(None),
+            OutboundCallModel.dial_requested_at >= since,
         )
         if task_id is not None:
             statement = statement.where(OutboundCallModel.task_id == task_id)
@@ -388,7 +429,7 @@ class SqlAlchemyCallBlacklistRepository:
     def __init__(self, session):
         self.session = session
 
-    def is_blocked(self, hmac_versions, now):
+    def is_blocked(self, hmac_versions, now, organization_id=None, tenant_id=None):
         hmac_versions = list(hmac_versions)
         if not hmac_versions:
             raise RobotConfigError(
@@ -403,8 +444,16 @@ class SqlAlchemyCallBlacklistRepository:
                 CallBlacklistModel.expires_at.is_(None),
                 CallBlacklistModel.expires_at > now,
             ),
-        ).limit(1)
-        return self.session.execute(statement).scalar_one_or_none() is not None
+        )
+        if organization_id is not None and tenant_id is not None:
+            statement = statement.where(
+                CallBlacklistModel.organization_id == organization_id,
+                or_(
+                    CallBlacklistModel.tenant_id.is_(None),
+                    CallBlacklistModel.tenant_id == tenant_id,
+                ),
+            )
+        return self.session.execute(statement.limit(1)).scalar_one_or_none() is not None
 
 
 class SqlAlchemySchedulerStateRepository:
@@ -420,9 +469,15 @@ class SqlAlchemySchedulerStateRepository:
         ).scalar_one_or_none()
 
     def initialize(self):
-        state = self.get_for_update()
+        state = self.session.get(SchedulerStateModel, 1)
         if state is None:
-            state = SchedulerStateModel(id=1, next_dial_at=None)
-            self.session.add(state)
-            self.session.flush()
-        return state
+            if self.session.get_bind().dialect.name == "mysql":
+                self.session.execute(text(
+                    "INSERT IGNORE INTO scheduler_state (id, next_dial_at) VALUES (1, NULL)"
+                ))
+            else:
+                state = SchedulerStateModel(id=1, next_dial_at=None)
+                self.session.add(state)
+                self.session.flush()
+            state = self.get_for_update()
+        return self.get_for_update()

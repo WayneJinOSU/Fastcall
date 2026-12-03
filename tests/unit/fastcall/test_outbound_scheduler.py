@@ -20,8 +20,12 @@ from fastcall_core.infrastructure.outbound_orm import (
     TaskContactModel,
     WebhookDeliveryModel,
 )
+from fastcall_core.infrastructure.routing_orm import (
+    SipTrunkHealthModel, SipTrunkModel, TenantTrunkGrantModel,
+)
 from fastcall.infrastructure.security import PhoneHmac, SecretCodec
 from fastcall.infrastructure.unit_of_work import SqlAlchemyUnitOfWork
+from fastcall.infrastructure.tenant_orm import TenantModel
 from tests.unit.fastcall.fixtures import valid_config
 from tests.unit.fastcall.test_outbound_repositories import NOW, contact_record, task_record
 from zoneinfo import ZoneInfo
@@ -81,6 +85,10 @@ class SchedulerTests(unittest.TestCase):
         Base.metadata.create_all(self.engine)
         self.sessions = sessionmaker(self.engine, expire_on_commit=False)
         self.uow = SqlAlchemyUnitOfWork(self.sessions())
+        self.uow.session.add(TenantModel(
+            id="tenant_default", organization_id="org_default", code="default",
+            name="Default", status="active", created_at=NOW, updated_at=NOW,
+        ))
         self.codec = SecretCodec({"v1": b"k" * 32}, "v1")
         self.hmac = PhoneHmac({"v1": b"h" * 32}, "v1")
         self.uow.session.add(RobotAppModel(
@@ -105,11 +113,36 @@ class SchedulerTests(unittest.TestCase):
         self.uow.close()
         self.engine.dispose()
 
-    def _scheduler(self, dispatcher, global_max=2):
+    def _scheduler(self, dispatcher, global_max=2, auto_route=False):
         return DialScheduler(
             lambda: SqlAlchemyUnitOfWork(self.sessions()), dispatcher, self.codec, self.hmac,
             global_max_concurrent=global_max, clock=lambda: NOW,
+            auto_routing_enabled=auto_route,
         )
+
+    def _add_route(self, code, prefix="1", health_state="healthy", admin_status="enabled"):
+        self.uow.session.add(SipTrunkModel(
+            id=f"trunk-{code}", organization_id="org_default", code=code,
+            display_name=code, provider="test", destination_prefix=prefix,
+            admin_status=admin_status, max_concurrent_calls=1, calls_per_minute=60,
+            next_dial_at=None, last_dispatched_at=None, state_version=1,
+            created_at=NOW, updated_at=NOW,
+        ))
+        self.uow.session.add(TenantTrunkGrantModel(
+            id=f"grant-{code}", tenant_id="tenant_default", trunk_id=f"trunk-{code}",
+            status="enabled", max_concurrent_calls=1, calls_per_minute=60,
+            next_dial_at=None, last_dispatched_at=None, state_version=1,
+            created_at=NOW, updated_at=NOW, created_by="test",
+        ))
+        self.uow.session.add(SipTrunkHealthModel(
+            trunk_id=f"trunk-{code}", inventory_present=True, health_state=health_state,
+            registration_state="reged", observed_at=NOW, last_success_at=NOW,
+            last_failure_at=None, consecutive_failures=0, consecutive_successes=2,
+            last_error_code=None, unhealthy_reason="none", recent_window_started_at=None,
+            recent_technical_failure_count=0, recent_distinct_failure_call_count=0,
+            recovering_probe_call_id=None, probe_lease_until=None,
+        ))
+        self.uow.commit()
 
     def test_scan_creates_and_dispatches_one_reserved_call(self):
         async def scenario():
@@ -120,6 +153,179 @@ class SchedulerTests(unittest.TestCase):
             call = self.uow.calls.get(created[0])
             self.assertEqual(call.status, "reserved")
             self.assertEqual(self.uow.contacts.get("contact_1").active_call_id, call.id)
+
+        asyncio.run(scenario())
+
+    def test_auto_route_selects_matching_healthy_trunk_and_fixes_snapshot(self):
+        self._add_route("b")
+        self._add_route("a")
+
+        async def scenario():
+            dispatcher = FakeDispatcher()
+            created = await self._scheduler(dispatcher, auto_route=True).scan_once()
+            self.assertEqual(len(created), 1)
+            call = self.uow.calls.get(created[0])
+            self.assertEqual(call.trunk_id, "trunk-a")
+            self.assertEqual(call.organization_id, "org_default")
+            self.assertEqual(call.tenant_id, "tenant_default")
+
+        asyncio.run(scenario())
+
+    def test_recovering_route_reserves_single_probe_lease(self):
+        self._add_route("recovering", health_state="recovering")
+
+        async def scenario():
+            created = await self._scheduler(FakeDispatcher(), auto_route=True).scan_once()
+            self.assertEqual(len(created), 1)
+            health = self.uow.session.get(SipTrunkHealthModel, "trunk-recovering")
+            self.assertEqual(health.recovering_probe_call_id, created[0])
+            self.assertEqual(health.probe_lease_until, NOW + datetime.timedelta(seconds=60))
+
+        asyncio.run(scenario())
+
+    def test_preauthorization_release_reselects_other_trunk_without_retry(self):
+        from fastcall_core.application.reservations import ReleaseUnauthorizedReservationUseCase
+        self._add_route("a")
+        self._add_route("b")
+
+        class ReleaseDispatcher:
+            def __init__(self, sessions):
+                self.sessions = sessions
+                self.trunks = []
+
+            async def dispatch(self, call_id):
+                uow = SqlAlchemyUnitOfWork(self.sessions())
+                try:
+                    call = uow.calls.get(call_id)
+                    self.trunks.append(call.trunk_id)
+                    ReleaseUnauthorizedReservationUseCase(uow, clock=lambda: NOW).execute(call_id)
+                finally:
+                    uow.close()
+
+        async def scenario():
+            dispatcher = ReleaseDispatcher(self.sessions)
+            scheduler = self._scheduler(dispatcher, auto_route=True)
+            first = await scheduler.scan_once()
+            self.assertEqual(len(first), 1)
+            self.assertEqual(self.uow.contacts.get("contact_1").status, "pending")
+            self.uow.session.get(SipTrunkModel, "trunk-a").admin_status = "disabled"
+            self.uow.commit()
+            second = await scheduler.scan_once()
+            self.assertEqual(len(second), 1)
+            self.assertNotEqual(first[0], second[0])
+            self.assertEqual(dispatcher.trunks, ["trunk-a", "trunk-b"])
+            self.assertEqual(self.uow.contacts.get("contact_1").retry_count, 0)
+
+        asyncio.run(scenario())
+
+    def _start_failover(self):
+        from fastcall_core.application.call_results import FinalizeCallUseCase
+        from fastcall_core.infrastructure.outbound_orm import OutboundCallModel
+
+        async def reserve_parent():
+            return await self._scheduler(FakeDispatcher(), auto_route=True).scan_once()
+        parent_id = asyncio.run(reserve_parent())[0]
+        parent = self.uow.session.get(OutboundCallModel, parent_id)
+        parent.dial_requested_at = NOW
+        self.uow.commit()
+        FinalizeCallUseCase(self.uow).execute(
+            parent_id, "failed", "SERVICE_UNAVAILABLE", "pending_failover",
+            failover_reason="SERVICE_UNAVAILABLE", raw_sip_status="503",
+        )
+        return parent_id
+
+    def test_expired_unknown_probe_does_not_release_or_create_another_call(self):
+        self._add_route("recovering", health_state="recovering")
+        self.uow.session.add(OutboundCallModel(
+            id="unknown-probe", task_id="task_1", contact_id="contact_1", call_no=99,
+            status="unknown", robot_version_id="version_1", config_hash="sha256:test",
+            origination_uuid="unknown-origin", claim_generation=0, session_state="unclaimed",
+            dial_phase="dial_requested", dial_requested_at=NOW, state_version=1,
+            created_at=NOW,
+        ))
+        health = self.uow.session.get(SipTrunkHealthModel, "trunk-recovering")
+        health.recovering_probe_call_id = "unknown-probe"
+        health.probe_lease_until = NOW - datetime.timedelta(seconds=1)
+        self.uow.commit()
+
+        async def scenario():
+            created = await self._scheduler(FakeDispatcher(), auto_route=True).scan_once()
+            self.assertEqual(created, [])
+            self.assertEqual(health.recovering_probe_call_id, "unknown-probe")
+            self.assertEqual(self.uow.session.query(OutboundCallModel).count(), 1)
+
+        asyncio.run(scenario())
+
+    def test_failover_reserve_creates_one_child_with_different_trunk(self):
+        self._add_route("a")
+        self._add_route("b")
+        parent_id = self._start_failover()
+
+        async def scenario():
+            created = await self._scheduler(FakeDispatcher(), auto_route=True).scan_once()
+            self.assertEqual(len(created), 1)
+            child = self.uow.calls.get(created[0])
+            self.assertEqual(child.failover_from_call_id, parent_id)
+            self.assertEqual(child.route_attempt_no, 2)
+            self.assertEqual(child.trunk_id, "trunk-b")
+            self.assertEqual(self.uow.contacts.get("contact_1").status, "calling")
+            self.assertIsNone(self.uow.contacts.get("contact_1").pending_failover_from_call_id)
+
+        asyncio.run(scenario())
+
+    def test_failover_without_candidate_finalizes_once_from_parent(self):
+        self._add_route("a")
+        parent_id = self._start_failover()
+        parent = self.uow.session.get(OutboundCallModel, parent_id)
+        parent_version = parent.state_version
+        parent_ended_at = parent.ended_at
+
+        async def scenario():
+            created = await self._scheduler(FakeDispatcher(), auto_route=True).scan_once()
+            self.assertEqual(created, [])
+            contact = self.uow.contacts.get("contact_1")
+            self.assertEqual(contact.status, "failed")
+            self.assertEqual(contact.result_revision, 1)
+            self.assertEqual(self.uow.tasks.get("task_1").status, "completed")
+            self.assertEqual(parent.state_version, parent_version)
+            self.assertEqual(parent.ended_at, parent_ended_at)
+            self.assertEqual(self.uow.session.query(OutboundCallModel).count(), 1)
+
+        asyncio.run(scenario())
+
+    def test_preauthorization_failure_of_failover_child_does_not_create_another_child(self):
+        from fastcall_core.application.reservations import ReleaseUnauthorizedReservationUseCase
+        self._add_route("a")
+        self._add_route("b")
+        parent_id = self._start_failover()
+
+        async def scenario():
+            created = await self._scheduler(FakeDispatcher(), auto_route=True).scan_once()
+            ReleaseUnauthorizedReservationUseCase(self.uow, clock=lambda: NOW).execute(created[0])
+            self.assertEqual(self.uow.contacts.get("contact_1").status, "failed")
+            self.assertEqual(self.uow.session.query(OutboundCallModel).count(), 2)
+            again = await self._scheduler(FakeDispatcher(), auto_route=True).scan_once()
+            self.assertEqual(again, [])
+            self.assertEqual(self.uow.session.query(OutboundCallModel).count(), 2)
+
+        asyncio.run(scenario())
+
+    def test_auto_route_rejects_stale_unhealthy_and_draining_candidates(self):
+        self._add_route("stale")
+        self.uow.session.get(SipTrunkHealthModel, "trunk-stale").observed_at = (
+            NOW - datetime.timedelta(seconds=31)
+        )
+        self._add_route("unhealthy", health_state="unhealthy")
+        self._add_route("draining", admin_status="draining")
+        self.uow.commit()
+
+        async def scenario():
+            dispatcher = FakeDispatcher()
+            created = await self._scheduler(dispatcher, auto_route=True).scan_once()
+            self.assertEqual(created, [])
+            self.assertEqual(dispatcher.calls, [])
+            self.assertEqual(self.uow.contacts.get("contact_1").status, "pending")
+            self.assertEqual(self.uow.session.query(OutboundCallModel).count(), 0)
 
         asyncio.run(scenario())
 
@@ -220,6 +426,21 @@ class SchedulerTests(unittest.TestCase):
         model.status = "talking"
         model.conversation_started_at = conversation_started_at
         self.uow.commit()
+
+    def test_rolling_window_rejects_sixty_first_call_then_allows_after_window(self):
+        self._make_talking_call(NOW - datetime.timedelta(seconds=1))
+        scheduler = self._scheduler(FakeDispatcher())
+        scheduler.global_calls_per_minute = 1
+        self.assertEqual(asyncio.run(scheduler.scan_once()), [])
+        talking = self.uow.session.get(OutboundCallModel, "call_1")
+        talking.dial_requested_at = NOW - datetime.timedelta(seconds=61)
+        contact = self.uow.session.get(TaskContactModel, "contact_1")
+        contact.status = "pending"
+        contact.active_call_id = None
+        contact.next_call_at = NOW
+        self.uow.commit()
+        created = asyncio.run(scheduler.scan_once())
+        self.assertEqual(len(created), 1)
 
     def test_watchdog_enqueues_hangup_before_force_finalize(self):
         self._make_talking_call(NOW - datetime.timedelta(seconds=3650))

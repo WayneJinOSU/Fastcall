@@ -122,6 +122,18 @@ class SipSettingsTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "SIP must be enabled"):
             bootstrap_compose.sip_settings({**trunk, "FASTCALL_SIP_ENABLED": "false"})
 
+    def test_production_accepts_static_inventory_without_legacy_gateway(self):
+        result = bootstrap_compose.sip_settings({
+            "APP_ENV": "prod",
+            "FASTCALL_SIP_ENABLED": "true",
+            "FREESWITCH_EXTERNAL_IP": "192.0.2.10",
+            "FREESWITCH_LOCAL_PASSWORD": "internal-test-password",
+            "FASTCALL_SIP_INVENTORY_JSON": (
+                '[{"code":"carrier-a","host":"sip.example.com","register":false}]'
+            ),
+        })
+        self.assertEqual(result["FREESWITCH_DIAL_MODE"], "gateway")
+
 
 class SignalWireTokenTests(unittest.TestCase):
     def setUp(self):
@@ -194,6 +206,11 @@ class BootstrapMainTests(unittest.TestCase):
                 "FREESWITCH_EXTERNAL_IP=192.168.1.104\n"
                 "FREESWITCH_LOCAL_PASSWORD=\n"
                 "MYSQL_ROOT_PASSWORD=existing-mysql-password\n"
+                "FASTCALL_TENANT_RBAC_ENABLED=true\n"
+                "FASTCALL_TENANT_CREATION_MODE=test\n"
+                "FASTCALL_AUTO_ROUTING_ENABLED=true\n"
+                'FASTCALL_SIP_INVENTORY_JSON=[{"code":"carrier-a","host":"sip.example.com"}]\n'
+                'FASTCALL_SIP_CREDENTIALS_JSON={"carrier-a":{"username":"user","password":"secret"}}\n'
                 "FASTCALL_CONSOLE_ADMIN_PASSWORD_HASH="
                 "pbkdf2_sha256$310000$existing-salt$existing-digest\n"
             )
@@ -211,6 +228,11 @@ class BootstrapMainTests(unittest.TestCase):
             self.assertGreaterEqual(len(values["FREESWITCH_LOCAL_PASSWORD"]), 12)
             self.assertEqual(values["FREESWITCH_WSS_PORT"], "7443")
             self.assertEqual(values["MYSQL_ROOT_PASSWORD"], "existing-mysql-password")
+            self.assertEqual(values["FASTCALL_TENANT_RBAC_ENABLED"], "true")
+            self.assertEqual(values["FASTCALL_TENANT_CREATION_MODE"], "test")
+            self.assertEqual(values["FASTCALL_AUTO_ROUTING_ENABLED"], "true")
+            self.assertIn("carrier-a", values["FASTCALL_SIP_INVENTORY_JSON"])
+            self.assertIn("secret", values["FASTCALL_SIP_CREDENTIALS_JSON"])
             self.assertEqual(
                 values["FASTCALL_CONSOLE_ADMIN_PASSWORD_HASH"],
                 "pbkdf2_sha256$310000$existing-salt$existing-digest",

@@ -16,8 +16,8 @@ class MockCallSourceTests(unittest.TestCase):
         self.assertEqual(call_source_from_payload({"data": {"callUUID": "console-test-1"}}), "console_voice_test")
 
     def test_formal_reports_exclude_mock_but_mock_detail_remains_queryable(self):
-        formal, _ = CallReportRepository._where(None, None, None, None, "formal", None)
-        detail, params = CallReportRepository._where(None, None, None, None, "mock_call", "call-1")
+        formal, _ = CallReportRepository()._where(None, None, None, None, "formal", None)
+        detail, params = CallReportRepository()._where(None, None, None, None, "mock_call", "call-1")
         self.assertIn("<> 'mock_call'", formal)
         self.assertIn("= :source", detail)
         self.assertEqual(params["source"], "mock_call")

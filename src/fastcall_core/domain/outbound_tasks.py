@@ -15,6 +15,7 @@ class TaskStatus(str, Enum):
 class ContactStatus(str, Enum):
     PENDING = "pending"
     CALLING = "calling"
+    PENDING_FAILOVER = "pending_failover"
     WAITING_RETRY = "waiting_retry"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
@@ -42,10 +43,17 @@ CONTACT_TRANSITIONS = {
         ContactStatus.CANCELLED,
     }),
     ContactStatus.CALLING: frozenset({
+        ContactStatus.PENDING_FAILOVER,
         ContactStatus.WAITING_RETRY,
         ContactStatus.SUCCEEDED,
         ContactStatus.FAILED,
         ContactStatus.UNKNOWN,
+        ContactStatus.CANCELLED,
+    }),
+    ContactStatus.PENDING_FAILOVER: frozenset({
+        ContactStatus.CALLING,
+        ContactStatus.WAITING_RETRY,
+        ContactStatus.FAILED,
         ContactStatus.CANCELLED,
     }),
     ContactStatus.WAITING_RETRY: frozenset({
