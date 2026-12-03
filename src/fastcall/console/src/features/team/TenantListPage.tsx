@@ -30,10 +30,10 @@ export default function TenantListPage({ onEnter }: { onEnter: (tenantId: string
   }
 
   return <div className="page tenant-page">
-    <section className="heading"><div><h1>Tenant 管理</h1><p className="description">创建团队并进入团队配置。Organization owner 不属于任何团队的普通成员。</p></div></section>
+    <section className="heading"><div><h1>Tenant 管理</h1></div></section>
     {error && <div className="alert error" role="alert">{error}<button onClick={() => setError('')}>×</button></div>}
     <section className="panel tenant-panel"><div className="panel-head"><span className="panel-title">全部 Tenant</span><span className="count">{tenants.length}</span></div>
-      <div className="tenant-action-card"><div className="tenant-action-head"><h3>创建 Tenant</h3><p>创建后进入详情，再配置成员和线路额度。</p></div><form className="tenant-form-grid two" onSubmit={event => void submit(event)}>
+      <div className="tenant-action-card"><div className="tenant-action-head"><h3>创建 Tenant</h3></div><form className="tenant-form-grid two" onSubmit={event => void submit(event)}>
         <label className="tenant-field">团队名称<input aria-label="团队名称" placeholder="例如：催收一组" value={name} onChange={event => setName(event.target.value)} required /></label>
         <div className="tenant-form-actions"><button className="button primary">创建 Tenant</button></div>
       </form></div>

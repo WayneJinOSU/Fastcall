@@ -91,7 +91,7 @@ export default function UsersPage() {
   }
 
   return <div className="page tenant-page">
-    <section className="heading"><div><h1>全局账号</h1><p className="description">普通账号最多属于一个 active Tenant。角色在分配或转移时确定，不再使用旧全局角色。</p></div><div className="heading-actions"><button className="button primary" onClick={() => setCreateOpen(true)}>＋ 创建账号</button></div></section>
+    <section className="heading"><div><h1>全局账号</h1></div><div className="heading-actions"><button className="button primary" onClick={() => setCreateOpen(true)}>＋ 创建账号</button></div></section>
     {error && <div className="alert error" role="alert">{error}<button onClick={() => setError('')}>×</button></div>}
     <section className="panel">
       <div className="panel-head"><span className="panel-title">账号列表</span><span className="count">{users.length}</span></div>

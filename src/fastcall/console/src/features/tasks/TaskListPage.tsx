@@ -92,7 +92,7 @@ export default function TaskListPage() {
 
   const tasks = result?.items || [];
   return <div className="page tasks-page">
-    <section className="heading"><div><h1>外呼任务</h1><p className="description">监控任务执行进度、联系人状态与每一次呼叫。</p></div><div className="heading-actions"><Link className="button primary" to="/tasks/new">＋ 新建任务</Link><button className="button" aria-label="刷新任务" onClick={() => setReload(value => value + 1)}>刷新</button></div></section>
+    <section className="heading"><div><h1>外呼任务</h1></div><div className="heading-actions"><Link className="button primary" to="/tasks/new">＋ 新建任务</Link><button className="button" aria-label="刷新任务" onClick={() => setReload(value => value + 1)}>刷新</button></div></section>
     <form className="tasks-filterbar" onSubmit={submitSearch}>
       <input className="search-input" type="search" aria-label="搜索任务" placeholder="搜索任务名称或客户任务 ID" value={search} onChange={event => setSearch(event.target.value)} />
       <Select ariaLabel="任务状态" value={searchParams.get('status') || ''} onChange={value => changeFilters({ status: value })} options={[{ value: '', label: '全部状态' }, ...Object.entries(statusLabels).map(([value, label]) => ({ value, label }))]} />

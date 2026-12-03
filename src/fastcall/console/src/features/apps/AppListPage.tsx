@@ -91,7 +91,7 @@ export default function AppListPage() {
   return (
     <div className="page">
       <section className="heading">
-        <div><h1>Robot 应用</h1><p className="description">管理应用草稿、发布版本与启停状态。</p></div>
+        <div><h1>Robot 应用</h1></div>
         <div className="heading-actions">
           <input className="search-input" type="search" aria-label="搜索应用" placeholder="搜索名称或 app_code" value={search} onChange={event => setSearch(event.target.value)} />
           <Select ariaLabel="状态筛选" value={status} onChange={setStatus} options={[{ value: 'all', label: '全部状态' }, { value: 'enabled', label: '已启用' }, { value: 'disabled', label: '已停用' }, { value: 'unpublished', label: '未发布' }]} />

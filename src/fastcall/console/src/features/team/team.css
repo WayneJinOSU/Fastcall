@@ -36,6 +36,7 @@
 .tenant-form-actions { display: flex; align-items: flex-end; justify-content: flex-end; }
 .tenant-form-actions .button { height: 37px; padding: 0 16px; font-size: 12px; }
 .tenant-form-footer { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 15px; }
+.tenant-form-footer > :only-child { margin-left: auto; }
 .tenant-form-footer .description { margin: 0; font-size: 11px; }
 .tenant-form-footer .button { height: 37px; padding: 0 16px; font-size: 12px; }
 .tenant-page .table-scroll { overflow: visible; }

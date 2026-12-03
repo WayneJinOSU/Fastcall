@@ -126,7 +126,7 @@ export default function TaskCreatePage() {
   }
 
   return <div className="page">
-    <section className="heading"><div><h1>新建外呼任务</h1><p className="description">导入工单、选择机器人并设定起止时间，创建后可在详情页启动。</p></div><div className="heading-actions"><Link className="button" to="/tasks">返回任务列表</Link></div></section>
+    <section className="heading"><div><h1>新建外呼任务</h1></div><div className="heading-actions"><Link className="button" to="/tasks">返回任务列表</Link></div></section>
     {error && <div className="alert error" role="alert">{error}<button onClick={() => setError('')}>×</button></div>}
     <form onSubmit={submit}>
       <section className="editor-card form-card">
