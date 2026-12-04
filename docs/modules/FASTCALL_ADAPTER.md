@@ -43,7 +43,7 @@ src/fastcall_adapter/
 │   ├── telephony_repository.py   # 通道关联与状态更新
 │   ├── hangup_repository.py      # 专用事件领取、租约与完成状态
 │   ├── gateways/esl.py           # FreeSWITCH ESL Gateway 与按 Trunk originate
-│   ├── health_repository.py、sip_inventory.py
+│   ├── health_repository.py、dispatch_repository.py
 │   ├── database.py               # Adapter 所需 schema 启动检查
 │   ├── crypto.py                 # 环境配置到 core crypto 的工厂
 │   └── uow.py                    # core + dispatch/telephony/hangup
@@ -144,7 +144,7 @@ review 在 Adapter 中完成 gateway 检查、必要挂断、结果修订、事�
 
 - 使用 `FASTCALL_DATABASE_URL`（或通用 `DATABASE_URL`）、其他 `FASTCALL_*`、FreeSWITCH 和 Agent 地址配置；Agent 外部检查复用稳定的 `/state/up`，只证明进程可达，不要求 Agent 新增接口，也不替代 Agent DB/模型/Provider 验收。
 - Settings 只校验 Admin/Adapter/Agent/Media 等自身凭据，不要求 Console 凭据；完整运行入口还要求加密/HMAC 的 key JSON 与 active 版本以及 `FREESWITCH_ESL_PASSWORD`。
-- SIP 是唯一电话能力，`FASTCALL_SIP_ENABLED=false` 会拒绝启动。`APP_ENV=prod` 要求旧单 Gateway 或非空 `FASTCALL_SIP_INVENTORY_JSON`，并强制 `FREESWITCH_DIAL_MODE=gateway`。多 Gateway 必须启用自动选路；Adapter 与 FreeSWITCH 使用同一份非 Secret inventory，SIP 凭据不传给 Adapter。
+- SIP 是唯一电话能力，`FASTCALL_SIP_ENABLED=false` 会拒绝启动。`APP_ENV=prod` 强制 `FREESWITCH_DIAL_MODE=gateway`。线路由 Console 登记入 DB，Adapter 是唯一 Gateway 配置写者：解密凭据、原子渲染 XML、killgw/rescan、周期 reconciliation，并回写配置发布与健康状态。
 - 生产 originate 始终使用 Call 固定 Trunk 对应的 `sofia/gateway/{gateway}/{callee}`，不执行 registration lookup，也不接受 user/loopback；授权前失败只释放事实，由 Scheduler 决定是否重选。非生产保留已注册 App 和显式 user 测试路由。
 - 后台健康观测使用独立 ESL 连接，整体 ESL/模块故障不逐线计数。技术故障按 Call 去重，满足熔断条件后停止新授权；拨号技术故障进入 unhealthy 后，后台成功观测只有在距最后故障至少 60 秒时才可推进到 recovering，不能直接恢复 healthy。recovering 只允许 Scheduler CAS 占用一个探针，unknown 或过期 lease 不得促成重复放号；最终 healthy 必须由真实 Call 的恢复证据完成。
 - Fast-Call 控制面只校验自身 SIP 能力，不读取 gateway/host 或 dial mode；FreeSWITCH entrypoint 和 bootstrap 另外校验生产 Trunk host 与 dial mode，防止组件间形成混合配置。

@@ -24,7 +24,6 @@ def settings(**overrides):
         "adapter_token": "adapter-token",
         "agent_token": "agent-token",
         "media_token": "media-token",
-        "freeswitch_sip_gateway": "carrier",
     }
     values.update(overrides)
     return Settings("test", "mysql+pymysql://u:p@host/db", **values)

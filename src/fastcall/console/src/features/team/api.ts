@@ -35,6 +35,21 @@ export interface TrunkItem {
   max_concurrent_calls: number;
   calls_per_minute: number;
   state_version: number;
+  host: string;
+  port: number;
+  transport: string;
+  register: boolean;
+  sip_username: string;
+  from_user: string;
+  caller_id_in_from: boolean;
+  outbound_plus_replacement: string;
+  password_configured: boolean;
+  password_set_at: string | null;
+  config_revision: number;
+  registration_state: string;
+  apply_state: string;
+  applied_config_revision: number | null;
+  apply_error: string | null;
 }
 
 export interface GrantItem {
@@ -135,13 +150,10 @@ export function listTrunks() {
   return api<{ items: TrunkItem[] }>('/trunks');
 }
 
-export function createTrunk(value: Record<string, string | number>) {
+export function createTrunk(value: Record<string, string | number | boolean>) {
   return api<TrunkItem>('/trunks', { method: 'POST', body: JSON.stringify(value) });
 }
 
-export function setTrunkStatus(trunk: TrunkItem, status: string) {
-  return api<TrunkItem>(`/trunks/${trunk.trunk_id}`, {
-    method: 'PUT',
-    body: JSON.stringify({ admin_status: status, expected_state_version: trunk.state_version }),
-  });
+export function updateTrunk(trunkId: string, value: Record<string, string | number | boolean>) {
+  return api<TrunkItem>(`/trunks/${trunkId}`, { method: 'PUT', body: JSON.stringify(value) });
 }

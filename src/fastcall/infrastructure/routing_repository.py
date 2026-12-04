@@ -6,6 +6,7 @@ from fastcall_core.infrastructure.outbound_orm import OutboundCallModel, Outboun
 from fastcall_core.infrastructure.routing_orm import (
     SipTrunkHealthModel,
     SipTrunkModel,
+    SipTrunkSecretModel,
     TenantTrunkGrantModel,
 )
 from fastcall.infrastructure.tenant_orm import TenantModel
@@ -42,6 +43,13 @@ class SqlAlchemyRoutingRepository:
         return self.session.get(SipTrunkHealthModel, trunk_id)
 
     def add_health(self, model):
+        self.session.add(model)
+        self.session.flush()
+
+    def get_secret(self, trunk_id):
+        return self.session.get(SipTrunkSecretModel, trunk_id)
+
+    def add_secret(self, model):
         self.session.add(model)
         self.session.flush()
 
@@ -114,6 +122,8 @@ class SqlAlchemyRoutingRepository:
                 continue
             if not destination.startswith(trunk.destination_prefix):
                 continue
+            if not self._config_eligible(trunk, health):
+                continue
             if not self._health_eligible(health, now):
                 continue
             if health.health_state == "recovering" and not self._probe_available(health, now):
@@ -171,6 +181,7 @@ class SqlAlchemyRoutingRepository:
             or grant.status != "enabled"
             or trunk.organization_id != task.organization_id
             or trunk.admin_status != "enabled"
+            or not self._config_eligible(trunk, health)
             or not phone.lstrip("+").startswith(trunk.destination_prefix)
             or not self._health_eligible(health, now)
         ):
@@ -189,9 +200,17 @@ class SqlAlchemyRoutingRepository:
     def _health_eligible(health, now):
         return (
             health.inventory_present
+            and health.apply_state == "applied"
             and health.health_state in {"healthy", "suspect", "recovering"}
             and health.observed_at is not None
             and now - health.observed_at <= datetime.timedelta(seconds=30)
+        )
+
+    @staticmethod
+    def _config_eligible(trunk, health):
+        return (
+            health.applied_config_revision == trunk.config_revision
+            and health.health_observed_config_revision == trunk.config_revision
         )
 
     def _probe_available(self, health, now):

@@ -28,29 +28,22 @@ class SqlAlchemyDispatchRepository:
     def authorize(
         self, call_id, expected_state_version, adapter_boot_id, now,
         hmac_versions, global_max_concurrent, global_calls_per_minute,
-        auto_routing_enabled=False, destination=None,
+        destination=None,
     ):
         scheduler_state = SqlAlchemySchedulerStateRepository(self.session).initialize()
         existing = self.aggregate.calls.get(call_id)
         if existing is None:
             raise RobotConfigError("OUTBOUND_CALL_NOT_FOUND", "Outbound call not found")
-        trunk = grant = health = None
-        if existing.trunk_id is not None:
-            task, contact, call, trunk, grant, health = self.aggregate.lock_routed(call_id)
-        else:
-            task, contact, call = self.aggregate._lock_aggregate(call_id)
+        if existing.trunk_id is None:
+            raise RobotConfigError("ROUTE_REQUIRED", "Dispatch requires a selected Trunk")
+        task, contact, call, trunk, grant, health = self.aggregate.lock_routed(call_id)
         if call.state_version != expected_state_version:
             raise RobotConfigError("STATE_VERSION_CONFLICT", "Call changed before dispatch")
         if call.status != CallStatus.RESERVED.value or call.dial_requested_at is not None:
             raise RobotConfigError("DIAL_NOT_AUTHORIZED", "Call is not an unauthorized reservation")
         if contact.status != "calling" or contact.active_call_id != call_id:
             raise RobotConfigError("ACTIVE_CALL_MISMATCH", "Contact reservation is not active")
-        if auto_routing_enabled and call.trunk_id is None:
-            raise RobotConfigError("ROUTE_REQUIRED", "Automatic routing requires a selected Trunk")
-        if not auto_routing_enabled and call.trunk_id is not None:
-            raise RobotConfigError("ROUTE_NOT_ENABLED", "Routed Call requires automatic routing")
-        if auto_routing_enabled:
-            self._authorize_route(task, grant, trunk, health, destination, now, call)
+        self._authorize_route(task, grant, trunk, health, destination, now, call)
         if task.status != TaskStatus.RUNNING.value or task.health_status != "healthy":
             raise RobotConfigError("OUTBOUND_TASK_NOT_RUNNING", "Task is not healthy and running")
         if task.scheduled_start_at and task.scheduled_start_at > now:
@@ -111,15 +104,14 @@ class SqlAlchemyDispatchRepository:
         scheduler_state.next_dial_at = now + datetime.timedelta(
             seconds=60 / global_calls_per_minute
         )
-        if auto_routing_enabled:
-            trunk.next_dial_at = now + datetime.timedelta(
-                seconds=60 / trunk.calls_per_minute
-            )
-            trunk.last_dispatched_at = now
-            grant.next_dial_at = now + datetime.timedelta(
-                seconds=60 / grant.calls_per_minute
-            )
-            grant.last_dispatched_at = now
+        trunk.next_dial_at = now + datetime.timedelta(
+            seconds=60 / trunk.calls_per_minute
+        )
+        trunk.last_dispatched_at = now
+        grant.next_dial_at = now + datetime.timedelta(
+            seconds=60 / grant.calls_per_minute
+        )
+        grant.last_dispatched_at = now
         self.session.flush()
         return self.aggregate.calls.get(call_id)
 
@@ -137,6 +129,12 @@ class SqlAlchemyDispatchRepository:
             or grant.status != "enabled"
         ):
             raise RobotConfigError("ROUTE_NOT_ELIGIBLE", "Selected Trunk is not eligible")
+        if (
+            health.apply_state != "applied"
+            or health.applied_config_revision != trunk.config_revision
+            or health.health_observed_config_revision != trunk.config_revision
+        ):
+            raise RobotConfigError("ROUTE_CONFIG_STALE", "Selected Trunk config is not applied")
         if not destination or not destination.lstrip("+").startswith(trunk.destination_prefix):
             raise RobotConfigError("DESTINATION_NOT_COVERED", "Selected Trunk does not cover destination")
         recovery_probe = (
@@ -174,6 +172,9 @@ class SqlAlchemyDispatchRepository:
         if tenant_id is not None:
             statement = statement.where(OutboundCallModel.tenant_id == tenant_id)
         return self.session.execute(statement.with_for_update()).scalar_one()
+
+    def get_trunk(self, trunk_id):
+        return self.session.get(SipTrunkModel, trunk_id)
 
     def get_trunk_code(self, trunk_id):
         return self.session.execute(

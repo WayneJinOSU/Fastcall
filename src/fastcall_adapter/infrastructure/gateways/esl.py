@@ -177,6 +177,21 @@ class FreeSwitchESL:
         finally:
             await connection.close()
 
+    async def kill_gateway(self, gateway):
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", gateway):
+            raise ESLError("FreeSWITCH SIP gateway name is invalid")
+        response = await self.commands.command(
+            f"api sofia profile external killgw {gateway}"
+        )
+        reply = response.get("Reply-Text", "")
+        if not reply.startswith("+OK") and "no such gateway" not in reply.lower():
+            raise ESLError(reply or "Unable to kill SIP gateway")
+
+    async def rescan_external(self):
+        response = await self.commands.command("api sofia profile external rescan")
+        if "+OK" not in response.get("Reply-Text", ""):
+            raise ESLError("Unable to rescan FreeSWITCH external profile")
+
     async def originate(
         self, call_id, origination_uuid, callee, task_id, contact_id, gateway=None
     ):

@@ -390,6 +390,7 @@ class TenantSessionTests(unittest.TestCase):
         trunk = self.client.post("/console/api/v1/trunks", json={
             "code": "gateway-a", "display_name": "Gateway A", "provider": "provider-a",
             "destination_prefix": "1", "max_concurrent_calls": 10, "calls_per_minute": 100,
+            "host": "sip.example.com", "register": False,
         }, headers=headers)
         self.assertEqual(trunk.status_code, 201, trunk.text)
         self.assertEqual(trunk.json()["admin_status"], "disabled")
@@ -407,6 +408,16 @@ class TenantSessionTests(unittest.TestCase):
             "max_concurrent_calls": 7, "expected_state_version": 2,
         }, headers=headers)
         self.assertEqual(conflict.status_code, 409, conflict.text)
+        uow = SqlAlchemyUnitOfWork(self.sessions())
+        health = uow.routing.get_health(trunk_id)
+        health.apply_state = "applied"
+        health.applied_config_revision = 1
+        health.health_observed_config_revision = 1
+        health.inventory_present = True
+        health.health_state = "healthy"
+        health.observed_at = utcnow()
+        uow.commit()
+        uow.close()
         enabled = self.client.put(f"/console/api/v1/trunks/{trunk_id}", json={
             "admin_status": "enabled", "expected_state_version": 1,
         }, headers=headers)

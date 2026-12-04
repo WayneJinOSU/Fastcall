@@ -170,7 +170,7 @@ GET  /openapi/v1/calls/{call_id}
 
 ## 7. 配置与数据所有权
 
-配置统一使用 `FASTCALL_*`（通用 `DATABASE_URL` 除外）。Adapter 地址使用 `FASTCALL_ADAPTER_INTERNAL_URL`，Agent 地址使用 `COLLECTION_AGENT_WS_URL` 和 `COLLECTION_AGENT_HTTP_URL`。`FASTCALL_TENANT_RBAC_ENABLED` 控制 Session v3 与 membership 授权；`FASTCALL_AUTO_ROUTING_ENABLED` 默认 false，开启时必须先启用 Tenant RBAC。额外 Tenant 创建默认 disabled，只可在测试或服务端 allowlist 灰度。Mock 配置和入口已移除；SIP 是当前唯一电话运行能力，`FASTCALL_SIP_ENABLED=false` 会拒绝启动。
+配置统一使用 `FASTCALL_*`（通用 `DATABASE_URL` 除外）。Adapter 地址使用 `FASTCALL_ADAPTER_INTERNAL_URL`，Agent 地址使用 `COLLECTION_AGENT_WS_URL` 和 `COLLECTION_AGENT_HTTP_URL`。`FASTCALL_TENANT_RBAC_ENABLED` 控制 Session v3 与 membership 授权；拨号统一按 DB 线路选路，不再有独立开关。额外 Tenant 创建默认 disabled，只可在测试或服务端 allowlist 灰度。Mock 配置和入口已移除；SIP 是当前唯一电话运行能力，`FASTCALL_SIP_ENABLED=false` 会拒绝启动。
 
 控制面启动要求 MySQL PyMySQL URL、七种互不相同的 API/内部 token，以及 Console actor、密码哈希和至少 32 字符 session secret。还必须提供 `FASTCALL_ENCRYPTION_KEYS_JSON`、`FASTCALL_ENCRYPTION_ACTIVE_VERSION`、`FASTCALL_HMAC_KEYS_JSON`、`FASTCALL_HMAC_ACTIVE_VERSION`。仅配置外呼 Open API 凭据不足以启动完整控制面。
 

@@ -4,6 +4,7 @@ import hmac
 import json
 import os
 
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from fastcall_core.domain.errors import RobotConfigError
@@ -30,24 +31,28 @@ class SecretCodec:
         if active_version not in self.keys:
             raise RuntimeError("Active encryption key version is not configured")
 
-    def encrypt(self, value):
+    def encrypt(self, value, aad=None):
         if isinstance(value, str):
             value = value.encode("utf-8")
+        if isinstance(aad, str):
+            aad = aad.encode("utf-8")
         nonce = os.urandom(12)
-        return nonce + AESGCM(self.keys[self.active_version]).encrypt(nonce, value, None)
+        return nonce + AESGCM(self.keys[self.active_version]).encrypt(nonce, value, aad)
 
     def encrypt_json(self, value):
         return self.encrypt(json.dumps(value, separators=(",", ":")))
 
-    def decrypt(self, value, key_version):
+    def decrypt(self, value, key_version, aad=None):
         if key_version not in self.keys:
             raise RobotConfigError("ENCRYPTION_KEY_UNAVAILABLE", "Encryption key version is unavailable")
         if not isinstance(value, bytes) or len(value) < 29:
             raise RobotConfigError("DECRYPTION_FAILED", "Encrypted value is invalid")
+        if isinstance(aad, str):
+            aad = aad.encode("utf-8")
         try:
-            plaintext = AESGCM(self.keys[key_version]).decrypt(value[:12], value[12:], None)
+            plaintext = AESGCM(self.keys[key_version]).decrypt(value[:12], value[12:], aad)
             return plaintext.decode("utf-8")
-        except (ValueError, UnicodeDecodeError) as error:
+        except (ValueError, UnicodeDecodeError, InvalidTag) as error:
             raise RobotConfigError("DECRYPTION_FAILED", "Unable to decrypt value") from error
 
     def decrypt_json(self, value, key_version):

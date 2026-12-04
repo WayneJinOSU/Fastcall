@@ -1,0 +1,186 @@
+import unittest
+
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from fastcall.api.console.auth import hash_password
+from fastcall.application.console_users import seed_console_owner
+from fastcall.application.tenancy import seed_default_tenancy
+from fastcall.infrastructure.security import PhoneHmac, SecretCodec
+from fastcall.infrastructure.unit_of_work import SqlAlchemyUnitOfWork
+from fastcall.main import create_app
+from fastcall.settings import Settings
+from fastcall_core.application.dto import utcnow
+from fastcall_core.domain.errors import RobotConfigError
+from fastcall_core.infrastructure.orm import Base, RobotConfigAuditLogModel
+
+
+class TrunkAdminTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine(
+            "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+        )
+        Base.metadata.create_all(self.engine)
+        self.sessions = sessionmaker(self.engine, expire_on_commit=False)
+        self.settings = Settings(
+            "test", "mysql+pymysql://unused:unused@localhost/unused",
+            "management-token", "resolve-token", "admin",
+            hash_password("correct-password"), "x" * 48,
+            tenant_rbac_enabled=True, tenant_creation_mode="test",
+        )
+        self.codec = SecretCodec({"v1": b"k" * 32}, "v1")
+        self.app = create_app(
+            settings=self.settings,
+            uow_factory=lambda: SqlAlchemyUnitOfWork(self.sessions()),
+            validate_startup=False,
+            secret_codec=self.codec,
+            phone_hmac=PhoneHmac({"v1": b"h" * 32}, "v1"),
+        )
+        uow = SqlAlchemyUnitOfWork(self.sessions())
+        seed_console_owner(self.settings, uow)
+        seed_default_tenancy(uow, synchronize_legacy_roles=False, bootstrap_owner_id="admin")
+        uow.close()
+        self.client = TestClient(self.app)
+        login = self.client.post("/console/api/v1/login", json={
+            "email": "admin", "password": "correct-password",
+        })
+        self.headers = {"X-CSRF-Token": login.json()["csrf_token"]}
+
+    def tearDown(self):
+        self.engine.dispose()
+
+    def payload(self, **overrides):
+        data = {
+            "code": "voip12", "display_name": "12VoIP", "provider": "12voip",
+            "destination_prefix": "86", "max_concurrent_calls": 2,
+            "calls_per_minute": 30, "host": "sip.12voip.com",
+            "sip_username": "account-a", "password": "secret-a",
+            "outbound_plus_replacement": "00",
+        }
+        data.update(overrides)
+        return data
+
+    def create(self, **overrides):
+        return self.client.post(
+            "/console/api/v1/trunks", json=self.payload(**overrides), headers=self.headers
+        )
+
+    def mark_ready(self, trunk_id, revision=1):
+        uow = SqlAlchemyUnitOfWork(self.sessions())
+        health = uow.routing.get_health(trunk_id)
+        health.apply_state = "applied"
+        health.applied_config_revision = revision
+        health.health_observed_config_revision = revision
+        health.inventory_present = True
+        health.health_state = "healthy"
+        health.observed_at = utcnow()
+        uow.commit()
+        uow.close()
+
+    def test_registering_trunk_requires_credentials(self):
+        response = self.create(sip_username="", password=None)
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertEqual(response.json()["error"]["code"], "TRUNK_CREDENTIALS_REQUIRED")
+
+    def test_ip_auth_trunk_needs_no_credentials(self):
+        response = self.create(register=False, sip_username="", password=None)
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertFalse(response.json()["password_configured"])
+
+    def test_password_is_encrypted_with_aad_and_never_returned(self):
+        response = self.create()
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertNotIn("secret-a", response.text)
+        self.assertNotIn("password", response.json())
+        self.assertTrue(response.json()["password_configured"])
+        uow = SqlAlchemyUnitOfWork(self.sessions())
+        secret = uow.routing.get_secret(response.json()["trunk_id"])
+        self.assertEqual(
+            self.codec.decrypt(
+                secret.password_ciphertext, "v1",
+                aad=f"sip_trunk_secret:{secret.trunk_id}:password",
+            ),
+            "secret-a",
+        )
+        with self.assertRaises(RobotConfigError):
+            self.codec.decrypt(secret.password_ciphertext, "v1", aad="wrong-aad")
+        uow.close()
+
+    def test_gateway_edit_bumps_config_revision_but_status_change_does_not(self):
+        trunk = self.create().json()
+        updated = self.client.put(f"/console/api/v1/trunks/{trunk['trunk_id']}", json={
+            "host": "sip2.12voip.com", "expected_state_version": 1,
+        }, headers=self.headers)
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(updated.json()["config_revision"], 2)
+        self.assertEqual(updated.json()["apply_state"], "pending")
+        self.mark_ready(trunk["trunk_id"], revision=2)
+        enabled = self.client.put(f"/console/api/v1/trunks/{trunk['trunk_id']}", json={
+            "admin_status": "enabled", "expected_state_version": 2,
+        }, headers=self.headers)
+        self.assertEqual(enabled.status_code, 200, enabled.text)
+        self.assertEqual(enabled.json()["config_revision"], 2)
+
+    def test_enable_requires_applied_and_observed_config(self):
+        trunk = self.create().json()
+        premature = self.client.put(f"/console/api/v1/trunks/{trunk['trunk_id']}", json={
+            "admin_status": "enabled", "expected_state_version": 1,
+        }, headers=self.headers)
+        self.assertEqual(premature.status_code, 400, premature.text)
+        self.assertEqual(premature.json()["error"]["code"], "TRUNK_NOT_READY")
+        self.mark_ready(trunk["trunk_id"])
+        enabled = self.client.put(f"/console/api/v1/trunks/{trunk['trunk_id']}", json={
+            "admin_status": "enabled", "expected_state_version": 1,
+        }, headers=self.headers)
+        self.assertEqual(enabled.status_code, 200, enabled.text)
+
+    def test_password_reset_keeps_username_and_reencrypts(self):
+        trunk = self.create().json()
+        updated = self.client.put(f"/console/api/v1/trunks/{trunk['trunk_id']}", json={
+            "password": "secret-b", "expected_state_version": 1,
+        }, headers=self.headers)
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertNotIn("secret-b", updated.text)
+        self.assertEqual(updated.json()["config_revision"], 2)
+        uow = SqlAlchemyUnitOfWork(self.sessions())
+        secret = uow.routing.get_secret(trunk["trunk_id"])
+        self.assertEqual(
+            self.codec.decrypt(
+                secret.password_ciphertext, "v1",
+                aad=f"sip_trunk_secret:{secret.trunk_id}:password",
+            ),
+            "secret-b",
+        )
+        uow.close()
+
+    def test_trunk_and_grant_changes_are_audited(self):
+        trunk = self.create().json()
+        self.client.put(f"/console/api/v1/trunks/{trunk['trunk_id']}", json={
+            "host": "sip2.12voip.com", "expected_state_version": 1,
+        }, headers=self.headers)
+        uow = SqlAlchemyUnitOfWork(self.sessions())
+        actions = uow.session.execute(
+            select(RobotConfigAuditLogModel.action).where(
+                RobotConfigAuditLogModel.object_id == trunk["trunk_id"]
+            )
+        ).scalars().all()
+        uow.close()
+        self.assertIn("trunk.create", actions)
+        self.assertIn("trunk.update", actions)
+
+    def test_code_is_generated_when_blank(self):
+        response = self.create(code=None)
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertRegex(response.json()["code"], r"^trunk-[0-9a-f]{12}$")
+
+    def test_unsafe_identity_and_host_are_rejected(self):
+        self.assertEqual(self.create(host="sip.12voip.com:5060").status_code, 400)
+        self.assertEqual(self.create(sip_username="bad user").status_code, 400)
+        self.assertEqual(self.create(code="BadCode").status_code, 400)
+        self.assertEqual(self.create(outbound_plus_replacement="0a").status_code, 400)
+
+
+if __name__ == "__main__":
+    unittest.main()

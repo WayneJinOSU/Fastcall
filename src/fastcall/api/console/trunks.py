@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends
-from pydantic import Field
+from pydantic import Field, SecretStr
 
 from fastcall.api.console.auth import (
     ConsoleSession,
@@ -7,7 +7,7 @@ from fastcall.api.console.auth import (
     console_owner_write_session,
     console_session,
 )
-from fastcall.api.dependencies import get_uow
+from fastcall.api.dependencies import get_secret_codec, get_uow
 from fastcall.api.requests import RequestModel
 from fastcall.application.trunk_admin import TrunkAdminUseCase
 
@@ -16,12 +16,21 @@ router = APIRouter(prefix="/console/api/v1")
 
 
 class TrunkRequest(RequestModel):
-    code: str = Field(min_length=1, max_length=128)
+    code: str | None = Field(default=None, max_length=64)
     display_name: str = Field(min_length=1, max_length=255)
     provider: str = Field(default="unspecified", max_length=128)
-    destination_prefix: str = Field(pattern=r"^[0-9]+$")
+    destination_prefix: str = Field(pattern=r"^[0-9]{1,15}$")
     max_concurrent_calls: int = Field(ge=1)
     calls_per_minute: int = Field(ge=1)
+    host: str = Field(min_length=1, max_length=255)
+    port: int = Field(default=5060, ge=1, le=65535)
+    transport: str = Field(default="udp")
+    register: bool = True
+    sip_username: str = Field(default="", max_length=255)
+    from_user: str = Field(default="", max_length=255)
+    caller_id_in_from: bool = False
+    outbound_plus_replacement: str = Field(default="", max_length=4)
+    password: SecretStr | None = Field(default=None, max_length=255)
 
 
 class TrunkUpdateRequest(RequestModel):
@@ -31,6 +40,15 @@ class TrunkUpdateRequest(RequestModel):
     admin_status: str | None = None
     max_concurrent_calls: int | None = Field(default=None, ge=1)
     calls_per_minute: int | None = Field(default=None, ge=1)
+    host: str | None = None
+    port: int | None = Field(default=None, ge=1, le=65535)
+    transport: str | None = None
+    register: bool | None = None
+    sip_username: str | None = None
+    from_user: str | None = None
+    caller_id_in_from: bool | None = None
+    outbound_plus_replacement: str | None = None
+    password: SecretStr | None = Field(default=None, max_length=255)
     expected_state_version: int = Field(ge=1)
 
 
@@ -58,9 +76,13 @@ def list_trunks(
 def create_trunk(
     payload: TrunkRequest, uow=Depends(get_uow),
     session: ConsoleSession = Depends(console_owner_write_session),
+    secret_codec=Depends(get_secret_codec),
 ):
-    return TrunkAdminUseCase(uow, session.scope).create_trunk(
-        payload.model_dump(), session.actor
+    data = payload.model_dump(exclude={"password"})
+    if payload.password is not None:
+        data["password"] = payload.password.get_secret_value()
+    return TrunkAdminUseCase(uow, session.scope, secret_codec=secret_codec).create_trunk(
+        data, session.actor
     )
 
 
@@ -68,10 +90,15 @@ def create_trunk(
 def update_trunk(
     trunk_id: str, payload: TrunkUpdateRequest, uow=Depends(get_uow),
     session: ConsoleSession = Depends(console_owner_write_session),
+    secret_codec=Depends(get_secret_codec),
 ):
-    values = payload.model_dump(exclude={"expected_state_version"}, exclude_none=True)
-    return TrunkAdminUseCase(uow, session.scope).update_trunk(
-        trunk_id, values, payload.expected_state_version
+    values = payload.model_dump(
+        exclude={"expected_state_version", "password"}, exclude_none=True
+    )
+    if payload.password is not None:
+        values["password"] = payload.password.get_secret_value()
+    return TrunkAdminUseCase(uow, session.scope, secret_codec=secret_codec).update_trunk(
+        trunk_id, values, payload.expected_state_version, session.actor
     )
 
 
@@ -99,7 +126,7 @@ def update_grant(
 ):
     values = payload.model_dump(exclude={"expected_state_version"}, exclude_none=True)
     return TrunkAdminUseCase(uow, session.scope).update_grant(
-        grant_id, values, payload.expected_state_version
+        grant_id, values, payload.expected_state_version, session.actor
     )
 
 

@@ -524,20 +524,24 @@ class MySQLIntegrationTests(unittest.TestCase):
         trunk = TrunkAdminUseCase(self.uow, scope).create_trunk({
             "code": "route-mysql", "display_name": "Route MySQL", "provider": "test",
             "destination_prefix": "1", "max_concurrent_calls": 1, "calls_per_minute": 60,
+            "host": "sip.example.com", "register": False,
         }, "integration")
         grant = TrunkAdminUseCase(self.uow, scope).create_grant(
             trunk["trunk_id"], "tenant_default",
             {"max_concurrent_calls": 1, "calls_per_minute": 60}, "integration",
-        )
-        TrunkAdminUseCase(self.uow, scope).update_trunk(
-            trunk["trunk_id"], {"admin_status": "enabled"}, 1
         )
         health = self.uow.routing.get_health(trunk["trunk_id"])
         health.inventory_present = True
         health.health_state = "healthy"
         health.registration_state = "reged"
         health.observed_at = NOW
+        health.apply_state = "applied"
+        health.applied_config_revision = 1
+        health.health_observed_config_revision = 1
         self.uow.commit()
+        TrunkAdminUseCase(self.uow, scope).update_trunk(
+            trunk["trunk_id"], {"admin_status": "enabled"}, 1, "integration"
+        )
         selected = self.uow.routing.select_route_for_reservation(
             task, self.uow.contacts.get("route_contact_1"), "+12025550101", NOW
         )
@@ -580,6 +584,7 @@ class MySQLIntegrationTests(unittest.TestCase):
         trunk = TrunkAdminUseCase(self.uow, scope).create_trunk({
             "code": "mysql-trunk", "display_name": "MySQL Trunk", "provider": "test",
             "destination_prefix": "1", "max_concurrent_calls": 10, "calls_per_minute": 100,
+            "host": "sip.example.com", "register": False,
         }, "integration")
 
         def create_grant(tenant_id):

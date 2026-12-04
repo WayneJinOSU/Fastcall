@@ -63,7 +63,7 @@ class SipSettingsTests(unittest.TestCase):
             bootstrap_compose.sip_settings({
                 **source, "FREESWITCH_LOCAL_PASSWORD": "aaaaaaaaaaaa",
             })
-        for other_key in ("FREESWITCH_ESL_PASSWORD", "FREESWITCH_SIP_PASSWORD"):
+        for other_key in ("FREESWITCH_ESL_PASSWORD",):
             with self.subTest(other_key=other_key):
                 with self.assertRaisesRegex(RuntimeError, "must differ"):
                     bootstrap_compose.sip_settings({
@@ -72,67 +72,23 @@ class SipSettingsTests(unittest.TestCase):
                         other_key: "Strong-pass-123",
                     })
 
-    def test_gateway_name_and_host_must_be_set_together(self):
-        source = {
-            "FASTCALL_SIP_ENABLED": "true",
-            "FREESWITCH_EXTERNAL_IP": "192.168.1.104",
-        }
-        for gateway, host in (("carrier", ""), ("", "sip.example.com")):
-            with self.subTest(gateway=gateway, host=host):
-                with self.assertRaisesRegex(RuntimeError, "must be set together"):
-                    bootstrap_compose.sip_settings({
-                        **source,
-                        "FREESWITCH_SIP_GATEWAY": gateway,
-                        "FREESWITCH_SIP_HOST": host,
-                    })
-        bootstrap_compose.sip_settings({
-            **source,
-            "FREESWITCH_SIP_GATEWAY": "carrier",
-            "FREESWITCH_SIP_HOST": "sip.example.com",
-        })
-
-    def test_production_requires_trunk_and_gateway_dial_mode(self):
+    def test_production_requires_gateway_dial_mode(self):
         source = {
             "APP_ENV": "prod",
             "FASTCALL_SIP_ENABLED": "true",
             "FREESWITCH_EXTERNAL_IP": "192.0.2.10",
             "FREESWITCH_LOCAL_PASSWORD": "internal-test-password",
-        }
-        for gateway, host in (("", ""), ("carrier", ""), ("", "sip.example.com")):
-            with self.subTest(gateway=gateway, host=host):
-                with self.assertRaisesRegex(RuntimeError, "APP_ENV=prod"):
-                    bootstrap_compose.sip_settings({
-                        **source,
-                        "FREESWITCH_SIP_GATEWAY": gateway,
-                        "FREESWITCH_SIP_HOST": host,
-                    })
-        trunk = {
-            **source,
-            "FREESWITCH_SIP_GATEWAY": "carrier",
-            "FREESWITCH_SIP_HOST": "sip.example.com",
         }
         for dial_mode in ("user", "loopback"):
             with self.subTest(dial_mode=dial_mode):
                 with self.assertRaisesRegex(RuntimeError, "must be gateway"):
                     bootstrap_compose.sip_settings({
-                        **trunk, "FREESWITCH_DIAL_MODE": dial_mode,
+                        **source, "FREESWITCH_DIAL_MODE": dial_mode,
                     })
-        result = bootstrap_compose.sip_settings(trunk)
+        result = bootstrap_compose.sip_settings(source)
         self.assertEqual(result["FREESWITCH_DIAL_MODE"], "gateway")
         with self.assertRaisesRegex(RuntimeError, "SIP must be enabled"):
-            bootstrap_compose.sip_settings({**trunk, "FASTCALL_SIP_ENABLED": "false"})
-
-    def test_production_accepts_static_inventory_without_legacy_gateway(self):
-        result = bootstrap_compose.sip_settings({
-            "APP_ENV": "prod",
-            "FASTCALL_SIP_ENABLED": "true",
-            "FREESWITCH_EXTERNAL_IP": "192.0.2.10",
-            "FREESWITCH_LOCAL_PASSWORD": "internal-test-password",
-            "FASTCALL_SIP_INVENTORY_JSON": (
-                '[{"code":"carrier-a","host":"sip.example.com","register":false}]'
-            ),
-        })
-        self.assertEqual(result["FREESWITCH_DIAL_MODE"], "gateway")
+            bootstrap_compose.sip_settings({**source, "FASTCALL_SIP_ENABLED": "false"})
 
 
 class SignalWireTokenTests(unittest.TestCase):
@@ -208,9 +164,6 @@ class BootstrapMainTests(unittest.TestCase):
                 "MYSQL_ROOT_PASSWORD=existing-mysql-password\n"
                 "FASTCALL_TENANT_RBAC_ENABLED=true\n"
                 "FASTCALL_TENANT_CREATION_MODE=test\n"
-                "FASTCALL_AUTO_ROUTING_ENABLED=true\n"
-                'FASTCALL_SIP_INVENTORY_JSON=[{"code":"carrier-a","host":"sip.example.com"}]\n'
-                'FASTCALL_SIP_CREDENTIALS_JSON={"carrier-a":{"username":"user","password":"secret"}}\n'
                 "FASTCALL_CONSOLE_ADMIN_PASSWORD_HASH="
                 "pbkdf2_sha256$310000$existing-salt$existing-digest\n"
             )
@@ -230,9 +183,6 @@ class BootstrapMainTests(unittest.TestCase):
             self.assertEqual(values["MYSQL_ROOT_PASSWORD"], "existing-mysql-password")
             self.assertEqual(values["FASTCALL_TENANT_RBAC_ENABLED"], "true")
             self.assertEqual(values["FASTCALL_TENANT_CREATION_MODE"], "test")
-            self.assertEqual(values["FASTCALL_AUTO_ROUTING_ENABLED"], "true")
-            self.assertIn("carrier-a", values["FASTCALL_SIP_INVENTORY_JSON"])
-            self.assertIn("secret", values["FASTCALL_SIP_CREDENTIALS_JSON"])
             self.assertEqual(
                 values["FASTCALL_CONSOLE_ADMIN_PASSWORD_HASH"],
                 "pbkdf2_sha256$310000$existing-salt$existing-digest",

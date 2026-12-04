@@ -174,6 +174,8 @@ Organization（一个公司）
 
 ### 6.3 Trunk、grant 与健康
 
+> 当前实现更新：供应商接入参数（host/port/transport/register/用户名/密码）已收敛到 Console 与业务库（`sip_trunk` + `sip_trunk_secret`，AES-GCM + AAD）。Adapter 是唯一 Gateway 配置写者（原子渲染 + killgw/rescan + 周期 reconciliation），FreeSWITCH 零网关冷启动，拨号统一按 DB 选路；本节描述的部署侧 inventory/Secret 配置方式已移除，仅作历史设计记录。
+
 **`sip_trunk`**
 
 - `id`、`organization_id`、`code`、`display_name`、`provider`。

@@ -32,14 +32,6 @@ class FakeGateway:
         return {"registration_state": "reged" if register else "not_applicable"}
 
 
-class SipInventoryTests(unittest.TestCase):
-    def test_explicit_empty_inventory_is_rejected(self):
-        from fastcall_adapter.infrastructure.sip_inventory import load_inventory
-        with patch.dict(os.environ, {"FASTCALL_SIP_INVENTORY_JSON": "[]"}, clear=False):
-            with self.assertRaisesRegex(RuntimeError, "non-empty list"):
-                load_inventory()
-
-
 class TrunkHealthTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.engine = create_engine(
@@ -48,7 +40,7 @@ class TrunkHealthTests(unittest.IsolatedAsyncioTestCase):
         Base.metadata.create_all(self.engine)
         self.sessions = sessionmaker(self.engine, expire_on_commit=False)
         with self.sessions() as session:
-            for code in ("healthy", "missing", "missing-error"):
+            for code in ("healthy", "missing-error"):
                 session.add(SipTrunkModel(
                     id=f"trunk-{code}", organization_id="org-1", code=code,
                     display_name=code, provider="test", destination_prefix="1",
@@ -65,7 +57,6 @@ class TrunkHealthTests(unittest.IsolatedAsyncioTestCase):
         gateway = FakeGateway()
         service = TrunkHealthService(
             lambda: SqlAlchemyAdapterUnitOfWork(self.sessions()), gateway,
-            {"healthy": {"register": True}, "missing-error": {"register": True}},
             clock=lambda: NOW,
         )
         for _ in range(3):
@@ -73,11 +64,8 @@ class TrunkHealthTests(unittest.IsolatedAsyncioTestCase):
         with self.sessions() as session:
             from fastcall_core.infrastructure.routing_orm import SipTrunkHealthModel
             healthy = session.get(SipTrunkHealthModel, "trunk-healthy")
-            missing = session.get(SipTrunkHealthModel, "trunk-missing")
             failed = session.get(SipTrunkHealthModel, "trunk-missing-error")
             self.assertEqual(healthy.health_state, "healthy")
-            self.assertEqual(missing.health_state, "unhealthy")
-            self.assertEqual(missing.last_error_code, "INVENTORY_MISSING")
             self.assertEqual(failed.health_state, "unhealthy")
             observed_at = healthy.observed_at
         gateway.overall_error = RuntimeError("ESL down")
@@ -90,7 +78,7 @@ class TrunkHealthTests(unittest.IsolatedAsyncioTestCase):
         from fastcall_core.infrastructure.routing_orm import SipTrunkHealthModel
         service = TrunkHealthService(
             lambda: SqlAlchemyAdapterUnitOfWork(self.sessions()), FakeGateway(),
-            {"healthy": {"register": True}}, clock=lambda: NOW,
+            clock=lambda: NOW,
         )
         asyncio.run(service.run_once())
         for call_id in ("call-1", "call-2"):
@@ -113,7 +101,7 @@ class TrunkHealthTests(unittest.IsolatedAsyncioTestCase):
         gateway.probe_gateway = fail_probe
         service = TrunkHealthService(
             lambda: SqlAlchemyAdapterUnitOfWork(self.sessions()), gateway,
-            {"healthy": {"register": True}}, clock=lambda: NOW,
+            clock=lambda: NOW,
         )
         for _ in range(3):
             asyncio.run(service.run_once())

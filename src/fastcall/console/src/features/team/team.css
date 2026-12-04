@@ -37,6 +37,10 @@
 .tenant-form-actions .button { height: 37px; padding: 0 16px; font-size: 12px; }
 .tenant-form-footer { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 15px; }
 .tenant-form-footer > :only-child { margin-left: auto; }
+.tenant-advanced { grid-column: 1 / -1; color: #475467; font-size: 11px; }
+.tenant-advanced summary { cursor: pointer; margin-bottom: 10px; }
+.tenant-checkbox { flex-direction: row; align-items: center; gap: 8px; }
+.tenant-checkbox input { width: auto; height: auto; }
 .tenant-form-footer .description { margin: 0; font-size: 11px; }
 .tenant-form-footer .button { height: 37px; padding: 0 16px; font-size: 12px; }
 .tenant-page .table-scroll { overflow: visible; }

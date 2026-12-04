@@ -6,11 +6,16 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     UniqueConstraint,
 )
 
 from fastcall_core.infrastructure.orm import Base
+
+
+def trunk_password_aad(trunk_id):
+    return f"sip_trunk_secret:{trunk_id}:password"
 
 
 class SipTrunkModel(Base):
@@ -28,11 +33,29 @@ class SipTrunkModel(Base):
     admin_status = Column(String(16), nullable=False)
     max_concurrent_calls = Column(Integer(), nullable=False)
     calls_per_minute = Column(Integer(), nullable=False)
+    host = Column(String(255), nullable=False, default="")
+    port = Column(Integer(), nullable=False, default=5060)
+    transport = Column(String(8), nullable=False, default="udp")
+    register = Column(Boolean(), nullable=False, default=True)
+    sip_username = Column(String(255), nullable=False, default="")
+    from_user = Column(String(255), nullable=False, default="")
+    caller_id_in_from = Column(Boolean(), nullable=False, default=False)
+    outbound_plus_replacement = Column(String(4), nullable=False, default="")
+    config_revision = Column(BigInteger(), nullable=False, default=1)
     next_dial_at = Column(DateTime(6), nullable=True)
     last_dispatched_at = Column(DateTime(6), nullable=True)
     state_version = Column(BigInteger(), nullable=False)
     created_at = Column(DateTime(6), nullable=False)
     updated_at = Column(DateTime(6), nullable=False)
+
+
+class SipTrunkSecretModel(Base):
+    __tablename__ = "sip_trunk_secret"
+
+    trunk_id = Column(String(40), ForeignKey("sip_trunk.id"), primary_key=True)
+    password_ciphertext = Column(LargeBinary(), nullable=False)
+    password_key_version = Column(String(64), nullable=False)
+    password_set_at = Column(DateTime(6), nullable=False)
 
 
 class TenantTrunkGrantModel(Base):
@@ -78,3 +101,8 @@ class SipTrunkHealthModel(Base):
     recent_distinct_failure_call_count = Column(Integer(), nullable=False)
     recovering_probe_call_id = Column(String(40), nullable=True)
     probe_lease_until = Column(DateTime(6), nullable=True)
+    apply_state = Column(String(16), nullable=False, default="pending")
+    applied_config_revision = Column(BigInteger(), nullable=True)
+    health_observed_config_revision = Column(BigInteger(), nullable=True)
+    apply_error = Column(String(64), nullable=True)
+    apply_failed_at = Column(DateTime(6), nullable=True)

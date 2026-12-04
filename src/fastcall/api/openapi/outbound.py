@@ -58,7 +58,6 @@ def _tasks(uow, codec, request: Request, scope):
         sip_enabled=request.app.state.settings.sip_enabled,
         scope=scope,
         require_webhook_credentials=request.app.state.settings.tenant_rbac_enabled,
-        require_destination_coverage=request.app.state.settings.auto_routing_enabled,
     )
 
 

@@ -37,7 +37,6 @@ def _tasks(uow, codec, request, scope):
         sip_enabled=request.app.state.settings.sip_enabled,
         scope=scope,
         require_webhook_credentials=request.app.state.settings.tenant_rbac_enabled,
-        require_destination_coverage=request.app.state.settings.auto_routing_enabled,
     )
 
 
@@ -95,12 +94,6 @@ async def import_preview(
     content = await _read_upload(file)
     rows = parse_contact_file(file.filename, content)
     preview = validate_contact_rows(rows, variables, default_country_code)
-    if request.app.state.settings.auto_routing_enabled:
-        for contact in preview.contacts:
-            if not uow.routing.has_destination_coverage(session.tenant_id, contact["phone"]):
-                raise RobotConfigError(
-                    "DESTINATION_NOT_COVERED", "No provisioned Trunk covers destination"
-                )
     result = preview.as_dict()
     result["sample"] = [
         {

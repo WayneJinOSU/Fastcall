@@ -85,11 +85,9 @@ class StartupTests(unittest.TestCase):
             "adapter_token": "adapter",
             "agent_token": "agent",
             "media_token": "media",
-            "freeswitch_sip_gateway": "carrier",
         }
         AdapterSettings(**adapter_values).validate()
         for values in (
-            {"freeswitch_sip_gateway": ""},
             {"freeswitch_dial_mode": "user"},
             {"freeswitch_dial_mode": "loopback"},
             {"sip_enabled": False},

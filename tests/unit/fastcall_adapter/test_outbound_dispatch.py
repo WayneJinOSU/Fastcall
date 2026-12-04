@@ -46,6 +46,8 @@ class FakeGateway:
 
     async def probe_gateway(self, code, register=True):
         self.probe_calls.append(code)
+        if self.fail_capability == "sip":
+            raise TimeoutError("capability unavailable")
         return {"registration_state": "reged"}
 
     async def originate(self, **kwargs):
@@ -77,6 +79,7 @@ class DispatchTests(unittest.TestCase):
         contact.variables_ciphertext = self.codec.encrypt("{}")
         self.uow.contacts.add(contact)
         self.uow.calls.reserve("contact_1", "call_1", "origin_1", NOW, NOW)
+        self._enable_route()
         self.uow.commit()
         self.uow.close()
         self.uow = SqlAlchemyAdapterUnitOfWork(
@@ -100,14 +103,12 @@ class DispatchTests(unittest.TestCase):
             created_by="test", created_at=NOW,
         ))
 
-    def _service(self, gateway, auto_route=False):
+    def _service(self, gateway):
         return DispatchService(
             lambda: SqlAlchemyAdapterUnitOfWork(
                 self.sessions(), result_changed_enabled=result_changed_events_enabled
             ), gateway, self.codec, self.hmac,
             clock=lambda: NOW, adapter_boot_id="boot-1",
-            auto_routing_enabled=auto_route,
-            inventory={"route-a": {"register": True}},
         )
 
     def _move_call_to_unknown(self):
@@ -132,6 +133,12 @@ class DispatchTests(unittest.TestCase):
         )
 
     def _enable_route(self):
+        if self.uow.session.get(SipTrunkModel, "route-1") is not None:
+            call = self.uow.session.get(OutboundCallModel, "call_1")
+            if call is not None and call.trunk_id is None:
+                call.trunk_id = "route-1"
+                self.uow.commit()
+            return
         self.uow.session.add(SipTrunkModel(
             id="route-1", organization_id="org_default", code="route-a",
             display_name="Route A", provider="test", destination_prefix="1",
@@ -152,6 +159,8 @@ class DispatchTests(unittest.TestCase):
             last_error_code=None, unhealthy_reason="none", recent_window_started_at=None,
             recent_technical_failure_count=0, recent_distinct_failure_call_count=0,
             recovering_probe_call_id=None, probe_lease_until=None,
+            apply_state="applied", applied_config_revision=1,
+            health_observed_config_revision=1,
         ))
         call = self.uow.session.get(OutboundCallModel, "call_1")
         call.trunk_id = "route-1"
@@ -162,7 +171,7 @@ class DispatchTests(unittest.TestCase):
 
         async def scenario():
             gateway = FakeGateway()
-            result = await self._service(gateway, auto_route=True).dispatch("call_1")
+            result = await self._service(gateway).dispatch("call_1")
             self.assertEqual(result["dispatch"], "started")
             self.assertEqual(gateway.probe_calls, ["route-a"])
             self.assertEqual(gateway.originate_calls[0]["gateway"], "route-a")
@@ -198,7 +207,7 @@ class DispatchTests(unittest.TestCase):
         async def scenario():
             gateway = FakeGateway()
             with self.assertRaises(RobotConfigError):
-                await self._service(gateway, auto_route=True).dispatch("call_1")
+                await self._service(gateway).dispatch("call_1")
             self.assertEqual(gateway.originate_calls, [])
             self.assertEqual(self.uow.contacts.get("contact_1").status, "pending")
             self.assertEqual(self.uow.contacts.get("contact_1").retry_count, 0)
@@ -216,7 +225,7 @@ class DispatchTests(unittest.TestCase):
         self.uow.commit()
 
         async def scenario():
-            await self._service(FakeGateway(), auto_route=True).dispatch("call_1")
+            await self._service(FakeGateway()).dispatch("call_1")
 
         asyncio.run(scenario())
         FreeSwitchEventService(self.uow, clock=lambda: NOW).handle(
@@ -233,7 +242,7 @@ class DispatchTests(unittest.TestCase):
         self._enable_route()
 
         async def scenario():
-            await self._service(FakeGateway(), auto_route=True).dispatch("call_1")
+            await self._service(FakeGateway()).dispatch("call_1")
 
         asyncio.run(scenario())
         FreeSwitchEventService(self.uow, clock=lambda: NOW).handle(
@@ -545,7 +554,7 @@ class DispatchTests(unittest.TestCase):
         self._enable_route()
 
         async def scenario():
-            await self._service(FakeGateway(), auto_route=True).dispatch("call_1")
+            await self._service(FakeGateway()).dispatch("call_1")
 
         asyncio.run(scenario())
         self.uow.session.get(OutboundCallModel, "call_1").route_attempt_no = 2
@@ -565,7 +574,7 @@ class DispatchTests(unittest.TestCase):
         self._enable_route()
 
         async def scenario():
-            await self._service(FakeGateway(), auto_route=True).dispatch("call_1")
+            await self._service(FakeGateway()).dispatch("call_1")
 
         asyncio.run(scenario())
         task = self.uow.tasks.get("task_1")

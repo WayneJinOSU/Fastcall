@@ -12,10 +12,10 @@ from fastcall_adapter.application.hangup import ReconcileHangupsUseCase
 from fastcall_adapter.application.media import AdapterMediaRuntime
 from fastcall_adapter.application.telephony_events import FreeSwitchEventService
 from fastcall_adapter.application.trunk_health import TrunkHealthService
+from fastcall_adapter.application.trunk_provisioning import TrunkProvisioner
 from fastcall_adapter.infrastructure.crypto import phone_hmac_from_env, secret_codec_from_env
 from fastcall_adapter.infrastructure.database import Database
 from fastcall_adapter.infrastructure.gateways.esl import FreeSwitchESL
-from fastcall_adapter.infrastructure.sip_inventory import load_inventory
 from fastcall_adapter.infrastructure.uow import SqlAlchemyAdapterUnitOfWork
 from fastcall_adapter.settings import Settings, result_changed_events_enabled
 from fastcall_core.application.dto import utcnow
@@ -40,19 +40,14 @@ async def run_adapter():
     uow_factory = lambda: SqlAlchemyAdapterUnitOfWork(
         database.session_factory(), result_changed_enabled=result_changed_events_enabled
     )
-    inventory = load_inventory()
-    default_gateway = settings.freeswitch_sip_gateway
-    if not default_gateway and len(inventory) == 1:
-        default_gateway = next(iter(inventory))
     gateway = FreeSwitchESL(
         os.getenv("FREESWITCH_HOST", "127.0.0.1"),
         int(os.getenv("FREESWITCH_ESL_PORT", "8021")),
         os.environ["FREESWITCH_ESL_PASSWORD"],
-        default_gateway,
+        "",
         _media_url(),
         dial_mode=settings.freeswitch_dial_mode,
         media_token=settings.media_token,
-        sip_register=settings.sip_register,
         production=settings.app_env == "prod",
     )
     dispatcher = DispatchService(
@@ -60,13 +55,15 @@ async def run_adapter():
         global_max_concurrent=int(os.getenv("FASTCALL_GLOBAL_MAX_CONCURRENT", "50")),
         global_calls_per_minute=int(os.getenv("FASTCALL_GLOBAL_CALLS_PER_MINUTE", "60")),
         sip_enabled=settings.sip_enabled,
-        auto_routing_enabled=settings.auto_routing_enabled,
-        inventory=inventory,
     )
     media = AdapterMediaRuntime(
         uow_factory, codec, gateway, settings.collection_agent_ws_url, settings.agent_token,
     )
-    trunk_health = TrunkHealthService(uow_factory, gateway, inventory)
+    trunk_health = TrunkHealthService(uow_factory, gateway)
+    provisioner = TrunkProvisioner(
+        uow_factory, gateway, codec,
+        os.getenv("FASTCALL_GATEWAY_CONFIG_DIR", "/run/fastcall-gateways"),
+    )
     app = create_app(
         settings=settings, database=database, secret_codec=codec, phone_hmac=hmac_keys,
         uow_factory=uow_factory, freeswitch_gateway=gateway, media_runtime=media,
@@ -142,6 +139,16 @@ async def run_adapter():
                 )
             await asyncio.sleep(10)
 
+    async def provision_trunks():
+        while True:
+            try:
+                await provisioner.run_once()
+            except Exception as error:
+                logger.warning(
+                    "Trunk provisioning iteration failed: %s", type(error).__name__
+                )
+            await asyncio.sleep(5)
+
     server = uvicorn.Server(uvicorn.Config(
         app, host="0.0.0.0", port=int(os.getenv("FASTCALL_ADAPTER_PORT", "8767")), log_level="info"
     ))
@@ -150,6 +157,7 @@ async def run_adapter():
         asyncio.create_task(gateway.listen_events(on_event)),
         asyncio.create_task(check_expired()),
         asyncio.create_task(probe_trunks()),
+        asyncio.create_task(provision_trunks()),
     ]
     done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     server.should_exit = True

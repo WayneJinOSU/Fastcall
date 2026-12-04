@@ -260,29 +260,15 @@ def sip_settings(source):
         raise RuntimeError(
             "FREESWITCH_LOCAL_PASSWORD must be a strong, non-repetitive value of at least 12 characters"
         )
-    if local_password in {
-        source.get("FREESWITCH_ESL_PASSWORD", ""),
-        source.get("FREESWITCH_SIP_PASSWORD", ""),
-    }:
+    if local_password == source.get("FREESWITCH_ESL_PASSWORD", ""):
         raise RuntimeError(
             "FREESWITCH_LOCAL_PASSWORD must differ from FreeSWITCH ESL and Trunk passwords"
         )
     wss_port = int(source.get("FREESWITCH_WSS_PORT", "7443"))
     if not 1 <= wss_port <= 65535:
         raise RuntimeError("FREESWITCH_WSS_PORT must be a valid TCP port")
-    gateway = source.get("FREESWITCH_SIP_GATEWAY", "").strip()
-    gateway_host = source.get("FREESWITCH_SIP_HOST", "").strip()
     app_env = source.get("APP_ENV", "").strip()
     dial_mode = source.get("FREESWITCH_DIAL_MODE", "gateway").strip()
-    inventory = source.get("FASTCALL_SIP_INVENTORY_JSON", "").strip()
-    if app_env == "prod" and not inventory and (not gateway or not gateway_host):
-        raise RuntimeError(
-            "FREESWITCH_SIP_GATEWAY and FREESWITCH_SIP_HOST are required when APP_ENV=prod"
-        )
-    if bool(gateway) != bool(gateway_host):
-        raise RuntimeError(
-            "FREESWITCH_SIP_GATEWAY and FREESWITCH_SIP_HOST must be set together"
-        )
     if app_env == "prod" and dial_mode != "gateway":
         raise RuntimeError("FREESWITCH_DIAL_MODE must be gateway when APP_ENV=prod")
     return {
@@ -362,7 +348,6 @@ def main():
         "COLLECTION_AGENT_HTTP_URL": (
             "http://host.docker.internal:8765" if external_agent else "http://agent:8765"
         ),
-        "FREESWITCH_SIP_GATEWAY": source.get("FREESWITCH_SIP_GATEWAY", ""),
         "FASTCALL_HTTPS_PORT": source.get("FASTCALL_HTTPS_PORT", "8443"),
         "FASTCALL_HTTP_PORT": source.get("FASTCALL_HTTP_PORT", "8080"),
         "FASTCALL_DEBIAN_IMAGE": source.get(
@@ -378,9 +363,6 @@ def main():
         "FASTCALL_TENANT_RBAC_ENABLED": source.get("FASTCALL_TENANT_RBAC_ENABLED", "false"),
         "FASTCALL_TENANT_CREATION_MODE": source.get("FASTCALL_TENANT_CREATION_MODE", "disabled"),
         "FASTCALL_TENANT_ALLOWLIST": source.get("FASTCALL_TENANT_ALLOWLIST", ""),
-        "FASTCALL_AUTO_ROUTING_ENABLED": source.get("FASTCALL_AUTO_ROUTING_ENABLED", "false"),
-        "FASTCALL_SIP_INVENTORY_JSON": source.get("FASTCALL_SIP_INVENTORY_JSON", ""),
-        "FASTCALL_SIP_CREDENTIALS_JSON": source.get("FASTCALL_SIP_CREDENTIALS_JSON", ""),
     }
     generated_sip_password = not source.get("FREESWITCH_LOCAL_PASSWORD")
     result.update(sip_settings({**source, "APP_ENV": result["APP_ENV"]}))
@@ -390,9 +372,6 @@ def main():
         if source.get(key):
             result[key] = source[key]
     for key in (
-        "FREESWITCH_SIP_HOST", "FREESWITCH_SIP_PORT", "FREESWITCH_SIP_REGISTER",
-        "FREESWITCH_SIP_USERNAME", "FREESWITCH_SIP_PASSWORD", "FREESWITCH_SIP_FROM_USER",
-        "FREESWITCH_SIP_CALLER_ID_IN_FROM", "FREESWITCH_SIP_TRANSPORT",
         "FREESWITCH_LOCAL_SIP_PORT", "FREESWITCH_RTP_START_PORT", "FREESWITCH_RTP_END_PORT",
     ):
         if source.get(key):

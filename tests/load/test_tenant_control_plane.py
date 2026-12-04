@@ -113,10 +113,14 @@ class ControlPlaneLoadTests(unittest.TestCase):
         trunk = TrunkAdminUseCase(uow, scope).create_trunk({
             "code": "load-trunk", "display_name": "Load Trunk", "provider": "test",
             "destination_prefix": "1", "max_concurrent_calls": 225,
-            "calls_per_minute": 60,
+            "calls_per_minute": 60, "host": "sip.example.com", "register": False,
         }, "load")
+        health = uow.routing.get_health(trunk["trunk_id"])
+        health.apply_state = "applied"
+        health.applied_config_revision = 1
+        health.health_observed_config_revision = 1
         TrunkAdminUseCase(uow, scope).update_trunk(
-            trunk["trunk_id"], {"admin_status": "enabled"}, 1
+            trunk["trunk_id"], {"admin_status": "enabled"}, 1, "load"
         )
         TrunkAdminUseCase(uow, scope).create_grant(
             trunk["trunk_id"], "tenant_default",
@@ -175,7 +179,6 @@ class ControlPlaneLoadTests(unittest.TestCase):
                 watchdog_pre_answer_timeout_sec=duration_sec + 3600,
                 watchdog_answered_timeout_sec=duration_sec + 3600,
                 watchdog_talking_timeout_sec=duration_sec + 3600,
-                auto_routing_enabled=True,
             )
             active_statuses = (
                 "reserved", "dialing", "ringing", "answered", "talking", "checking", "unknown",

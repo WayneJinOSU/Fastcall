@@ -5,10 +5,9 @@ from fastcall_core.infrastructure.routing_orm import SipTrunkHealthModel
 
 
 class TrunkHealthService:
-    def __init__(self, uow_factory, gateway, inventory, clock=utcnow):
+    def __init__(self, uow_factory, gateway, clock=utcnow):
         self.uow_factory = uow_factory
         self.gateway = gateway
-        self.inventory = inventory
         self.clock = clock
 
     async def run_once(self):
@@ -19,29 +18,21 @@ class TrunkHealthService:
         finally:
             uow.close()
         for trunk in trunks:
-            configured = self.inventory.get(trunk.code)
-            if configured is None:
-                self._record(
-                    trunk.id, success=False, present=False,
-                    registration_state="unknown", error_code="INVENTORY_MISSING",
-                )
-                continue
             try:
-                result = await self.gateway.probe_gateway(
-                    trunk.code, configured.get("register", True)
-                )
+                result = await self.gateway.probe_gateway(trunk.code, trunk.register)
             except Exception:
                 self._record(
-                    trunk.id, success=False, present=True,
+                    trunk, success=False, present=True,
                     registration_state="unknown", error_code="GATEWAY_UNAVAILABLE",
                 )
             else:
                 self._record(
-                    trunk.id, success=True, present=True,
+                    trunk, success=True, present=True,
                     registration_state=result["registration_state"], error_code=None,
                 )
 
-    def _record(self, trunk_id, success, present, registration_state, error_code):
+    def _record(self, trunk, success, present, registration_state, error_code):
+        trunk_id = trunk.id
         now = self.clock()
         uow = self.uow_factory()
         try:
@@ -54,6 +45,7 @@ class TrunkHealthService:
             health.observed_at = now
             health.last_error_code = error_code
             if success:
+                health.health_observed_config_revision = trunk.config_revision
                 health.last_success_at = now
                 health.consecutive_successes += 1
                 health.consecutive_failures = 0

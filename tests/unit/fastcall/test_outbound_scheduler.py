@@ -108,17 +108,28 @@ class SchedulerTests(unittest.TestCase):
         contact.variables_ciphertext = self.codec.encrypt("{}")
         self.uow.contacts.add(contact)
         self.uow.commit()
+        self._add_route("zz-default")
+        trunk = self.uow.session.get(SipTrunkModel, "trunk-zz-default")
+        trunk.max_concurrent_calls = 50
+        trunk.calls_per_minute = 600
+        grant = self.uow.session.get(TenantTrunkGrantModel, "grant-zz-default")
+        grant.max_concurrent_calls = 50
+        grant.calls_per_minute = 600
+        self.uow.commit()
 
     def tearDown(self):
         self.uow.close()
         self.engine.dispose()
 
-    def _scheduler(self, dispatcher, global_max=2, auto_route=False):
+    def _scheduler(self, dispatcher, global_max=2):
         return DialScheduler(
             lambda: SqlAlchemyUnitOfWork(self.sessions()), dispatcher, self.codec, self.hmac,
             global_max_concurrent=global_max, clock=lambda: NOW,
-            auto_routing_enabled=auto_route,
         )
+
+    def _disable_default_route(self):
+        self.uow.session.get(SipTrunkModel, "trunk-zz-default").admin_status = "disabled"
+        self.uow.commit()
 
     def _add_route(self, code, prefix="1", health_state="healthy", admin_status="enabled"):
         self.uow.session.add(SipTrunkModel(
@@ -141,6 +152,8 @@ class SchedulerTests(unittest.TestCase):
             last_error_code=None, unhealthy_reason="none", recent_window_started_at=None,
             recent_technical_failure_count=0, recent_distinct_failure_call_count=0,
             recovering_probe_call_id=None, probe_lease_until=None,
+            apply_state="applied", applied_config_revision=1,
+            health_observed_config_revision=1,
         ))
         self.uow.commit()
 
@@ -162,7 +175,7 @@ class SchedulerTests(unittest.TestCase):
 
         async def scenario():
             dispatcher = FakeDispatcher()
-            created = await self._scheduler(dispatcher, auto_route=True).scan_once()
+            created = await self._scheduler(dispatcher).scan_once()
             self.assertEqual(len(created), 1)
             call = self.uow.calls.get(created[0])
             self.assertEqual(call.trunk_id, "trunk-a")
@@ -172,10 +185,11 @@ class SchedulerTests(unittest.TestCase):
         asyncio.run(scenario())
 
     def test_recovering_route_reserves_single_probe_lease(self):
+        self._disable_default_route()
         self._add_route("recovering", health_state="recovering")
 
         async def scenario():
-            created = await self._scheduler(FakeDispatcher(), auto_route=True).scan_once()
+            created = await self._scheduler(FakeDispatcher()).scan_once()
             self.assertEqual(len(created), 1)
             health = self.uow.session.get(SipTrunkHealthModel, "trunk-recovering")
             self.assertEqual(health.recovering_probe_call_id, created[0])
@@ -204,7 +218,7 @@ class SchedulerTests(unittest.TestCase):
 
         async def scenario():
             dispatcher = ReleaseDispatcher(self.sessions)
-            scheduler = self._scheduler(dispatcher, auto_route=True)
+            scheduler = self._scheduler(dispatcher)
             first = await scheduler.scan_once()
             self.assertEqual(len(first), 1)
             self.assertEqual(self.uow.contacts.get("contact_1").status, "pending")
@@ -223,7 +237,7 @@ class SchedulerTests(unittest.TestCase):
         from fastcall_core.infrastructure.outbound_orm import OutboundCallModel
 
         async def reserve_parent():
-            return await self._scheduler(FakeDispatcher(), auto_route=True).scan_once()
+            return await self._scheduler(FakeDispatcher()).scan_once()
         parent_id = asyncio.run(reserve_parent())[0]
         parent = self.uow.session.get(OutboundCallModel, parent_id)
         parent.dial_requested_at = NOW
@@ -235,6 +249,7 @@ class SchedulerTests(unittest.TestCase):
         return parent_id
 
     def test_expired_unknown_probe_does_not_release_or_create_another_call(self):
+        self._disable_default_route()
         self._add_route("recovering", health_state="recovering")
         self.uow.session.add(OutboundCallModel(
             id="unknown-probe", task_id="task_1", contact_id="contact_1", call_no=99,
@@ -249,7 +264,7 @@ class SchedulerTests(unittest.TestCase):
         self.uow.commit()
 
         async def scenario():
-            created = await self._scheduler(FakeDispatcher(), auto_route=True).scan_once()
+            created = await self._scheduler(FakeDispatcher()).scan_once()
             self.assertEqual(created, [])
             self.assertEqual(health.recovering_probe_call_id, "unknown-probe")
             self.assertEqual(self.uow.session.query(OutboundCallModel).count(), 1)
@@ -262,7 +277,7 @@ class SchedulerTests(unittest.TestCase):
         parent_id = self._start_failover()
 
         async def scenario():
-            created = await self._scheduler(FakeDispatcher(), auto_route=True).scan_once()
+            created = await self._scheduler(FakeDispatcher()).scan_once()
             self.assertEqual(len(created), 1)
             child = self.uow.calls.get(created[0])
             self.assertEqual(child.failover_from_call_id, parent_id)
@@ -274,6 +289,7 @@ class SchedulerTests(unittest.TestCase):
         asyncio.run(scenario())
 
     def test_failover_without_candidate_finalizes_once_from_parent(self):
+        self._disable_default_route()
         self._add_route("a")
         parent_id = self._start_failover()
         parent = self.uow.session.get(OutboundCallModel, parent_id)
@@ -281,7 +297,7 @@ class SchedulerTests(unittest.TestCase):
         parent_ended_at = parent.ended_at
 
         async def scenario():
-            created = await self._scheduler(FakeDispatcher(), auto_route=True).scan_once()
+            created = await self._scheduler(FakeDispatcher()).scan_once()
             self.assertEqual(created, [])
             contact = self.uow.contacts.get("contact_1")
             self.assertEqual(contact.status, "failed")
@@ -300,17 +316,18 @@ class SchedulerTests(unittest.TestCase):
         parent_id = self._start_failover()
 
         async def scenario():
-            created = await self._scheduler(FakeDispatcher(), auto_route=True).scan_once()
+            created = await self._scheduler(FakeDispatcher()).scan_once()
             ReleaseUnauthorizedReservationUseCase(self.uow, clock=lambda: NOW).execute(created[0])
             self.assertEqual(self.uow.contacts.get("contact_1").status, "failed")
             self.assertEqual(self.uow.session.query(OutboundCallModel).count(), 2)
-            again = await self._scheduler(FakeDispatcher(), auto_route=True).scan_once()
+            again = await self._scheduler(FakeDispatcher()).scan_once()
             self.assertEqual(again, [])
             self.assertEqual(self.uow.session.query(OutboundCallModel).count(), 2)
 
         asyncio.run(scenario())
 
     def test_auto_route_rejects_stale_unhealthy_and_draining_candidates(self):
+        self._disable_default_route()
         self._add_route("stale")
         self.uow.session.get(SipTrunkHealthModel, "trunk-stale").observed_at = (
             NOW - datetime.timedelta(seconds=31)
@@ -321,7 +338,7 @@ class SchedulerTests(unittest.TestCase):
 
         async def scenario():
             dispatcher = FakeDispatcher()
-            created = await self._scheduler(dispatcher, auto_route=True).scan_once()
+            created = await self._scheduler(dispatcher).scan_once()
             self.assertEqual(created, [])
             self.assertEqual(dispatcher.calls, [])
             self.assertEqual(self.uow.contacts.get("contact_1").status, "pending")

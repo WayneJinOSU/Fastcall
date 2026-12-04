@@ -1,5 +1,4 @@
 import os
-import json
 from pathlib import Path
 import stat
 import tempfile
@@ -87,30 +86,6 @@ class LocalUserTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Missing WSS certificate"):
             entrypoint.prepare_tls_certificates(self.conf_directory / "missing")
 
-    def test_gateway_name_and_host_must_be_set_together(self):
-        for gateway, host in (("carrier", ""), ("", "sip.example.com")):
-            with self.subTest(gateway=gateway, host=host):
-                with self.assertRaisesRegex(RuntimeError, "must be set together"):
-                    entrypoint.validate_gateway_settings(gateway, host)
-        entrypoint.validate_gateway_settings("carrier", "sip.example.com")
-        entrypoint.validate_gateway_settings("", "")
-
-    def test_production_requires_a_trunk_and_gateway_dial_mode(self):
-        for gateway, host in (("", ""), ("carrier", ""), ("", "sip.example.com")):
-            with self.subTest(gateway=gateway, host=host):
-                with self.assertRaisesRegex(RuntimeError, "APP_ENV=prod"):
-                    entrypoint.validate_gateway_settings(gateway, host, app_env="prod")
-        for dial_mode in ("user", "loopback"):
-            with self.subTest(dial_mode=dial_mode):
-                with self.assertRaisesRegex(RuntimeError, "must be gateway"):
-                    entrypoint.validate_gateway_settings(
-                        "carrier", "sip.example.com",
-                        app_env="prod", dial_mode=dial_mode,
-                    )
-        entrypoint.validate_gateway_settings(
-            "carrier", "sip.example.com", app_env="prod", dial_mode="gateway"
-        )
-
     def test_wss_source_and_destination_must_be_separate(self):
         with self.assertRaisesRegex(RuntimeError, "must be different"):
             entrypoint.prepare_tls_certificates(self.conf_directory / "certs")
@@ -140,51 +115,6 @@ class LocalUserTests(unittest.TestCase):
         chown.assert_any_call(log_file, 999, 999, follow_symlinks=False)
         chown.assert_any_call(database_file, 999, 999, follow_symlinks=False)
         chown.assert_any_call(run_directory, 999, 999, follow_symlinks=False)
-
-
-class InventoryGatewayTests(unittest.TestCase):
-    def test_render_multiple_gateways_from_non_secret_inventory(self):
-        with tempfile.TemporaryDirectory() as directory:
-            target = Path(directory)
-            inventory = [
-                {
-                    "code": "carrier-a", "host": "sip-a.example.com", "register": True,
-                    "username_env": "CARRIER_A_USERNAME", "password_env": "CARRIER_A_PASSWORD",
-                },
-                {
-                    "code": "carrier-b", "host": "sip-b.example.com", "register": True,
-                    "transport": "tcp", "port": 5061,
-                },
-            ]
-            with patch.object(
-                entrypoint, "TEMPLATE_DIR", Path(entrypoint.__file__).parent / "templates"
-            ), patch.dict(os.environ, {
-                "FASTCALL_SIP_INVENTORY_JSON": json.dumps(inventory),
-                "CARRIER_A_USERNAME": "user-a",
-                "CARRIER_A_PASSWORD": "secret-a",
-                "FASTCALL_SIP_CREDENTIALS_JSON": json.dumps({
-                    "carrier-b": {"username": "user-b", "password": "secret-b"},
-                }),
-            }, clear=False):
-                entrypoint.render_inventory_gateways(target)
-            first = target / "carrier-a.xml"
-            second = target / "carrier-b.xml"
-            self.assertIn('name="carrier-a"', first.read_text())
-            self.assertIn('value="secret-a"', first.read_text())
-            self.assertIn('name="carrier-b"', second.read_text())
-            self.assertIn('value="secret-b"', second.read_text())
-            self.assertNotIn("secret-a", second.read_text())
-            self.assertNotIn("secret-b", first.read_text())
-            self.assertIn('value="tcp"', second.read_text())
-            self.assertEqual(stat.S_IMODE(first.stat().st_mode), 0o600)
-            self.assertEqual(stat.S_IMODE(second.stat().st_mode), 0o600)
-
-    def test_empty_inventory_is_rejected(self):
-        with tempfile.TemporaryDirectory() as directory, patch.dict(
-            os.environ, {"FASTCALL_SIP_INVENTORY_JSON": "[]"}, clear=False
-        ):
-            with self.assertRaisesRegex(RuntimeError, "non-empty list"):
-                entrypoint.render_inventory_gateways(Path(directory))
 
 
 class PackageLayoutTests(unittest.TestCase):

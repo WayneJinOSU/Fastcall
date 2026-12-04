@@ -387,6 +387,15 @@ CREATE TABLE IF NOT EXISTS `sip_trunk` (
   `admin_status` varchar(16) NOT NULL,
   `max_concurrent_calls` int NOT NULL,
   `calls_per_minute` int NOT NULL,
+  `host` varchar(255) NOT NULL DEFAULT '',
+  `port` int NOT NULL DEFAULT 5060,
+  `transport` varchar(8) NOT NULL DEFAULT 'udp',
+  `register` tinyint(1) NOT NULL DEFAULT 1,
+  `sip_username` varchar(255) NOT NULL DEFAULT '',
+  `from_user` varchar(255) NOT NULL DEFAULT '',
+  `caller_id_in_from` tinyint(1) NOT NULL DEFAULT 0,
+  `outbound_plus_replacement` varchar(4) NOT NULL DEFAULT '',
+  `config_revision` bigint NOT NULL DEFAULT 1,
   `next_dial_at` datetime DEFAULT NULL,
   `last_dispatched_at` datetime DEFAULT NULL,
   `state_version` bigint NOT NULL,
@@ -395,6 +404,15 @@ CREATE TABLE IF NOT EXISTS `sip_trunk` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_sip_trunk_code` (`code`),
   KEY `ix_sip_trunk_org_status` (`organization_id`,`admin_status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS `sip_trunk_secret` (
+  `trunk_id` varchar(40) NOT NULL,
+  `password_ciphertext` blob NOT NULL,
+  `password_key_version` varchar(64) NOT NULL,
+  `password_set_at` datetime NOT NULL,
+  PRIMARY KEY (`trunk_id`),
+  CONSTRAINT `secret_trunk_fk` FOREIGN KEY (`trunk_id`) REFERENCES `sip_trunk` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS `tenant_trunk_grant` (
@@ -433,6 +451,11 @@ CREATE TABLE IF NOT EXISTS `sip_trunk_health` (
   `recent_distinct_failure_call_count` int NOT NULL,
   `recovering_probe_call_id` varchar(40) DEFAULT NULL,
   `probe_lease_until` datetime DEFAULT NULL,
+  `apply_state` varchar(16) NOT NULL DEFAULT 'pending',
+  `applied_config_revision` bigint DEFAULT NULL,
+  `health_observed_config_revision` bigint DEFAULT NULL,
+  `apply_error` varchar(64) DEFAULT NULL,
+  `apply_failed_at` datetime DEFAULT NULL,
   KEY `ix_health_probe_call` (`recovering_probe_call_id`),
   PRIMARY KEY (`trunk_id`),
   CONSTRAINT `health_trunk_fk` FOREIGN KEY (`trunk_id`) REFERENCES `sip_trunk` (`id`)

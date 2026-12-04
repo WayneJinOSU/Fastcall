@@ -23,7 +23,6 @@ x-fastcall-environment: &fastcall-environment
   FASTCALL_TENANT_RBAC_ENABLED: ${FASTCALL_TENANT_RBAC_ENABLED:-false}
   FASTCALL_TENANT_CREATION_MODE: ${FASTCALL_TENANT_CREATION_MODE:-disabled}
   FASTCALL_TENANT_ALLOWLIST: ${FASTCALL_TENANT_ALLOWLIST:-}
-  FASTCALL_AUTO_ROUTING_ENABLED: ${FASTCALL_AUTO_ROUTING_ENABLED:-false}
 
 services:
   freeswitch:
@@ -49,17 +48,6 @@ services:
       FREESWITCH_DOMAIN: ${FREESWITCH_DOMAIN:-}
       FREESWITCH_LOCAL_USER: ${FREESWITCH_LOCAL_USER:-8615908280801}
       FREESWITCH_LOCAL_PASSWORD: ${FREESWITCH_LOCAL_PASSWORD}
-      FREESWITCH_SIP_GATEWAY: ${FREESWITCH_SIP_GATEWAY:-}
-      FREESWITCH_SIP_HOST: ${FREESWITCH_SIP_HOST:-}
-      FREESWITCH_SIP_PORT: ${FREESWITCH_SIP_PORT:-5060}
-      FREESWITCH_SIP_REGISTER: ${FREESWITCH_SIP_REGISTER:-true}
-      FREESWITCH_SIP_USERNAME: ${FREESWITCH_SIP_USERNAME:-}
-      FREESWITCH_SIP_PASSWORD: ${FREESWITCH_SIP_PASSWORD:-}
-      FREESWITCH_SIP_FROM_USER: ${FREESWITCH_SIP_FROM_USER:-}
-      FREESWITCH_SIP_CALLER_ID_IN_FROM: ${FREESWITCH_SIP_CALLER_ID_IN_FROM:-false}
-      FREESWITCH_SIP_TRANSPORT: ${FREESWITCH_SIP_TRANSPORT:-udp}
-      FASTCALL_SIP_INVENTORY_JSON: ${FASTCALL_SIP_INVENTORY_JSON:-}
-      FASTCALL_SIP_CREDENTIALS_JSON: ${FASTCALL_SIP_CREDENTIALS_JSON:-}
       FREESWITCH_RTP_START_PORT: ${FREESWITCH_RTP_START_PORT:-16384}
       FREESWITCH_RTP_END_PORT: ${FREESWITCH_RTP_END_PORT:-16483}
     ports:
@@ -70,6 +58,7 @@ services:
     volumes:
       - freeswitch-logs:/var/log/freeswitch
       - freeswitch-db:/var/lib/freeswitch
+      - gateway-config:/etc/freeswitch/sip_profiles/external
       - ./runtime/tls/wss.crt:/run/fastcall-wss-certs/wss.crt:ro
       - ./runtime/tls/wss.key:/run/fastcall-wss-certs/wss.key:ro
       - ./runtime/tls/wss.pem:/run/fastcall-wss-certs/wss.pem:ro
@@ -149,15 +138,14 @@ services:
       FREESWITCH_HOST: freeswitch
       FREESWITCH_ESL_PORT: 8021
       FREESWITCH_ESL_PASSWORD: ${FREESWITCH_ESL_PASSWORD}
-      FREESWITCH_SIP_GATEWAY: ${FREESWITCH_SIP_GATEWAY:-}
-      FREESWITCH_SIP_REGISTER: ${FREESWITCH_SIP_REGISTER:-true}
-      FASTCALL_SIP_INVENTORY_JSON: ${FASTCALL_SIP_INVENTORY_JSON:-}
-      FASTCALL_AUTO_ROUTING_ENABLED: ${FASTCALL_AUTO_ROUTING_ENABLED:-false}
+      FASTCALL_GATEWAY_CONFIG_DIR: /run/fastcall-gateways
       FREESWITCH_DIAL_MODE: ${FREESWITCH_DIAL_MODE:-gateway}
       FASTCALL_MEDIA_WS_URL: ws://adapter:8767/internal/media
       FASTCALL_SIP_ENABLED: ${FASTCALL_SIP_ENABLED}
       FASTCALL_GLOBAL_MAX_CONCURRENT: ${FASTCALL_GLOBAL_MAX_CONCURRENT:-50}
       FASTCALL_GLOBAL_CALLS_PER_MINUTE: ${FASTCALL_GLOBAL_CALLS_PER_MINUTE:-60}
+    volumes:
+      - gateway-config:/run/fastcall-gateways
     <<: *host-access
     networks:
       fastcall-net:
@@ -271,6 +259,7 @@ volumes:
   agent-models:
   freeswitch-logs:
   freeswitch-db:
+  gateway-config:
   caddy-data:
   mysql-data:
 

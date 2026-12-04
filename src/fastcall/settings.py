@@ -51,7 +51,6 @@ class Settings:
     tenant_creation_mode: str = "disabled"
     tenant_allowlist: tuple[str, ...] = ()
     webhook_secret_refs: tuple[str, ...] = ()
-    auto_routing_enabled: bool = False
 
     @classmethod
     def from_env(cls):
@@ -88,7 +87,6 @@ class Settings:
                 value.strip() for value in os.getenv("FASTCALL_TENANT_ALLOWLIST", "").split(",")
             ))),
             webhook_secret_refs=_webhook_secret_refs(),
-            auto_routing_enabled=_env_bool("FASTCALL_AUTO_ROUTING_ENABLED", False),
         )
 
     def validate(self):
@@ -114,5 +112,3 @@ class Settings:
             raise RuntimeError("FASTCALL_TENANT_CREATION_MODE must be disabled, test, allowlist or ga")
         if self.tenant_creation_mode == "ga" and not self.tenant_rbac_enabled:
             raise RuntimeError("Tenant GA requires FASTCALL_TENANT_RBAC_ENABLED=true")
-        if self.auto_routing_enabled and not self.tenant_rbac_enabled:
-            raise RuntimeError("Automatic Trunk routing requires Tenant RBAC")

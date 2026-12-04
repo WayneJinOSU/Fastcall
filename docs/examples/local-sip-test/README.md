@@ -87,7 +87,6 @@ FREESWITCH_DOMAIN=
 FREESWITCH_LOCAL_USER=8615908280801
 FREESWITCH_LOCAL_PASSWORD=
 FREESWITCH_WSS_PORT=7443
-FREESWITCH_SIP_GATEWAY=
 FREESWITCH_SIP_HOST=
 ```
 
@@ -97,7 +96,7 @@ FREESWITCH_SIP_HOST=
 - `FREESWITCH_LOCAL_USER`：要创建的 SIP 登录账号，使用 6–15 位数字，默认 `8615908280801`。它不是外呼路由配置。
 - `FREESWITCH_LOCAL_PASSWORD`：该账号的登录密码。留空时由 bootstrap 生成至少 12 位的随机密码并保存，重启会复用。
 - `FREESWITCH_WSS_PORT`：宿主机 WSS TCP 端口，默认 `7443`。
-- `FREESWITCH_SIP_GATEWAY`：本地 App 首验留空；接运营商线路时再按线路配置。
+- 运营商线路在 Console「组织管理 → SIP 线路」登记；本地 App 首验无需登记任何线路。
 
 启动：
 

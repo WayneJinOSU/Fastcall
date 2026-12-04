@@ -9,8 +9,8 @@ class SqlAlchemyTrunkHealthRepository:
 
     def list_trunks(self):
         return self.session.execute(
-            select(SipTrunkModel.id, SipTrunkModel.code).order_by(SipTrunkModel.code)
-        ).all()
+            select(SipTrunkModel).order_by(SipTrunkModel.code)
+        ).scalars().all()
 
     def get_for_update(self, trunk_id):
         return self.session.execute(

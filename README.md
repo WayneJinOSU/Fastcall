@@ -126,11 +126,11 @@ cp deploy/compose.env.example deploy/.env.compose
 - 默认内部 Agent 会随启动器自动构建，`COLLECTION_AGENT_IMAGE` 只需作为镜像标签；或者设置 `FASTCALL_AGENT_EXTERNAL=true`，使用宿主机 Agent。
 - 配置实际 Provider 密钥。
 - 外部 Agent 必须与 Compose 使用相同的 `FASTCALL_AGENT_TOKEN`。
-- 生产保持 `APP_ENV=prod`、`FASTCALL_SIP_ENABLED=true` 和 `FREESWITCH_DIAL_MODE=gateway`，并填写运营商 `FREESWITCH_SIP_GATEWAY`、`FREESWITCH_SIP_HOST` 与实际 `FREESWITCH_EXTERNAL_IP`；缺少任一 Trunk 配置都会拒绝启动。
+- 生产保持 `APP_ENV=prod`、`FASTCALL_SIP_ENABLED=true` 和 `FREESWITCH_DIAL_MODE=gateway`，并填写实际 `FREESWITCH_EXTERNAL_IP`。运营商线路在 Console「组织管理 → SIP 线路」登记（认证方式、host、账号密码、前缀、容量），Adapter 自动下发 FreeSWITCH，无需重启容器。
 - 仓库显式提供共享的 FreeSWITCH 仓库访问 Token：`deploy/runtime/signalwire_token`，用于免交互一键安装。启动器读取后会将权限修正为 `0600`；也可提前在终端设置 `SIGNALWIRE_TOKEN`，环境变量优先且不会写入该文件。Token 仅作为 BuildKit secret 使用，不要写入 `.env.compose`、Dockerfile 或服务环境。
 - 单个内部测试账号可用 `FREESWITCH_LOCAL_USER` 修改，`FREESWITCH_LOCAL_PASSWORD` 留空即可自动生成强密码。它只用于 WSS/App 测试，不参与生产 originate 路由。
-- 多团队功能默认关闭：`FASTCALL_TENANT_RBAC_ENABLED=false`、`FASTCALL_TENANT_CREATION_MODE=disabled`、`FASTCALL_AUTO_ROUTING_ENABLED=false`。测试环境可设 `APP_ENV=test` 与 `FASTCALL_TENANT_CREATION_MODE=test`；生产灰度只允许服务端 allowlist，完成容量门禁前不得设置 `ga`。
-- 多 Gateway 使用 `FASTCALL_SIP_INVENTORY_JSON` 统一描述非 Secret endpoint；`FASTCALL_SIP_CREDENTIALS_JSON` 只进入 FreeSWITCH。显式空 inventory 会拒绝启动，不能用它绕过生产 Gateway 门禁。
+- 多团队功能默认关闭：`FASTCALL_TENANT_RBAC_ENABLED=false`、`FASTCALL_TENANT_CREATION_MODE=disabled`。拨号统一按 DB 线路与租户额度选路。测试环境可设 `APP_ENV=test` 与 `FASTCALL_TENANT_CREATION_MODE=test`；生产灰度只允许服务端 allowlist，完成容量门禁前不得设置 `ga`。
+- SIP 凭据加密保存在 `sip_trunk_secret`（AES-GCM + AAD），只有 Adapter 可解密并渲染 Gateway XML；FreeSWITCH 零网关可冷启动，配置发布状态在 Console 可见。
 
 ### 4. 启动
 
@@ -182,10 +182,8 @@ FASTCALL_AGENT_EXTERNAL=false
 APP_ENV=prod
 FASTCALL_SIP_ENABLED=true
 FREESWITCH_DIAL_MODE=gateway
-FREESWITCH_SIP_GATEWAY=<运营商gateway名称>
-FREESWITCH_SIP_HOST=<运营商地址>
-FREESWITCH_SIP_REGISTER=false
 FREESWITCH_EXTERNAL_IP=<运营商可见的本机地址>
+# 运营商线路在 Console「SIP 线路」页登记，不在环境变量中配置。
 
 # 常开的单个内部测试账号，不参与生产被叫路由。
 FREESWITCH_DOMAIN=
@@ -229,12 +227,7 @@ CARTESIA_API_KEY=<cartesia-key>
 | `FREESWITCH_LOCAL_PASSWORD` | 自动生成 | 独立测试密码，至少 12 位，由 bootstrap 保存并复用；应通过防火墙限制 7443 来源 |
 | `FREESWITCH_WSS_PORT` | `7443` | 映射到宿主机的内部测试 SIP WSS TCP 端口 |
 | `FREESWITCH_DIAL_MODE` | `gateway` | 生产只允许 `gateway`；user/loopback 在 `APP_ENV=prod` 时拒绝启动 |
-| `FREESWITCH_SIP_GATEWAY` | 生产必填 | 运营商 gateway；生产为空或仅配置测试注册都不得拨号 |
-| `FREESWITCH_SIP_HOST` / `FREESWITCH_SIP_PORT` | 生产必填 / `5060` | 运营商地址与端口 |
-| `FREESWITCH_SIP_REGISTER` | `true` | 是否向线路注册；IP-auth 线路通常设为 `false` |
-| `FREESWITCH_SIP_USERNAME` / `FREESWITCH_SIP_PASSWORD` | 空 | 注册型线路的凭据 |
-| `FREESWITCH_SIP_FROM_USER` / `FREESWITCH_SIP_CALLER_ID_IN_FROM` | 空 / `false` | 按运营商要求设置 From 用户与主叫号码来源 |
-| `FREESWITCH_SIP_TRANSPORT` | `udp` | 线路传输协议 |
+| 运营商线路 | Console「SIP 线路」 | 认证方式（注册 / IP 白名单 / 免注册认证）、host、账号密码、前缀、容量均在 Console 管理 |
 | `FREESWITCH_LOCAL_SIP_PORT` | `5080` | 映射到宿主机的 SIP TCP/UDP 端口 |
 | `FREESWITCH_RTP_START_PORT` / `FREESWITCH_RTP_END_PORT` | `16384` / `16483` | 映射到宿主机的 RTP UDP 端口范围，防火墙需同步放行 |
 
@@ -282,7 +275,7 @@ Provider 变量只传给 Agent，不会注入 Fast-Call、Adapter 或 FreeSWITCH
 
 ### 正式 SIP
 
-生产必须使用 `APP_ENV=prod`、`FASTCALL_SIP_ENABLED=true`、非空 `FREESWITCH_SIP_GATEWAY`/`FREESWITCH_SIP_HOST` 和 `FREESWITCH_DIAL_MODE=gateway`。注册型线路还需账号密码，IP-auth 线路通常设置 `FREESWITCH_SIP_REGISTER=false`。生产 originate 始终使用 Trunk，不查询或回退到测试 App 注册。
+生产必须使用 `APP_ENV=prod`、`FASTCALL_SIP_ENABLED=true` 和 `FREESWITCH_DIAL_MODE=gateway`。运营商线路统一在 Console 登记，支持账号密码注册、IP 白名单和免注册认证三种模式。生产 originate 始终使用 Trunk，不查询或回退到测试 App 注册。
 
 当前真实运营商 INVITE、RTP、NAT、双向 AI 音频和挂断清理均**未验收，生产状态为 NO-GO**。必须先通过镜像 smoke，再按 `docs/PRODUCTION_FREESWITCH_MIGRATION.md` 完成无 AI Trunk 基线和完整真实线路验收；容器健康、配置加载或 WSS 测试均不能替代这些证据。
 
