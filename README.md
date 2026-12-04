@@ -277,7 +277,7 @@ Provider 变量只传给 Agent，不会注入 Fast-Call、Adapter 或 FreeSWITCH
 
 生产必须使用 `APP_ENV=prod`、`FASTCALL_SIP_ENABLED=true` 和 `FREESWITCH_DIAL_MODE=gateway`。运营商线路统一在 Console 登记，支持账号密码注册、IP 白名单和免注册认证三种模式。生产 originate 始终使用 Trunk，不查询或回退到测试 App 注册。
 
-当前真实运营商 INVITE、RTP、NAT、双向 AI 音频和挂断清理均**未验收，生产状态为 NO-GO**。必须先通过镜像 smoke，再按 `docs/PRODUCTION_FREESWITCH_MIGRATION.md` 完成无 AI Trunk 基线和完整真实线路验收；容器健康、配置加载或 WSS 测试均不能替代这些证据。
+当前真实运营商 INVITE、RTP、NAT、双向 AI 音频和挂断清理均**未验收，生产状态为 NO-GO**。必须先通过镜像 smoke，再完成无 AI Trunk 基线和完整真实线路验收；容器健康、配置加载或 WSS 测试均不能替代这些证据。线路配置见 `docs/modules/FASTCALL.md` 的 SIP 供应商管理章节。
 
 可使用 [真实 SIP Trunk 验收](docs/examples/sip-trunk-acceptance/README.md) 完成可重复的公网出口 IP 检查、5 分钟 Gateway 直拨媒体基线、双向 RTP/录音证据、挂机清理以及 Adapter + Agent 全链路。该脚本必须连接真实供应商 Gateway 和测试号码；没有供应商 Trunk 时只能得出 `PREFLIGHT_ONLY` 或失败，不能产生正式通过结论。
 
@@ -312,8 +312,8 @@ WSS、7443 和单个测试账号随 SIP 能力常开，但不是生产用户入�
 
 | 文档 | 内容 |
 |---|---|
-| [系统架构总览](docs/SYSTEM_ARCHITECTURE.md) | 目标、运行单元、接口协作、事务、安全和验证 |
-| [Fast-Call 控制面](docs/modules/FASTCALL.md) | Open/Admin API、Robot Config、Console、Scheduler、Webhook |
+| 维护范围 | **仅维护以下四份模块文档**（2026-12-04 起）；`docs/` 其余文档为历史资料，不再同步 |
+| [Fast-Call 控制面](docs/modules/FASTCALL.md) | Open/Admin API、Robot Config、Console、Scheduler、多租户、SIP 供应商与回调管理 |
 | [Fast-Call Adapter](docs/modules/FASTCALL_ADAPTER.md) | 拨号栅栏、ESL、Agent Session、媒体、核查与挂断 |
 | [Fast-Call Core](docs/modules/FASTCALL_CORE.md) | 共享领域、状态机、事务用例、ORM/DAO/UOW 和数据契约 |
 | [Collection Agent](docs/modules/COLLECTION_AGENT.md) | Bot Pipeline、Provider、配置模式、Agent 协议和独立落库 |

@@ -1,5 +1,7 @@
 # Fast-Call Core 共享内核设计
 
+> 维护说明（2026-12-04）：仅维护四份模块文档——`COLLECTION_AGENT.md`、`FASTCALL.md`、`FASTCALL_ADAPTER.md`、`FASTCALL_CORE.md`；其余 docs 均为历史资料，不再同步。
+
 ## 1. 定位与目标
 
 `fastcall_core` 是 Fast-Call 控制面与 Adapter 的共享 Python 库，不是运行服务。它解决的是当前真实共享：
@@ -27,7 +29,8 @@ src/fastcall_core/
 ├── application/
 │   ├── call_results.py            # FinalizeCallUseCase、CompleteTaskUseCase、事件 payload
 │   ├── call_events.py             # AgentSessionUseCase
-│   ├── call_analysis.py
+│   ├── call_analysis.py             # 分析回传：代际/version 幂等、原子 upsert、唤醒等待投递
+│   ├── webhook_events.py            # 按 Tenant 端点 fan-out 的唯一入口（enqueue_event）
 │   ├── resolve_exact.py           # 精确版本读取
 │   ├── reservations.py            # 未授权预留释放/取消终态
 │   ├── views.py                   # Task/Contact/Call 共享响应视图
@@ -35,7 +38,7 @@ src/fastcall_core/
 │   ├── records.py                 # Robot 记录 DTO
 │   └── outbound_ports.py          # 共享记录与 Protocol
 └── infrastructure/
-    ├── orm.py、outbound_orm.py、tenant_orm.py、routing_orm.py
+    ├── orm.py、outbound_orm.py（含 webhook_endpoint/delivery/analysis）、tenant_orm.py、routing_orm.py（含 sip_trunk 接入参数与 sip_trunk_secret）
     ├── outbound_repositories.py   # 共享叶子 DAO
     ├── recovery_repository.py     # recovering 单探针 CAS/释放
     ├── result_repository.py       # 多表终态原子操作
@@ -44,7 +47,7 @@ src/fastcall_core/
     ├── pinned_version_repository.py
     ├── outbound_unit_of_work.py   # Core UOW
     ├── database.py                # 连接/ping/close，不含控制面完整校验
-    └── crypto.py                  # 纯 SecretCodec/PhoneHmac 与 key 解码
+    └── crypto.py                  # 纯 SecretCodec（支持可选 AAD；InvalidTag 归一化为 DECRYPTION_FAILED）/PhoneHmac 与 key 解码
 ```
 
 `call_results.py` 当前仍是终态与任务完成的共同事务模块。若未来拆成 finalize/complete/payload 文件，不得拆散其原子事务或改变提交顺序。
@@ -84,6 +87,13 @@ src/fastcall_core/
 
 精确版本读取通过 `pinned_versions` DAO 完成；Robot 管理和发布 DAO 留在 Fast-Call。
 
+### 4.3 Webhook 事件 fan-out 与分析合并（2026-12 起）
+
+- 所有对外事件只能经 `webhook_events.enqueue_event` 产生：读取 Tenant active 端点，逐端点写 delivery；body 注入 `event_type`；幂等键 `(endpoint_id, event_id)`。
+- 接听电话的 `contact.completed` 置 `waiting_analysis` + `analysis_wait_until=now+60s`，`next_delivery_at` 初始为窗口终点；`SaveCallAnalysisUseCase` 在分析到达时提前唤醒（`next_delivery_at=now`、`analysis_ready_at`），无有效对话时直接按 `not_applicable` 唤醒。
+- `SaveCallAnalysisUseCase` 强制 `claim_generation` 等于当前 Call 代际；`analysis_id` 相同或 version 不增时幂等返回；通过 Call 行锁串行化 upsert，避免并发重复插入。
+- Worker 在首次发送前冻结 payload（含分析白名单投影 `business_result/tags/summary/analyzed_at`），此后重试/reset 内容不变。
+
 ### 4.3 未授权预留释放
 
 `ReleaseUnauthorizedReservationUseCase` 统一处理 Scheduler 和 Adapter 的释放：
@@ -91,13 +101,6 @@ src/fastcall_core/
 - 正常任务确认未授权后释放并重新 pending。
 - 已取消任务使用 cancelled 终态，不让联系人重新 pending。
 - 保留 `state_version`、活动关系和 `dial_requested_at IS NULL` 条件。
-
-### 4.4 选路与恢复的共享事务边界
-
-- reserve 在 Fastcall 调度 DAO 中完成候选 Trunk 选择和 Call 固定；当前实际顺序为 `scheduler_state → Task → Contact → Tenant → Trunk → grant → health → Call`。候选可先无锁读取，选中后复核全部资格、容量和速率。
-- Adapter 授权当前实际顺序为 `scheduler_state → Task → Contact → Trunk → grant → health → Call → Tenant`，随后复核 Tenant active、管理状态、inventory、目的地、健康、全局/Task/Trunk/grant 容量和 CPS。两条路径的 Tenant 锁位置不同，修改锁或事务时必须单独评审，不能把它们误写成完全相同的顺序。`next_dial_at` 只在最终授权时推进，避免 reserve 与授权双消费。
-- 技术故障终态、probe CAS、释放和取消仍需遵循各自明确的锁序，新增共享路径不得反向加锁。后台健康观测只锁 health，不按整体 ESL 故障逐线计数；恢复探针未知或 lease 到期不释放占用。
-- `recovery_repository.py` 只负责 recovering 探针 CAS/释放，不创建 Call；新拨号仍由 Scheduler 决定。
 
 ## 5. DAO 与 UOW 规则
 
@@ -222,17 +225,17 @@ reserved → dialing → ringing → answered → talking
 
 | 表 | 职责与关键约束 |
 |---|---|
-| `organization`、`tenant`、membership | 固定 default 归属；普通账号最多一条 active Tenant membership，owner 独立；MySQL `active_user_id` 唯一索引兜底，历史 disabled 保留 |
-| `api_credential` | 每 Tenant 最多一个 active 主 Token；hash 认证、SecretCodec 密文复制，`active_main_tenant_id` 唯一索引兜底 |
-| `sip_trunk`、`tenant_trunk_grant`、`sip_trunk_health` | 公司级线路、Tenant 保障额度、健康/熔断/恢复探测事实 |
-| `outbound_task` | 不可变归属、固定 Robot 版本、时区、窗口、容量、速率、回调、状态/结果版本 |
+| `organization`、`tenant`、membership | 固定 default 归属、账号与 Organization/Tenant 角色关系 |
+| `sip_trunk`、`sip_trunk_secret`、`tenant_trunk_grant`、`sip_trunk_health` | 公司级线路（含接入参数与 config_revision）、加密密码、Tenant 保障额度、健康/熔断/恢复探测与 apply 状态 |
+| `outbound_task` | 不可变归属、固定 Robot 版本、时区、窗口、容量、速率、状态/结果版本；回调字段已移除 |
 | `task_contact` | 加密号码/变量、HMAC、重试、活动 Call、最终结果；同任务客户 ID、号码和导入序号唯一 |
 | `outbound_call` | 每次呼叫的不可变归属与固定 Trunk、父子 failover、授权、通道、Session、核查、原始 Q.850/SIP 事实和状态版本 |
 | `call_event` | 来源稳定事件 ID、脱敏 payload/hash、处理租约；同来源 ID 唯一，同 ID 不同 hash 为冲突 |
 | `call_blacklist` | 加密号码与 HMAC 版本、来源、有效期；首次/重试和最终栅栏均检查 |
-| `webhook_delivery` | 事务性 Outbox、稳定事件 ID、地址/payload 快照、租约和重试状态 |
+| `webhook_endpoint`、`webhook_credential` | Tenant 回调地址（软删除）与加密签名密钥；端点模型在 core，密钥模型在控制面 |
+| `webhook_delivery` | 事务性 Outbox、`endpoint_id` 维度幂等、地址/payload 快照、分析等待状态机与冻结 body、租约和重试状态 |
 | `scheduler_state` | 单行全局 `next_dial_at`，不作为 Scheduler 所有权或 fencing |
-| `outbound_call_analysis` | 独立业务分析，不改变电话技术结果或触发重试 |
+| `outbound_call_analysis` | 独立业务分析（含 analysis_id/version/claim_generation 幂等字段），不改变电话技术结果或触发重试 |
 
 号码使用 E.164 和带版本认证加密，去重/禁呼使用 keyed HMAC。HMAC 轮换时新 key 写入 active、旧 key 保留只读，查询和写入均带版本；在所有接受中的版本上查重，重建完成且旧版本无命中后才移除旧 key，冲突时停止切换而非删除数据。
 

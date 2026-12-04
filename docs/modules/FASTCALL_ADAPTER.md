@@ -1,12 +1,14 @@
 # Fast-Call Adapter 设计
 
+> 维护说明（2026-12-04）：仅维护四份模块文档——`COLLECTION_AGENT.md`、`FASTCALL.md`、`FASTCALL_ADAPTER.md`、`FASTCALL_CORE.md`；其余 docs 均为历史资料，不再同步。
+
 ## 1. 职责与核心不变量
 
 `fastcall_adapter` 是独立电话运行面服务和镜像，负责：
 
 - 对预留 Call 做最终拨号授权，并按 Call 固定的 Trunk 发送一次 originate。
 - FreeSWITCH ESL 命令、事件、通道关联、恢复和核查。
-- 多 Gateway inventory 对账、独立健康观测、技术故障计数和恢复证据。
+- **Gateway 配置单写者下发**（TrunkProvisioner：解密渲染、原子写、killgw/rescan、周期 reconciliation）、独立健康观测、技术故障计数和恢复证据。
 - Agent Claim、attach/ready/failed/completed 及媒体和挂断。
 - Admin review 的实际通道检查与结果事务。
 - 取消挂断指令的即时处理、租约恢复和周期对账。
@@ -35,7 +37,9 @@ src/fastcall_adapter/
 │   ├── media.py                  # Agent/FreeSWITCH 会话和媒体编排
 │   ├── media_bridge.py           # PCM 组帧、队列、背压和事件协调
 │   ├── telephony_events.py       # 电话事件、原始 SIP/Q.850 事实与状态推进
-│   ├── trunk_health.py           # 健康观测、技术故障与恢复证据
+│   ├── trunk_health.py           # 健康观测、技术故障与恢复证据；线路清单来自 DB，成功回写 health_observed_config_revision
+│   ├── trunk_provisioning.py     # 唯一 Gateway 配置写者：渲染/原子写/rescan/回写 apply 状态
+│   ├── dial_numbers.py           # 被叫 E.164 校验 + 前导 + 替换（ originate 前纯函数）
 │   ├── call_checks.py            # 恢复、过期核查和 Admin review
 │   └── hangup.py                 # 即时挂断与持久化对账
 ├── infrastructure/
@@ -43,7 +47,7 @@ src/fastcall_adapter/
 │   ├── telephony_repository.py   # 通道关联与状态更新
 │   ├── hangup_repository.py      # 专用事件领取、租约与完成状态
 │   ├── gateways/esl.py           # FreeSWITCH ESL Gateway 与按 Trunk originate
-│   ├── health_repository.py、dispatch_repository.py
+│   ├── health_repository.py    # 返回完整 SipTrunkModel（含 register/config_revision）
 │   ├── database.py               # Adapter 所需 schema 启动检查
 │   ├── crypto.py                 # 环境配置到 core crypto 的工厂
 │   └── uow.py                    # core + dispatch/telephony/hangup
@@ -65,7 +69,7 @@ Adapter 使用 `fastcall_adapter.api.app.create_app()`，不 import 控制面应
 | `POST /internal/v1/calls/{call_id}/session-claim` | 初始 Claim | Adapter token |
 | `POST /internal/v1/calls/{call_id}/session-claims:recover` | pre-ready 代际恢复 | Adapter token |
 | `POST /internal/v1/calls/{call_id}/session-events/{action}` | Agent 生命周期事件 | Agent token |
-| `POST /internal/v1/calls/{call_id}/analysis` | 预留的分析保存接口；当前 Agent 完整分析仍独立落库，未接入该调用 | Agent token |
+| `POST /internal/v1/calls/{call_id}/analysis` | Agent 分析回传：校验 claim_generation、按 analysis_id/version 幂等、原子 upsert；唤醒等待中的 contact.completed 投递合并分析；窗口已关闭仅保存并返回 `applied_to_webhook=false` | Agent token |
 | `WS /internal/media/{call_id}` | FreeSWITCH 媒体 | Media Bearer Header，不接受 URL token |
 | `POST /adminapi/v1/calls/{call_id}/review` | 实际 Admin review | Admin token + actor |
 | `POST /internal/v1/calls/{call_id}/hangup` | 幂等挂断 | Adapter token |
@@ -79,7 +83,7 @@ Adapter 使用 `fastcall_adapter.api.app.create_app()`，不 import 控制面应
 1. 按 `call_id` 获取进程内锁和发送上下文。
 2. 检查当前 Call 仍为未授权 reserved。
 3. 执行有界健康检查。
-4. DAO 在同一事务中按既定相对锁序复核 Task/Contact、固定 Trunk、对应 grant、health 和 Call，校验 Tenant active、版本、活动关系、管理状态、inventory、目的地、窗口、共享/专属禁呼、全局/Task/Trunk/grant 容量和速率；不重新搜索或改选线路。
+4. DAO 在同一事务中锁定 Task/Contact/Call，校验版本、活动关系、任务状态、窗口、禁呼、容量和速率。
 5. 写 `adapter_boot_id/dial_requested_at/dial_phase` 并提交。
 6. 当前上下文从 NONE 改为 STARTED。
 7. 仅该上下文调用一次 originate。
@@ -92,13 +96,6 @@ Adapter 使用 `fastcall_adapter.api.app.create_app()`，不 import 控制面应
 - 提交结果未知时重新读取，不直接重发。
 - originate 失败、超时或进程崩溃不自动补发。
 - 无通道不能单独证明未拨号；进入 checking/unknown 核查。
-
-### 4.3 原始故障事实与一次 failover
-
-- 电话事件保存原始 `raw_hangup_cause` 和可可靠取得的 `raw_sip_status`，不从聚合结果反推。
-- 只有未接听的第一跳 Call，且原始原因属于 `NETWORK_OUT_OF_ORDER`、`NORMAL_TEMPORARY_FAILURE`、`SERVICE_UNAVAILABLE`、`SWITCH_CONGESTION`、`GATEWAY_DOWN` 或 SIP `502/503/504`，才可进入 `pending_failover`。
-- Adapter 只写父 Call 终态、健康事实和 pending failover；新子 Call 必须由 Scheduler 创建。第二跳技术故障不递归，unknown、无原始事实、业务拒接和已接听后的 AI/媒体失败均不换线。
-- 同一 Trunk 60 秒内两个不同 Call 的白名单故障进入 unhealthy；`GATEWAY_DOWN` 可直接熔断。技术故障导致的 unhealthy 需要 recovering 单探针的真实 `CHANNEL_PROGRESS`、`CHANNEL_ANSWER` 或 SIP 486 证据恢复。
 
 ## 5. Agent Session 与媒体
 
@@ -144,15 +141,17 @@ review 在 Adapter 中完成 gateway 检查、必要挂断、结果修订、事�
 
 - 使用 `FASTCALL_DATABASE_URL`（或通用 `DATABASE_URL`）、其他 `FASTCALL_*`、FreeSWITCH 和 Agent 地址配置；Agent 外部检查复用稳定的 `/state/up`，只证明进程可达，不要求 Agent 新增接口，也不替代 Agent DB/模型/Provider 验收。
 - Settings 只校验 Admin/Adapter/Agent/Media 等自身凭据，不要求 Console 凭据；完整运行入口还要求加密/HMAC 的 key JSON 与 active 版本以及 `FREESWITCH_ESL_PASSWORD`。
-- SIP 是唯一电话能力，`FASTCALL_SIP_ENABLED=false` 会拒绝启动。`APP_ENV=prod` 强制 `FREESWITCH_DIAL_MODE=gateway`。线路由 Console 登记入 DB，Adapter 是唯一 Gateway 配置写者：解密凭据、原子渲染 XML、killgw/rescan、周期 reconciliation，并回写配置发布与健康状态。
+- SIP 是唯一电话能力，`FASTCALL_SIP_ENABLED=false` 会拒绝启动。`APP_ENV=prod` 强制 `FREESWITCH_DIAL_MODE=gateway`。线路由 Console 登记入 DB，**DB 选路为唯一模式**（auto_routing 开关与 legacy 互斥分支已删除）；旧 `FREESWITCH_SIP_*`、`FASTCALL_SIP_INVENTORY_JSON`、`FASTCALL_SIP_CREDENTIALS_JSON` 不再使用。
 - 生产 originate 始终使用 Call 固定 Trunk 对应的 `sofia/gateway/{gateway}/{callee}`，不执行 registration lookup，也不接受 user/loopback；授权前失败只释放事实，由 Scheduler 决定是否重选。非生产保留已注册 App 和显式 user 测试路由。
-- 后台健康观测使用独立 ESL 连接，整体 ESL/模块故障不逐线计数。技术故障按 Call 去重，满足熔断条件后停止新授权；拨号技术故障进入 unhealthy 后，后台成功观测只有在距最后故障至少 60 秒时才可推进到 recovering，不能直接恢复 healthy。recovering 只允许 Scheduler CAS 占用一个探针，unknown 或过期 lease 不得促成重复放号；最终 healthy 必须由真实 Call 的恢复证据完成。
-- Fast-Call 控制面只校验自身 SIP 能力，不读取 gateway/host 或 dial mode；FreeSWITCH entrypoint 和 bootstrap 另外校验生产 Trunk host 与 dial mode，防止组件间形成混合配置。
-- readiness 检查共同依赖和 SIP。配置 gateway 时还检查线路，注册型 gateway 必须处于 `REGED`，IP-auth gateway 验证配置存在；SIP 故障返回 `SIP_UNAVAILABLE`，不得返回成功语义的 `not_authorized`。遗留 Mock origin 返回 `MOCK_CALL_DISABLED`，不发起拨号。
+- 后台健康观测使用独立 ESL 连接，整体 ESL/模块故障不逐线计数。技术故障按 Call 去重，满足熔断条件后停止新授权；recovering 只允许 Scheduler CAS 占用一个探针，unknown 或过期 lease 不得促成重复放号。
+- **TrunkProvisioner（单写者，2026-12 起）**：`main.py` 每 5 秒扫描 `apply_state != applied` 或 `applied_config_revision != config_revision` 的线路；读取 `sip_trunk_secret` 解密（AAD）→ 渲染唯一 gateway XML 模板 → 临时文件 fsync + 原子 rename 到共享卷 `gateway-config`（0640，chown 到目录属主，Adapter root 写入但 FreeSWITCH 降权用户可读）→ 已存在则 `killgw` → `rescan`（返回 `Reload XML [Success]\n+OK scan complete`，按包含 +OK 判定）→ `sofia status gateway` 验证 → 回写 applied。解密/渲染失败不删除旧文件，失败仅记 `apply_state=failed` + 脱敏错误码；Adapter 重启后自动收敛。Fastcall API 不写配置卷、不执行 ESL。
+- FreeSWITCH entrypoint 不再渲染或清空 Gateway，**零网关可冷启动**；新增/修改线路无需重启任何容器。
+- Fast-Call 控制面只校验自身 SIP 能力，不读取 gateway/host 或 dial mode。
+- readiness 检查共同依赖和 SIP。拨号授权额外要求 `apply_state=applied` 且双 revision 匹配（`ROUTE_CONFIG_STALE`），注册型 gateway 必须处于 `REGED`，IP-auth gateway 验证配置存在；SIP 故障返回 `SIP_UNAVAILABLE`，不得返回成功语义的 `not_authorized`。遗留 Mock origin 返回 `MOCK_CALL_DISABLED`，不发起拨号。
 - `deploy/Dockerfile-fastcall-adapter` 只复制 `fastcall_adapter` 和 `fastcall_core`，入口为 `python -m fastcall_adapter.main`。
 - Kubernetes 使用 `FASTCALL_ADAPTER_IMAGE`，单副本、单 worker、`Recreate`。
 
-主要测试位于 `tests/unit/fastcall_adapter/`，覆盖 dispatch、Session、媒体、ESL、核查、review、挂断和 API 认证。共享事务另由 core 测试、架构测试和模拟 e2e 保护。
+主要测试位于 `tests/unit/fastcall_adapter/`，覆盖 dispatch、Session、媒体、ESL、核查、review、挂断、API 认证与 `test_trunk_provisioning.py`（渲染/原子写/失败保留/缺失凭据）。共享事务另由 core 测试、架构测试和模拟 e2e 保护。
 
 修改 Adapter 时不得把控制面应用或专用 DAO 重新引入，也不得为“恢复”增加 originate 权限。
 
