@@ -25,6 +25,11 @@ const tenants = [
   { tenant_id: 'tenant-b', code: 'b', name: 'Tenant B', status: 'active' },
 ];
 
+async function switchToTenantB() {
+  fireEvent.click(await screen.findByRole('button', { name: '当前团队' }));
+  fireEvent.click(await screen.findByRole('option', { name: 'Tenant B' }));
+}
+
 describe('App', () => {
   beforeEach(() => {
     apiMock.mockReset();
@@ -42,7 +47,7 @@ describe('App', () => {
 
   it('uses client-side navigation after switching tenants', async () => {
     render(<MemoryRouter initialEntries={['/apps']}><App /></MemoryRouter>);
-    fireEvent.change(await screen.findByRole('combobox', { name: '当前团队' }), { target: { value: 'tenant-b' } });
+    await switchToTenantB();
 
     await waitFor(() => expect(apiMock).toHaveBeenCalledWith('/tenant-switch', expect.objectContaining({ method: 'POST' })));
     expect(await screen.findByText('任务列表')).toBeInTheDocument();
@@ -51,17 +56,17 @@ describe('App', () => {
 
   it('reloads the current page data when the tenant changes', async () => {
     render(<MemoryRouter initialEntries={['/tasks']}><App /></MemoryRouter>);
-    await screen.findByRole('combobox', { name: '当前团队' });
+    await screen.findByRole('button', { name: '当前团队' });
     await waitFor(() => expect(taskListMounts).toHaveBeenCalledTimes(1));
 
-    fireEvent.change(screen.getByRole('combobox', { name: '当前团队' }), { target: { value: 'tenant-b' } });
+    await switchToTenantB();
 
     await waitFor(() => expect(taskListMounts).toHaveBeenCalledTimes(2));
   });
 
   it('does not switch back when leaving a Tenant detail page', async () => {
     render(<MemoryRouter initialEntries={['/tenants/tenant-a']}><App /></MemoryRouter>);
-    fireEvent.change(await screen.findByRole('combobox', { name: '当前团队' }), { target: { value: 'tenant-b' } });
+    await switchToTenantB();
 
     expect(await screen.findByText('任务列表')).toBeInTheDocument();
     const switches = apiMock.mock.calls.filter(([path]) => path === '/tenant-switch');

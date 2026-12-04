@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import UsersPage from './UsersPage';
 import * as api from './api';
 import * as teamApi from '../team/api';
@@ -35,7 +35,7 @@ describe('UsersPage', () => {
     await waitFor(() => expect(api.createUser).toHaveBeenCalledWith('new@example.com', 'New'));
   });
 
-  it('confirms transfer and preserves the current tenant role by default', async () => {
+  it('transfers through a modal and preserves the current tenant role by default', async () => {
     const user = {
       user_id: 'user-1', email: 'admin@example.com', display_name: 'Admin', role: 'viewer', status: 'active',
       membership: { tenant_id: 'tenant-a', code: 'a', name: 'Tenant A', role: 'admin' },
@@ -45,14 +45,16 @@ describe('UsersPage', () => {
     vi.mocked(api.listUsers).mockResolvedValue({ items: [user] });
     vi.mocked(teamApi.listTenants).mockResolvedValue({ items: [target] });
     vi.mocked(api.transferMembership).mockResolvedValue({});
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
 
     render(<UsersPage />);
-    fireEvent.click(await screen.findByLabelText('admin@example.com 目标 Tenant'));
-    fireEvent.click(await screen.findByRole('option', { name: 'Tenant B' }));
-    fireEvent.click(screen.getByRole('button', { name: '转移' }));
+    fireEvent.click(await screen.findByRole('button', { name: '转移' }));
+    const dialog = screen.getByRole('dialog', { name: '转移 Tenant' });
+    expect(within(dialog).getByLabelText('Tenant 角色')).toHaveTextContent('admin');
+    fireEvent.click(within(dialog).getByLabelText('目标 Tenant'));
+    fireEvent.click(within(dialog).getByRole('option', { name: 'Tenant B' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认转移' }));
 
-    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('需要重新登录'));
     await waitFor(() => expect(api.transferMembership).toHaveBeenCalledWith('user-1', 'tenant-b', 'admin'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 });

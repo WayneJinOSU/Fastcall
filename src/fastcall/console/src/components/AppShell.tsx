@@ -1,6 +1,7 @@
 import { ReactNode } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import { TenantSummary } from '../api/types';
+import Select from './ui/Select';
 import './AppShell.css';
 
 function Icon({ name }: { name: 'tasks' | 'reports' | 'apps' }) {
@@ -50,7 +51,7 @@ export default function AppShell({
     </aside>
     <main className="main">
       <header className="topbar">{crumbs.map((crumb, index) => <span key={crumb.label} className="breadcrumb-item">{index > 0 && <span className="separator">/</span>}{index === crumbs.length - 1 ? <strong>{crumb.label}</strong> : crumb.to ? <Link className="breadcrumb-link" to={crumb.to}>{crumb.label}</Link> : crumb.label}</span>)}<span className="topbar-right">
-        {role === 'owner' && tenants.length > 0 && <label className="tenant-switch"><span className="tenant-context-label">当前 Tenant</span><select aria-label="当前团队" value={activeTenantId} onChange={event => onSwitch?.(event.target.value)}>{tenants.map(tenant => <option key={tenant.tenant_id} value={tenant.tenant_id}>{tenant.name}</option>)}</select></label>}
+        {role === 'owner' && tenants.length > 0 && <div className="tenant-switch"><span className="tenant-context-label">当前 Tenant</span><Select ariaLabel="当前团队" value={activeTenantId || ''} onChange={value => onSwitch?.(value)} options={tenants.map(tenant => ({ value: tenant.tenant_id, label: tenant.name }))} /></div>}
         {role !== 'owner' && tenants.length > 0 && <div className="tenant-current"><span className="tenant-context-label">当前 Tenant</span><strong>{tenants.find(tenant => tenant.tenant_id === activeTenantId)?.name}</strong></div>}
       </span></header>
       {children}

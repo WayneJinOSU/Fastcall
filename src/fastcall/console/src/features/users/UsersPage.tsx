@@ -15,8 +15,11 @@ export default function UsersPage() {
   const [displayName, setDisplayName] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [passwordResult, setPasswordResult] = useState<{ title: string; password: string } | null>(null);
-  const [targets, setTargets] = useState<Record<string, string>>({});
-  const [roles, setRoles] = useState<Record<string, string>>({});
+  const [assignUser, setAssignUser] = useState<ConsoleUser | null>(null);
+  const [assignTenantId, setAssignTenantId] = useState('');
+  const [assignRole, setAssignRole] = useState('operator');
+  const [assigning, setAssigning] = useState(false);
+  const [assignError, setAssignError] = useState('');
 
   async function load() {
     setLoading(true);
@@ -51,21 +54,30 @@ export default function UsersPage() {
     }
   }
 
-  async function transfer(user: ConsoleUser) {
-    const tenantId = targets[user.user_id];
-    if (!tenantId) {
-      setError('请选择目标 Tenant');
+  function openAssign(user: ConsoleUser) {
+    setAssignUser(user);
+    setAssignTenantId('');
+    setAssignRole(user.membership?.role || 'operator');
+    setAssignError('');
+  }
+
+  async function submitAssign(event: FormEvent) {
+    event.preventDefault();
+    if (!assignUser) return;
+    if (!assignTenantId) {
+      setAssignError('请选择目标 Tenant');
       return;
     }
-    const targetTenant = tenants.find(tenant => tenant.tenant_id === tenantId);
-    const role = roles[user.user_id] || user.membership?.role || 'operator';
-    const source = user.membership?.name || '未分配';
-    if (!window.confirm(`将 ${user.display_name} 从「${source}」转移到「${targetTenant?.name} / ${role}」？\nRobot、任务、API 凭据不会随账号转移，旧会话将失效，需要重新登录。`)) return;
+    setAssigning(true);
+    setAssignError('');
     try {
-      await transferMembership(user.user_id, tenantId, role);
+      await transferMembership(assignUser.user_id, assignTenantId, assignRole);
+      setAssignUser(null);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '账号转移失败');
+      setAssignError(err instanceof Error ? err.message : '账号分配失败');
+    } finally {
+      setAssigning(false);
     }
   }
 
@@ -102,7 +114,7 @@ export default function UsersPage() {
           <td>{isOwner ? 'Organization owner' : '普通'}</td>
           <td>{isOwner ? '不适用' : user.membership ? `${user.membership.name} / ${user.membership.role}` : '未分配'}</td>
           <td>{user.status === 'active' ? '正常' : '已停用'}</td>
-          <td>{!isOwner && <div className="card-actions user-transfer"><Select ariaLabel={`${user.email} 目标 Tenant`} value={targets[user.user_id] || ''} onChange={value => setTargets(current => ({ ...current, [user.user_id]: value }))} options={[{ value: '', label: '选择 Tenant' }, ...tenants.map(tenant => ({ value: tenant.tenant_id, label: tenant.name }))]} /><Select ariaLabel={`${user.email} Tenant 角色`} value={roles[user.user_id] || user.membership?.role || 'operator'} onChange={value => setRoles(current => ({ ...current, [user.user_id]: value }))} options={['admin', 'operator', 'viewer'].map(value => ({ value, label: value }))} /><button className="action" onClick={() => void transfer(user)}>{user.membership ? '转移' : '分配'}</button></div>}<div className="card-actions user-lifecycle"><button className="action" onClick={() => void toggleStatus(user)}>{user.status === 'active' ? '停用' : '启用'}</button><button className="action" onClick={() => void resetPassword(user)}>重置密码</button></div></td>
+          <td><div className="card-actions">{!isOwner && <button className="action" onClick={() => openAssign(user)}>{user.membership ? '转移' : '分配'}</button>}<button className="action" onClick={() => void toggleStatus(user)}>{user.status === 'active' ? '停用' : '启用'}</button><button className="action" onClick={() => void resetPassword(user)}>重置密码</button></div></td>
         </tr>;
       })}</tbody></table></div>}
     </section>
@@ -110,6 +122,14 @@ export default function UsersPage() {
       <label>邮箱<input aria-label="邮箱" type="email" value={email} onChange={event => setEmail(event.target.value)} required /></label>
       <label>显示名<input aria-label="显示名" value={displayName} onChange={event => setDisplayName(event.target.value)} required /></label>
       <div className="modal-actions"><button type="button" className="button" onClick={() => setCreateOpen(false)}>取消</button><button className="button primary" disabled={submitting}>{submitting ? '创建中…' : '创建账号'}</button></div>
+    </Modal>}
+    {assignUser && <Modal titleId="assign-user-title" title={assignUser.membership ? '转移 Tenant' : '分配 Tenant'} onClose={() => setAssignUser(null)} onSubmit={submitAssign}>
+      <p className="modal-description">{assignUser.display_name}（{assignUser.email}）{assignUser.membership ? `当前归属：${assignUser.membership.name}` : '当前未分配'}</p>
+      <label>目标 Tenant<Select ariaLabel="目标 Tenant" value={assignTenantId} onChange={setAssignTenantId} options={[{ value: '', label: '选择 Tenant' }, ...tenants.map(tenant => ({ value: tenant.tenant_id, label: tenant.name }))]} /></label>
+      <label>Tenant 角色<Select ariaLabel="Tenant 角色" value={assignRole} onChange={setAssignRole} options={['admin', 'operator', 'viewer'].map(value => ({ value, label: value }))} /></label>
+      <p className="modal-description">Robot、任务、API 凭据不会随账号转移；该账号的旧会话将失效，需要重新登录。</p>
+      {assignError && <div className="alert error" role="alert">{assignError}</div>}
+      <div className="modal-actions"><button type="button" className="button" onClick={() => setAssignUser(null)}>取消</button><button className="button primary" disabled={assigning}>{assigning ? '提交中…' : assignUser.membership ? '确认转移' : '确认分配'}</button></div>
     </Modal>}
     {passwordResult && <Modal titleId="password-result-title" title="请保存密码" onClose={() => setPasswordResult(null)}><p className="modal-description">{passwordResult.title}</p><p><strong className="mono" style={{ fontSize: 18, userSelect: 'all' }}>{passwordResult.password}</strong></p><p className="modal-description">此密码只显示这一次。分配或转移账号后，旧会话将全部失效。</p><div className="modal-actions"><button className="button primary" onClick={() => { navigator.clipboard?.writeText(passwordResult.password); }}>复制密码</button><button className="button" onClick={() => setPasswordResult(null)}>关闭</button></div></Modal>}
   </div>;

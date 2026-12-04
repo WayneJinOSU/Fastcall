@@ -1,6 +1,7 @@
 .tenant-switch { display: flex; align-items: center; gap: 8px; color: #667085; font-size: 11px; }
-.tenant-switch select { width: auto; min-width: 140px; max-width: 220px; height: 32px; padding: 0 8px; color: #344054; background: #fff; border: 1px solid #d9dfe7; border-radius: 6px; font-size: 11px; outline: none; }
-.tenant-switch select:focus { border-color: #84adff; box-shadow: 0 0 0 3px rgba(82,139,255,.12); }
+.tenant-switch .ui-select { width: auto; min-width: 140px; max-width: 220px; }
+.tenant-switch .ui-select-trigger { height: 32px; border-color: #d9dfe7; font-size: 11px; }
+.tenant-switch .ui-select-list { right: 0; left: auto; }
 .tenant-current { display: flex; align-items: center; gap: 8px; color: #667085; font-size: 11px; }
 .tenant-current strong { color: #344054; font-weight: 600; }
 .sidebar-foot > div { min-width: 0; }
@@ -9,5 +10,5 @@
 .tenant-page .data-table td { overflow-wrap: anywhere; }
 @media (max-width: 800px) {
   .tenant-context-label { display: none; }
-  .tenant-switch select { min-width: 110px; max-width: 150px; }
+  .tenant-switch .ui-select { min-width: 110px; max-width: 150px; }
 }

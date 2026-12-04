@@ -25,7 +25,7 @@ describe('AppShell', () => {
     expect(topbarLink).toHaveAttribute('href', '/apps');
   });
 
-  it('shows organization navigation only to owner and handles tenant switching', () => {
+  it('shows organization navigation only to owner and handles tenant switching', async () => {
     const onSwitch = vi.fn();
     const tenants = [
       { tenant_id: 'tenant-a', code: 'a', name: 'Tenant A', status: 'active' },
@@ -36,7 +36,8 @@ describe('AppShell', () => {
     expect(nav.getByRole('link', { name: 'Tenant' })).toBeInTheDocument();
     expect(nav.getByRole('link', { name: '全局账号' })).toBeInTheDocument();
     expect(nav.getByRole('link', { name: 'SIP 线路' })).toBeInTheDocument();
-    fireEvent.change(screen.getByRole('combobox', { name: '当前团队' }), { target: { value: 'tenant-b' } });
+    fireEvent.click(screen.getByRole('button', { name: '当前团队' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Tenant B' }));
     expect(onSwitch).toHaveBeenCalledWith('tenant-b');
   });
 
@@ -48,7 +49,7 @@ describe('AppShell', () => {
     expect(nav.queryByRole('link', { name: 'Tenant' })).not.toBeInTheDocument();
     expect(nav.queryByRole('link', { name: '全局账号' })).not.toBeInTheDocument();
     expect(nav.queryByRole('link', { name: 'SIP 线路' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('combobox', { name: '当前团队' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '当前团队' })).not.toBeInTheDocument();
     expect(screen.getByText('Tenant A')).toBeInTheDocument();
   });
 
