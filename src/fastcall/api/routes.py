@@ -2,6 +2,7 @@ from fastapi import FastAPI
 
 from fastcall.api import health, management, resolve
 from fastcall.api.console import agent_reports as console_agent_reports
+from fastcall.api.console import callbacks as console_callbacks
 from fastcall.api.console import credentials as console_credentials
 from fastcall.api.console import trunks as console_trunks
 from fastcall.api.console import outbound as console_outbound
@@ -19,6 +20,7 @@ def register_routes(app: FastAPI):
     app.include_router(console.router)
     app.include_router(console_users.router)
     app.include_router(console_credentials.router)
+    app.include_router(console_callbacks.router)
     app.include_router(console_trunks.router)
     app.include_router(voice_test.router)
     app.include_router(console_outbound.router)

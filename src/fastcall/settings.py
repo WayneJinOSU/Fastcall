@@ -18,16 +18,6 @@ def _env_bool(name, default):
     raise RuntimeError(f"{name} must be a boolean")
 
 
-def _webhook_secret_refs():
-    raw = os.getenv("FASTCALL_WEBHOOK_SECRETS_JSON", "").strip()
-    if not raw:
-        return ()
-    values = json.loads(raw)
-    if not isinstance(values, dict):
-        raise RuntimeError("FASTCALL_WEBHOOK_SECRETS_JSON must be a JSON object")
-    return tuple(values)
-
-
 @dataclass(frozen=True)
 class Settings:
     app_env: str
@@ -50,7 +40,6 @@ class Settings:
     tenant_rbac_enabled: bool = False
     tenant_creation_mode: str = "disabled"
     tenant_allowlist: tuple[str, ...] = ()
-    webhook_secret_refs: tuple[str, ...] = ()
 
     @classmethod
     def from_env(cls):
@@ -86,7 +75,6 @@ class Settings:
             tenant_allowlist=tuple(filter(None, (
                 value.strip() for value in os.getenv("FASTCALL_TENANT_ALLOWLIST", "").split(",")
             ))),
-            webhook_secret_refs=_webhook_secret_refs(),
         )
 
     def validate(self):

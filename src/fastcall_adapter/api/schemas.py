@@ -20,6 +20,10 @@ class ReviewRequest(RequestModel):
 class CallAnalysisRequest(RequestModel):
     business_result: str | None = Field(default=None, max_length=255)
     analysis: dict = Field(default_factory=dict)
+    claim_generation: int = Field(ge=1)
+    analysis_id: str = Field(min_length=1, max_length=64)
+    version: int = Field(default=1, ge=1)
+    has_valid_dialogue: bool = True
 
 
 class AgentSessionEventRequest(RequestModel):

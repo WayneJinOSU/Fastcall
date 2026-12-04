@@ -162,6 +162,8 @@ class AgentSessionUseCase:
                     if detail and ("business_result" in detail or "analysis" in detail):
                         SaveCallAnalysisUseCase(self.uow, self.clock).execute(
                             call_id, detail.get("business_result"), detail.get("analysis", {}),
+                            claim_generation=generation, analysis_id=event_id,
+                            has_valid_dialogue=not bool(detail.get("voicemail")),
                             commit=False,
                         )
                     self.uow.commit()
@@ -170,6 +172,8 @@ class AgentSessionUseCase:
                 if detail and ("business_result" in detail or "analysis" in detail):
                     SaveCallAnalysisUseCase(self.uow, self.clock).execute(
                         call_id, detail.get("business_result"), detail.get("analysis", {}),
+                        claim_generation=generation, analysis_id=event_id,
+                        has_valid_dialogue=not voicemail,
                         commit=False,
                     )
                 FinalizeCallUseCase(self.uow, self.clock).execute(

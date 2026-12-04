@@ -412,7 +412,10 @@ class SqlAlchemyWebhookDeliveryRepository:
         except IntegrityError:
             existing = self.session.execute(
                 select(WebhookDeliveryModel)
-                .where(WebhookDeliveryModel.event_id == record.event_id)
+                .where(
+                    WebhookDeliveryModel.endpoint_id == record.endpoint_id,
+                    WebhookDeliveryModel.event_id == record.event_id,
+                )
                 .with_for_update()
             ).scalar_one_or_none()
             if existing is None:

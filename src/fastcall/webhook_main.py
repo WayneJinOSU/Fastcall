@@ -7,6 +7,7 @@ from fastcall.application.webhooks import WebhookWorker, result_changed_events_e
 from fastcall.infrastructure.database import Database
 from fastcall.infrastructure.unit_of_work import SqlAlchemyUnitOfWork
 from fastcall.infrastructure.webhooks.security import CallbackPolicy, SecureWebhookSender
+from fastcall.infrastructure.security import secret_codec_from_env
 from fastcall.settings import Settings
 
 
@@ -29,7 +30,7 @@ async def run_webhook_worker():
     worker = WebhookWorker(
         lambda: SqlAlchemyUnitOfWork(database.session_factory()),
         SecureWebhookSender(policy),
-        WebhookWorker.secrets_from_env(),
+        secret_codec_from_env(),
         result_changed_enabled=result_changed_events_enabled,
         require_tenant_credentials=settings.tenant_rbac_enabled,
     )

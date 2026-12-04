@@ -118,7 +118,6 @@ async def create_task(
     max_concurrent_calls: int = Form(10, ge=1, le=10000),
     calls_per_minute: int = Form(30, ge=1, le=10000),
     retry_policy: str = Form('{"max_retries": 0, "retry_intervals_sec": [], "retry_on": []}'),
-    callback_url: str | None = Form(None, max_length=2048),
     file: UploadFile = File(...),
     uow=Depends(get_uow),
     codec=Depends(get_secret_codec),
@@ -128,11 +127,6 @@ async def create_task(
     name = name.strip()
     if not name:
         raise RobotConfigError("CONFIG_VALIDATION_FAILED", "任务名称不能为空")
-    if callback_url:
-        raise RobotConfigError(
-            "CONFIG_VALIDATION_FAILED",
-            "控制台创建暂不支持回调 URL，请通过 OpenAPI 配置（含密钥引用）",
-        )
     content = await _read_upload(file)
     rows = parse_contact_file(file.filename, content)
     preview = validate_contact_rows(rows, variables, default_country_code)
@@ -167,7 +161,6 @@ async def create_task(
         "max_concurrent_calls": max_concurrent_calls,
         "calls_per_minute": calls_per_minute,
         "retry_policy": retry,
-        "callback_url": callback_url or None,
     }
     tasks = _tasks(uow, codec, request, session.scope)
     customer_task_id = f"console-{uuid.uuid4().hex}"
@@ -182,7 +175,7 @@ async def create_task(
     task, result = tasks.create_with_contacts(
         customer_task_id, data, items, created_by=session.actor, variable_definitions=variables
     )
-    view = {key: value for key, value in task.items() if key != "callback_secret_ref"}
+    view = dict(task)
     view["imported_contacts"] = len(result["accepted_contacts"])
     view["duplicate_contacts"] = result["duplicate_contacts"]
     return view

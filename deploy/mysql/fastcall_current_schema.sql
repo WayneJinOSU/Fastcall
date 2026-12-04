@@ -76,14 +76,30 @@ CREATE TABLE IF NOT EXISTS `api_credential` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS `webhook_credential` (
+  `tenant_id` varchar(40) NOT NULL,
+  `secret_ciphertext` blob NOT NULL,
+  `key_version` varchar(64) NOT NULL,
+  `secret_set_at` datetime NOT NULL,
+  PRIMARY KEY (`tenant_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS `webhook_endpoint` (
   `id` varchar(40) NOT NULL,
   `tenant_id` varchar(40) NOT NULL,
-  `secret_ref` varchar(255) NOT NULL,
+  `url` varchar(2048) NOT NULL,
   `status` varchar(16) NOT NULL,
   `created_at` datetime NOT NULL,
   `updated_at` datetime NOT NULL,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_webhook_credential_ref` (`secret_ref`)
+  KEY `ix_webhook_endpoint_tenant` (`tenant_id`,`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS `webhook_test_rate` (
+  `tenant_id` varchar(40) NOT NULL,
+  `window_started_at` datetime NOT NULL,
+  `window_count` int NOT NULL,
+  `last_test_at` datetime NOT NULL,
+  PRIMARY KEY (`tenant_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS `robot_app` (
@@ -172,8 +188,6 @@ CREATE TABLE IF NOT EXISTS `outbound_task` (
   `next_dial_at` datetime DEFAULT NULL,
   `last_dispatched_at` datetime DEFAULT NULL,
   `retry_policy_json` json NOT NULL,
-  `callback_url` varchar(2048) DEFAULT NULL,
-  `callback_secret_ref` varchar(255) DEFAULT NULL,
   `state_version` bigint NOT NULL,
   `result_revision` bigint NOT NULL,
   `last_error_code` varchar(64) DEFAULT NULL,
@@ -353,7 +367,12 @@ CREATE TABLE IF NOT EXISTS `webhook_delivery` (
   `contact_id` varchar(40) DEFAULT NULL,
   `call_id` varchar(40) DEFAULT NULL,
   `event_type` varchar(64) NOT NULL,
+  `endpoint_id` varchar(40) NOT NULL,
   `endpoint_url` varchar(2048) NOT NULL,
+  `waiting_analysis` tinyint(1) NOT NULL DEFAULT 0,
+  `analysis_wait_until` datetime DEFAULT NULL,
+  `analysis_ready_at` datetime DEFAULT NULL,
+  `analysis_status` varchar(16) NOT NULL DEFAULT 'not_applicable',
   `payload_json` json NOT NULL,
   `status` varchar(32) NOT NULL,
   `delivery_owner` varchar(64) DEFAULT NULL,
@@ -365,8 +384,8 @@ CREATE TABLE IF NOT EXISTS `webhook_delivery` (
   `delivered_at` datetime DEFAULT NULL,
   `created_at` datetime NOT NULL,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_webhook_event_id` (`event_id`),
-  UNIQUE KEY `uq_webhook_aggregate_revision` (`event_type`,`aggregate_type`,`aggregate_id`,`aggregate_revision`),
+  UNIQUE KEY `uq_webhook_endpoint_event` (`endpoint_id`,`event_id`),
+  UNIQUE KEY `uq_webhook_endpoint_aggregate` (`endpoint_id`,`event_type`,`aggregate_type`,`aggregate_id`,`aggregate_revision`),
   KEY `contact_id` (`contact_id`),
   KEY `call_id` (`call_id`),
   KEY `ix_webhook_delivery_due` (`status`,`next_delivery_at`),
@@ -374,7 +393,8 @@ CREATE TABLE IF NOT EXISTS `webhook_delivery` (
   KEY `ix_webhook_delivery_task` (`task_id`,`created_at`),
   CONSTRAINT `webhook_delivery_ibfk_1` FOREIGN KEY (`task_id`) REFERENCES `outbound_task` (`id`),
   CONSTRAINT `webhook_delivery_ibfk_2` FOREIGN KEY (`contact_id`) REFERENCES `task_contact` (`id`),
-  CONSTRAINT `webhook_delivery_ibfk_3` FOREIGN KEY (`call_id`) REFERENCES `outbound_call` (`id`)
+  CONSTRAINT `webhook_delivery_ibfk_3` FOREIGN KEY (`call_id`) REFERENCES `outbound_call` (`id`),
+  CONSTRAINT `delivery_endpoint_fk` FOREIGN KEY (`endpoint_id`) REFERENCES `webhook_endpoint` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS `sip_trunk` (
@@ -476,6 +496,9 @@ CREATE TABLE IF NOT EXISTS `outbound_call_analysis` (
   `call_id` varchar(40) NOT NULL,
   `business_result` varchar(255) DEFAULT NULL,
   `analysis_json` json NOT NULL,
+  `analysis_id` varchar(64) NOT NULL DEFAULT '',
+  `version` bigint NOT NULL DEFAULT 1,
+  `claim_generation` bigint NOT NULL DEFAULT 0,
   `created_at` datetime NOT NULL,
   `updated_at` datetime NOT NULL,
   PRIMARY KEY (`id`),

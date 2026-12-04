@@ -175,6 +175,11 @@ async def _build_collection_note(
             result=final_payload,
             success=local_success,
         )
+        try:
+            from collection_agents.services.analysis_push import push_analysis_to_fastcall
+            await push_analysis_to_fastcall(call_data, final_payload)
+        except Exception as exc:
+            logging.exception("Analysis push to Fastcall failed: %s", exc)
 
     return final_payload
 

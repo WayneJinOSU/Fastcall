@@ -119,7 +119,6 @@ class ConsoleOutboundApiTests(unittest.TestCase):
                 "retry_policy": {
                     "max_retries": 1, "retry_intervals_sec": [60], "retry_on": ["NO_ANSWER"]
                 },
-                "callback_url": "https://example.test/callback", "callback_secret_ref": "crm",
             },
         )
         self.assertEqual(response.status_code, 200, response.text)
@@ -222,7 +221,7 @@ class ConsoleOutboundApiTests(unittest.TestCase):
         self.assertEqual(created.status_code, 201, created.text)
         self.assertEqual(created.json()["imported_contacts"], 1)
 
-    def test_console_create_rejects_invalid_timezone_and_callback(self):
+    def test_console_create_rejects_invalid_timezone(self):
         content = "phone,user_name\n+12025550101,Alice\n".encode()
         for bad_timezone in ("Not/AZone", "Asia//Shanghai"):
             created = self.client.post(
@@ -237,17 +236,6 @@ class ConsoleOutboundApiTests(unittest.TestCase):
             self.assertEqual(created.status_code, 422, f"{bad_timezone}: {created.text}")
             self.assertEqual(created.json()["error"]["code"], "INVALID_TIMEZONE")
 
-        created = self.client.post(
-            "/console/api/v1/outbound-tasks",
-            headers=self.write,
-            data={
-                "name": "Campaign", "robot_code": "example-standard-en",
-                "callback_url": "https://example.test/cb",
-            },
-            files={"file": ("contacts.csv", content, "text/csv")},
-        )
-        self.assertEqual(created.status_code, 422, created.text)
-        self.assertIn("回调", created.json()["error"]["message"])
 
     def test_console_create_rejects_blank_name(self):
         content = "phone,user_name\n+12025550101,Alice\n".encode()

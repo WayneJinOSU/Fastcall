@@ -46,8 +46,6 @@ class OutboundTaskModel(Base):
     next_dial_at = Column(DateTime(6), nullable=True)
     last_dispatched_at = Column(DateTime(6), nullable=True)
     retry_policy_json = Column(JSON(), nullable=False)
-    callback_url = Column(String(2048), nullable=True)
-    callback_secret_ref = Column(String(255), nullable=True)
     state_version = Column(BigInteger(), nullable=False)
     result_revision = Column(BigInteger(), nullable=False)
     last_error_code = Column(String(64), nullable=True)
@@ -213,13 +211,27 @@ class CallBlacklistModel(Base):
     created_at = Column(DateTime(6), nullable=False)
 
 
+class WebhookEndpointModel(Base):
+    __tablename__ = "webhook_endpoint"
+    __table_args__ = (
+        Index("ix_webhook_endpoint_tenant", "tenant_id", "status"),
+    )
+
+    id = Column(String(40), primary_key=True)
+    tenant_id = Column(String(40), nullable=False)
+    url = Column(String(2048), nullable=False)
+    status = Column(String(16), nullable=False)
+    created_at = Column(DateTime(6), nullable=False)
+    updated_at = Column(DateTime(6), nullable=False)
+
+
 class WebhookDeliveryModel(Base):
     __tablename__ = "webhook_delivery"
     __table_args__ = (
-        UniqueConstraint("event_id", name="uq_webhook_event_id"),
+        UniqueConstraint("endpoint_id", "event_id", name="uq_webhook_endpoint_event"),
         UniqueConstraint(
-            "event_type", "aggregate_type", "aggregate_id", "aggregate_revision",
-            name="uq_webhook_aggregate_revision",
+            "endpoint_id", "event_type", "aggregate_type", "aggregate_id", "aggregate_revision",
+            name="uq_webhook_endpoint_aggregate",
         ),
         Index("ix_webhook_delivery_due", "status", "next_delivery_at"),
         Index("ix_webhook_delivery_lease", "delivery_owner", "delivery_lease_until"),
@@ -237,7 +249,12 @@ class WebhookDeliveryModel(Base):
     contact_id = Column(String(40), ForeignKey("task_contact.id"), nullable=True)
     call_id = Column(String(40), ForeignKey("outbound_call.id"), nullable=True)
     event_type = Column(String(64), nullable=False)
+    endpoint_id = Column(String(40), ForeignKey("webhook_endpoint.id"), nullable=False)
     endpoint_url = Column(String(2048), nullable=False)
+    waiting_analysis = Column(Boolean(), nullable=False, default=False)
+    analysis_wait_until = Column(DateTime(6), nullable=True)
+    analysis_ready_at = Column(DateTime(6), nullable=True)
+    analysis_status = Column(String(16), nullable=False, default="not_applicable")
     payload_json = Column(JSON(), nullable=False)
     status = Column(String(32), nullable=False)
     delivery_owner = Column(String(64), nullable=True)
@@ -259,6 +276,9 @@ class CallAnalysisModel(Base):
     )
     business_result = Column(String(255), nullable=True)
     analysis_json = Column(JSON(), nullable=False)
+    analysis_id = Column(String(64), nullable=False, default="")
+    version = Column(BigInteger(), nullable=False, default=1)
+    claim_generation = Column(BigInteger(), nullable=False, default=0)
     created_at = Column(DateTime(6), nullable=False)
     updated_at = Column(DateTime(6), nullable=False)
 

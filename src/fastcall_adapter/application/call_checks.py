@@ -5,6 +5,7 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+from fastcall_core.application.webhook_events import enqueue_event
 from fastcall_core.application.call_results import FinalizeCallUseCase
 from fastcall_core.application.dto import isoformat, new_id, utcnow
 from fastcall_core.application.outbound_ports import CallEventRecord, WebhookDeliveryRecord
@@ -117,7 +118,7 @@ class CallCheckUseCase:
         task = result["task"]
         if (
             self.uow.result_changed_enabled()
-            and not result["contact_first_terminal"] and task.callback_url
+            and not result["contact_first_terminal"]
         ):
             history = self.uow.results.call_history(contact.id)
             payload = {
@@ -128,17 +129,12 @@ class CallCheckUseCase:
                 **history, "call_id": call_id, "reason": request["note"],
                 "evidence_ref": request["evidence_ref"], "changed_at": isoformat(now),
             }
-            self.uow.webhook_deliveries.enqueue(WebhookDeliveryRecord(
-                id=new_id("wh"),
-                organization_id=task.organization_id, tenant_id=task.tenant_id,
+            enqueue_event(
+                self.uow, task, event_type="contact.result_changed",
                 event_id=f"contact.result_changed:{contact.id}:{contact.result_revision}",
                 aggregate_type="contact", aggregate_id=contact.id,
-                aggregate_revision=contact.result_revision, task_id=task.id,
-                contact_id=contact.id, call_id=call_id, event_type="contact.result_changed",
-                endpoint_url=task.callback_url, payload_json=payload, status="pending",
-                delivery_owner=None, delivery_lease_until=None, attempt_count=0,
-                next_delivery_at=now, last_http_status=None, last_error=None,
-                delivered_at=None, created_at=now,
-            ))
+                aggregate_revision=contact.result_revision,
+                contact_id=contact.id, call_id=call_id, payload=payload, now=now,
+            )
         self.uow.commit()
         return call_view(result["call"])

@@ -3,7 +3,15 @@ import logging
 import os
 import uuid
 
+from sqlalchemy import select
+
+from fastcall.application.callback_admin import webhook_secret_aad
 from fastcall_core.application.dto import utcnow
+from fastcall_core.infrastructure.outbound_orm import (
+    CallAnalysisModel,
+    WebhookDeliveryModel,
+    WebhookEndpointModel,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -14,29 +22,33 @@ def result_changed_events_enabled():
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def analysis_projection(model):
+    data = model.analysis_json or {}
+    projection = {}
+    for key in ("tags", "summary", "analyzed_at"):
+        value = data.get(key)
+        if value is not None:
+            projection[key] = value
+    if model.business_result:
+        projection["business_result"] = model.business_result
+    return projection
+
+
 class WebhookWorker:
     def __init__(
-        self, uow_factory, sender, secrets, *, max_attempts=10,
+        self, uow_factory, sender, secret_codec, *, max_attempts=10,
         poll_interval_sec=1, clock=utcnow, owner=None, result_changed_enabled=None,
         require_tenant_credentials=False,
     ):
         self.uow_factory = uow_factory
         self.sender = sender
-        self.secrets = secrets
+        self.secret_codec = secret_codec
         self.max_attempts = max_attempts
         self.poll_interval_sec = poll_interval_sec
         self.clock = clock
         self.owner = owner or uuid.uuid4().hex
         self.result_changed_enabled = result_changed_enabled or result_changed_events_enabled
         self.require_tenant_credentials = require_tenant_credentials
-
-    @classmethod
-    def secrets_from_env(cls):
-        import json
-        value = json.loads(os.getenv("FASTCALL_WEBHOOK_SECRETS_JSON", "{}"))
-        if not isinstance(value, dict):
-            raise RuntimeError("FASTCALL_WEBHOOK_SECRETS_JSON must be an object")
-        return value
 
     async def run_once(self):
         uow = self.uow_factory()
@@ -52,6 +64,7 @@ class WebhookWorker:
         for delivery in deliveries:
             outcome_uow = self.uow_factory()
             try:
+                delivery = outcome_uow.session.get(WebhookDeliveryModel, delivery.id)
                 task = outcome_uow.tasks.get(delivery.task_id)
                 if (
                     task is None
@@ -59,21 +72,20 @@ class WebhookWorker:
                     or task.tenant_id != delivery.tenant_id
                 ):
                     raise RuntimeError("Webhook delivery ownership mismatch")
-                if self.require_tenant_credentials:
-                    credential = outcome_uow.credentials.get_webhook_by_ref(
-                        task.callback_secret_ref or ""
-                    )
-                    if (
-                        credential is None
-                        or credential.status != "active"
-                        or credential.tenant_id != task.tenant_id
-                    ):
-                        raise RuntimeError("Webhook credential ownership mismatch")
-                secret = self.secrets.get(task.callback_secret_ref or "")
-                if not secret:
-                    raise RuntimeError("Webhook secret reference is unavailable")
+                endpoint = outcome_uow.session.get(WebhookEndpointModel, delivery.endpoint_id)
+                if endpoint is None or endpoint.status != "active":
+                    delivery.status = "cancelled"
+                    delivery.delivery_owner = None
+                    delivery.delivery_lease_until = None
+                    outcome_uow.commit()
+                    results.append((delivery.id, "cancelled"))
+                    continue
+                if delivery.waiting_analysis and delivery.attempt_count == 1:
+                    self._freeze_payload(outcome_uow, delivery)
+                secret = self._secret(outcome_uow, delivery.tenant_id)
                 status = await self.sender.send(
-                    delivery.endpoint_url, delivery.payload_json, delivery.event_id, secret
+                    delivery.endpoint_url, delivery.payload_json, delivery.event_id,
+                    secret, event_type=delivery.event_type,
                 )
                 if 200 <= status < 300:
                     outcome_uow.webhook_worker.mark_delivered(
@@ -103,6 +115,36 @@ class WebhookWorker:
             finally:
                 outcome_uow.close()
         return results
+
+    def _secret(self, uow, tenant_id):
+        record = uow.callbacks.get_secret(tenant_id)
+        if record is None:
+            raise RuntimeError("Webhook secret is unavailable")
+        return self.secret_codec.decrypt(
+            record.secret_ciphertext, record.key_version,
+            aad=webhook_secret_aad(tenant_id),
+        )
+
+    @staticmethod
+    def _freeze_payload(uow, delivery):
+        analysis = None
+        if delivery.call_id:
+            analysis = uow.session.execute(
+                select(CallAnalysisModel).where(
+                    CallAnalysisModel.call_id == delivery.call_id
+                )
+            ).scalar_one_or_none()
+        if analysis is not None:
+            delivery.payload_json = {
+                **delivery.payload_json, "analysis": analysis_projection(analysis)
+            }
+            delivery.analysis_status = "ready"
+            if delivery.analysis_ready_at is None:
+                delivery.analysis_ready_at = utcnow()
+        else:
+            delivery.analysis_status = "timed_out"
+        delivery.waiting_analysis = False
+        uow.session.flush()
 
     async def run(self, stop_event=None):
         stop_event = stop_event or asyncio.Event()

@@ -12,6 +12,7 @@ from fastcall_adapter.application.media import AdapterMediaRuntime
 from fastcall_adapter.application.telephony_events import FreeSwitchEventService
 from fastcall_core.infrastructure.orm import Base, RobotAppModel, RobotAppVersionModel
 from fastcall_core.infrastructure.outbound_orm import (
+    WebhookEndpointModel,
     CallAnalysisModel,
     OutboundCallModel,
     WebhookDeliveryModel,
@@ -42,7 +43,10 @@ class AgentSessionTests(unittest.TestCase):
             created_by="test", created_at=NOW,
         ))
         task = task_record()
-        task.callback_url = "https://example.test/callback"
+        self.uow.session.add(WebhookEndpointModel(
+            id="ep_1", tenant_id="tenant_default", url="https://example.test/callback",
+            status="active", created_at=NOW, updated_at=NOW,
+        ))
         self.uow.tasks.add(task)
         contact = contact_record()
         contact.phone_ciphertext = self.codec.encrypt("+15550000001")

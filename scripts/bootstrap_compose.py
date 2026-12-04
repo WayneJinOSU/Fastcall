@@ -402,8 +402,6 @@ def main():
     else:
         generated_password = secrets.token_urlsafe(18)
         result["FASTCALL_CONSOLE_ADMIN_PASSWORD_HASH"] = password_hash(generated_password)
-    webhook_secrets = json.loads(source.get("FASTCALL_WEBHOOK_SECRETS_JSON", "{}"))
-    result["FASTCALL_WEBHOOK_SECRETS_JSON"] = json.dumps(webhook_secrets, separators=(",", ":"))
 
     ensure_tls(result["FREESWITCH_DOMAIN"])
     lines = []

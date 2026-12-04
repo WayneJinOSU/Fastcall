@@ -1,5 +1,5 @@
-from fastcall_core.application.dto import isoformat, new_id, utcnow
-from fastcall_core.application.outbound_ports import WebhookDeliveryRecord
+from fastcall_core.application.dto import isoformat, utcnow
+from fastcall_core.application.webhook_events import enqueue_event
 from fastcall_core.domain.calling_windows import next_calling_window
 from fastcall_core.domain.errors import RobotConfigError
 from fastcall_core.domain.outbound_tasks import TaskStatus
@@ -51,22 +51,16 @@ class CompleteTaskUseCase:
         if self.uow.results.count_unfinished_contacts(task.id) != 0:
             return None
         task = self.uow.results.complete_task(task, now)
-        if task.callback_url:
-            self.uow.webhook_deliveries.enqueue(WebhookDeliveryRecord(
-                id=new_id("wh"),
-                organization_id=task.organization_id, tenant_id=task.tenant_id,
-                event_id=f"task.completed:{task.id}:{task.result_revision}",
-                aggregate_type="task", aggregate_id=task.id,
-                aggregate_revision=task.result_revision, task_id=task.id,
-                contact_id=None, call_id=None, event_type="task.completed",
-                endpoint_url=task.callback_url,
-                payload_json=_task_event_payload(
-                    task, self.uow.results.contact_status_counts(task.id)
-                ),
-                status="pending", delivery_owner=None, delivery_lease_until=None,
-                attempt_count=0, next_delivery_at=now, last_http_status=None,
-                last_error=None, delivered_at=None, created_at=now,
-            ))
+        enqueue_event(
+            self.uow, task, event_type="task.completed",
+            event_id=f"task.completed:{task.id}:{task.result_revision}",
+            aggregate_type="task", aggregate_id=task.id,
+            aggregate_revision=task.result_revision,
+            payload=_task_event_payload(
+                task, self.uow.results.contact_status_counts(task.id)
+            ),
+            now=now,
+        )
         if commit:
             self.uow.commit()
         return task
@@ -108,36 +102,22 @@ class FinalizeCallUseCase:
         result["call_history"] = self.uow.results.call_history(result["contact"].id)
         task = result["task"]
         contact = result["contact"]
-        if result["contact_first_terminal"] and task.callback_url:
+        if result["contact_first_terminal"]:
             revision = contact.result_revision
-            self.uow.webhook_deliveries.enqueue(WebhookDeliveryRecord(
-                id=new_id("wh"),
-                organization_id=task.organization_id, tenant_id=task.tenant_id,
+            enqueue_event(
+                self.uow, task, event_type="contact.completed",
                 event_id=f"contact.completed:{contact.id}:{revision}",
-                aggregate_type="contact",
-                aggregate_id=contact.id,
+                aggregate_type="contact", aggregate_id=contact.id,
                 aggregate_revision=revision,
-                task_id=task.id,
-                contact_id=contact.id,
-                call_id=result["call"].id,
-                event_type="contact.completed",
-                endpoint_url=task.callback_url,
-                payload_json=_contact_event_payload(result),
-                status="pending",
-                delivery_owner=None,
-                delivery_lease_until=None,
-                attempt_count=0,
-                next_delivery_at=now,
-                last_http_status=None,
-                last_error=None,
-                delivered_at=None,
-                created_at=now,
-            ))
+                contact_id=contact.id, call_id=result["call"].id,
+                payload=_contact_event_payload(result), now=now,
+                wait_for_analysis=result["call"].answered_at is not None,
+            )
         if (
             self.uow.result_changed_enabled()
             and revision_event and not result["contact_first_terminal"]
             and contact.status in ("succeeded", "failed", "unknown", "cancelled")
-            and previous_result != contact.final_result_code and task.callback_url
+            and previous_result != contact.final_result_code
         ):
             payload = _contact_event_payload(result)
             payload.update({
@@ -146,18 +126,14 @@ class FinalizeCallUseCase:
                 "evidence_ref": options.get("review_evidence_ref"),
                 "changed_at": isoformat(now),
             })
-            self.uow.webhook_deliveries.enqueue(WebhookDeliveryRecord(
-                id=new_id("wh"),
-                organization_id=task.organization_id, tenant_id=task.tenant_id,
+            enqueue_event(
+                self.uow, task, event_type="contact.result_changed",
                 event_id=f"contact.result_changed:{contact.id}:{contact.result_revision}",
                 aggregate_type="contact", aggregate_id=contact.id,
-                aggregate_revision=contact.result_revision, task_id=task.id,
+                aggregate_revision=contact.result_revision,
                 contact_id=contact.id, call_id=result["call"].id,
-                event_type="contact.result_changed", endpoint_url=task.callback_url,
-                payload_json=payload, status="pending", delivery_owner=None,
-                delivery_lease_until=None, attempt_count=0, next_delivery_at=now,
-                last_http_status=None, last_error=None, delivered_at=None, created_at=now,
-            ))
+                payload=payload, now=now,
+            )
         completed = CompleteTaskUseCase(self.uow, self.clock).execute(
             task.id, now=now, commit=False
         )

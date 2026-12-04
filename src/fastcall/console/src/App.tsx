@@ -11,6 +11,7 @@ import TaskCreatePage from './features/tasks/TaskCreatePage';
 import UsersPage from './features/users/UsersPage';
 import TaskDetailPage from './features/tasks/TaskDetailPage';
 import CallDetailPage from './features/calls/CallDetailPage';
+import CallbacksPage from './features/callbacks/CallbacksPage';
 import AgentReportsPage from './features/agent-reports/AgentReportsPage';
 import TeamPage from './features/team/TeamPage';
 import TenantListPage from './features/team/TenantListPage';
@@ -110,6 +111,7 @@ export default function App() {
     <Route path="/team" element={<Navigate to={`/tenants/${session.tenant_id}`} replace />} />
     <Route path="/tasks/:taskId" element={<TaskDetailPage />} />
     <Route path="/calls/:callId" element={<CallDetailPage />} />
+    <Route path="/callbacks" element={<CallbacksPage role={session.role} />} />
     <Route path="/reports/agent" element={<AgentReportsPage />} />
     <Route path="/apps" element={<AppListPage />} />
     <Route path="/apps/:appId/edit" element={<AppEditorPage />} />

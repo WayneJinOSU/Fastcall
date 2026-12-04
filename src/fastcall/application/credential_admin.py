@@ -5,7 +5,7 @@ from sqlalchemy.exc import IntegrityError
 from fastcall_core.application.dto import new_id, utcnow
 from fastcall_core.application.records import AuditEntry
 from fastcall_core.domain.errors import RobotConfigError
-from fastcall.infrastructure.tenant_orm import ApiCredentialModel, WebhookCredentialModel
+from fastcall.infrastructure.tenant_orm import ApiCredentialModel
 from fastcall.application.credentials import hash_token
 
 
@@ -88,31 +88,6 @@ class CredentialAdminUseCase:
         self.uow.commit()
         return {"token": token}
 
-    def bind_webhook_secret(self, secret_ref, allowed_refs):
-        if secret_ref not in allowed_refs:
-            raise RobotConfigError(
-                "WEBHOOK_SECRET_UNAVAILABLE", "Webhook secret reference is not deployed"
-            )
-        existing = self.uow.credentials.get_webhook_by_ref(secret_ref)
-        if existing is not None:
-            if existing.tenant_id != self.scope.tenant_id:
-                raise RobotConfigError("WEBHOOK_SECRET_NOT_FOUND", "Webhook secret reference not found")
-            return self._webhook_view(existing)
-        now = self.clock()
-        credential = WebhookCredentialModel(
-            id=new_id("whcred"), tenant_id=self.scope.tenant_id,
-            secret_ref=secret_ref, status="active", created_at=now, updated_at=now,
-        )
-        self.uow.credentials.add_webhook(credential)
-        self.uow.commit()
-        return self._webhook_view(credential)
-
-    def list_webhook_secrets(self):
-        return [
-            self._webhook_view(item)
-            for item in self.uow.credentials.list_webhook(self.scope.tenant_id)
-        ]
-
     def _lock_tenant(self):
         tenant = self.uow.tenants.get_tenant_for_update(self.scope.tenant_id)
         if tenant is None:
@@ -154,15 +129,6 @@ class CredentialAdminUseCase:
             "last_used_at": credential.last_used_at,
             "created_at": credential.created_at,
             "copyable": credential.token_ciphertext is not None,
-        }
-
-    @staticmethod
-    def _webhook_view(credential):
-        return {
-            "credential_id": credential.id,
-            "secret_ref": credential.secret_ref,
-            "status": credential.status,
-            "created_at": credential.created_at,
         }
 
     def _audit(self, actor, action, credential_id):

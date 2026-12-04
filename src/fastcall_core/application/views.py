@@ -23,8 +23,6 @@ def task_view(task, status_counts=None):
         "max_concurrent_calls": task.max_concurrent_calls,
         "calls_per_minute": task.calls_per_minute,
         "retry_policy": task.retry_policy_json,
-        "callback_url": task.callback_url,
-        "callback_secret_ref": task.callback_secret_ref,
         "state_version": task.state_version,
         "result_revision": task.result_revision,
         "last_error_code": task.last_error_code,

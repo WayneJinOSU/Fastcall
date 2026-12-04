@@ -9,7 +9,7 @@ from sqlalchemy.pool import StaticPool
 from fastcall_core.application.call_results import FinalizeCallUseCase
 from fastcall_core.application.dto import utcnow
 from fastcall_core.infrastructure.orm import Base
-from fastcall_core.infrastructure.outbound_orm import WebhookDeliveryModel
+from fastcall_core.infrastructure.outbound_orm import WebhookDeliveryModel, WebhookEndpointModel
 from fastcall.infrastructure.security import PhoneHmac, SecretCodec
 from fastcall.infrastructure.unit_of_work import SqlAlchemyUnitOfWork
 from fastcall.main import create_app
@@ -52,6 +52,11 @@ class OutboundApiTests(unittest.TestCase):
         self.client = TestClient(app)
         seed_uow = SqlAlchemyUnitOfWork(self.sessions())
         seed_primary_credential(seed_uow)
+        seed_uow.session.add(WebhookEndpointModel(
+            id="ep_1", tenant_id="tenant_default", url="https://example.test/callback",
+            status="active", created_at=utcnow(), updated_at=utcnow(),
+        ))
+        seed_uow.commit()
         seed_uow.close()
         self.management = {"Authorization": "Bearer management-token", "X-Actor-Id": "user-1"}
         self.open = {"Authorization": "Bearer management-token"}
@@ -84,7 +89,6 @@ class OutboundApiTests(unittest.TestCase):
             "retry_policy": {
                 "max_retries": 1, "retry_intervals_sec": [60], "retry_on": ["NO_ANSWER"]
             },
-            "callback_url": "https://example.test/callback", "callback_secret_ref": "crm",
         }
 
     def _create_task(self):

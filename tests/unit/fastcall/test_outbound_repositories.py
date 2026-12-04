@@ -13,7 +13,7 @@ from fastcall_core.application.outbound_ports import (
 )
 from fastcall_core.domain.errors import RobotConfigError
 from fastcall_core.infrastructure.orm import Base
-from fastcall_core.infrastructure.outbound_orm import (
+from fastcall_core.infrastructure.outbound_orm import ( WebhookEndpointModel,
     CallBlacklistModel,
     OutboundCallModel,
     OutboundTaskModel,
@@ -50,8 +50,6 @@ def task_record(task_id="task_1", customer_task_id="customer_1"):
         retry_policy_json={
             "max_retries": 1, "retry_intervals_sec": [60], "retry_on": ["NO_ANSWER"]
         },
-        callback_url=None,
-        callback_secret_ref=None,
         state_version=1,
         result_revision=0,
         last_error_code=None,
@@ -211,11 +209,16 @@ class OutboundRepositoryTests(unittest.TestCase):
 
     def test_webhook_deduplication_keeps_original_payload(self):
         self._reserve_call()
+        self.uow.session.add(WebhookEndpointModel(
+            id="ep_1", tenant_id="tenant_default", url="https://example.test/callback",
+            status="active", created_at=NOW, updated_at=NOW,
+        ))
+        self.uow.commit()
         delivery = WebhookDeliveryRecord(
             id="delivery_1", event_id="contact:contact_1:1", aggregate_type="contact",
             aggregate_id="contact_1", aggregate_revision=1, task_id="task_1",
             contact_id="contact_1", call_id="call_1", event_type="contact.completed",
-            endpoint_url="https://example.test/callback", payload_json={"status": "failed"},
+            endpoint_id="ep_1", endpoint_url="https://example.test/callback", payload_json={"status": "failed"},
             status="pending", delivery_owner=None, delivery_lease_until=None,
             attempt_count=0, next_delivery_at=NOW, last_http_status=None,
             last_error=None, delivered_at=None, created_at=NOW,

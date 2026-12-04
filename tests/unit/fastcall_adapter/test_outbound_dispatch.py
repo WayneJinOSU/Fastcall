@@ -21,6 +21,7 @@ from fastcall_core.infrastructure.routing_orm import (
     SipTrunkHealthModel, SipTrunkModel, TenantTrunkGrantModel,
 )
 from fastcall_core.infrastructure.outbound_orm import OutboundCallModel
+from fastcall_core.infrastructure.outbound_orm import WebhookEndpointModel
 from fastcall_core.infrastructure.tenant_orm import TenantModel
 from fastcall_core.infrastructure.crypto import PhoneHmac, SecretCodec
 from fastcall.infrastructure.unit_of_work import SqlAlchemyUnitOfWork
@@ -118,7 +119,10 @@ class DispatchTests(unittest.TestCase):
             await self._service(FakeGateway(fail=True)).dispatch("call_1")
 
         asyncio.run(scenario())
-        self.uow.session.get(OutboundTaskModel, "task_1").callback_url = "https://example.test/callback"
+        self.uow.session.add(WebhookEndpointModel(
+            id="ep_1", tenant_id="tenant_default", url="https://example.test/callback",
+            status="active", created_at=NOW, updated_at=NOW,
+        ))
         call = self.uow.session.get(OutboundCallModel, "call_1")
         call.check_deadline_at = NOW - datetime.timedelta(seconds=1)
         self.uow.commit()
@@ -379,7 +383,10 @@ class DispatchTests(unittest.TestCase):
 
     def test_no_answer_schedules_retry_and_destroy_is_idempotent(self):
         from fastcall_core.infrastructure.outbound_orm import OutboundTaskModel, WebhookDeliveryModel
-        self.uow.session.get(OutboundTaskModel, "task_1").callback_url = "https://example.test/callback"
+        self.uow.session.add(WebhookEndpointModel(
+            id="ep_2", tenant_id="tenant_default", url="https://example.test/callback",
+            status="active", created_at=NOW, updated_at=NOW,
+        ))
         self.uow.commit()
 
         async def scenario():
@@ -412,7 +419,10 @@ class DispatchTests(unittest.TestCase):
 
         asyncio.run(scenario())
         task_model = self.uow.session.get(OutboundTaskModel, "task_1")
-        task_model.callback_url = "https://example.test/callback"
+        self.uow.session.add(WebhookEndpointModel(
+            id="ep_x", tenant_id="tenant_default", url="https://example.test/callback",
+            status="active", created_at=NOW, updated_at=NOW,
+        ))
         call_model = self.uow.session.get(OutboundCallModel, "call_1")
         call_model.check_deadline_at = NOW - datetime.timedelta(seconds=1)
         self.uow.commit()

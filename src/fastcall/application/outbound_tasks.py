@@ -60,22 +60,6 @@ class OutboundTasksUseCase:
         excluded = data.get("excluded_dates", [])
         validate_calling_windows(windows, excluded, data["timezone"])
         retry = RetryPolicy.from_dict(data["retry_policy"]).as_dict()
-        callback = _validate_callback(data.get("callback_url"))
-        callback_secret_ref = data.get("callback_secret_ref")
-        if self.require_webhook_credentials and callback:
-            if not callback_secret_ref:
-                raise RobotConfigError(
-                    "WEBHOOK_SECRET_REQUIRED", "Callback secret reference is required"
-                )
-            webhook_credential = self.uow.credentials.get_webhook_by_ref(callback_secret_ref)
-            if (
-                webhook_credential is None
-                or webhook_credential.status != "active"
-                or webhook_credential.tenant_id != self.scope.tenant_id
-            ):
-                raise RobotConfigError(
-                    "WEBHOOK_SECRET_REF_INVALID", "Callback secret reference is not available"
-                )
         values = {
             "customer_task_id": customer_task_id,
             "name": data["name"],
@@ -89,8 +73,6 @@ class OutboundTasksUseCase:
             "max_concurrent_calls": data["max_concurrent_calls"],
             "calls_per_minute": data["calls_per_minute"],
             "retry_policy_json": retry,
-            "callback_url": callback,
-            "callback_secret_ref": callback_secret_ref,
         }
         existing = self.uow.tasks.get_by_customer_id(
             customer_task_id, self.scope.tenant_id

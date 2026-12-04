@@ -33,6 +33,7 @@ vosk-model-*/
 .pytest_cache/
 .coverage
 coverage/
+artifacts/
 
 # ===== 前端构建 =====
 node_modules/

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Computed, DateTime, Index, LargeBinary, String, UniqueConstraint
+from sqlalchemy import Column, Computed, DateTime, Index, Integer, LargeBinary, String, UniqueConstraint
 
 from fastcall_core.infrastructure.orm import Base
 from fastcall_core.infrastructure.tenant_orm import TenantModel
@@ -73,12 +73,19 @@ class ApiCredentialModel(Base):
     ), nullable=True, unique=True)
 
 
+class WebhookTestRateModel(Base):
+    __tablename__ = "webhook_test_rate"
+
+    tenant_id = Column(String(40), primary_key=True)
+    window_started_at = Column(DateTime(6), nullable=False)
+    window_count = Column(Integer(), nullable=False)
+    last_test_at = Column(DateTime(6), nullable=False)
+
+
 class WebhookCredentialModel(Base):
     __tablename__ = "webhook_credential"
 
-    id = Column(String(40), primary_key=True)
-    tenant_id = Column(String(40), nullable=False)
-    secret_ref = Column(String(255), nullable=False, unique=True)
-    status = Column(String(16), nullable=False)
-    created_at = Column(DateTime(6), nullable=False)
-    updated_at = Column(DateTime(6), nullable=False)
+    tenant_id = Column(String(40), primary_key=True)
+    secret_ciphertext = Column(LargeBinary, nullable=False)
+    key_version = Column(String(64), nullable=False)
+    secret_set_at = Column(DateTime(6), nullable=False)

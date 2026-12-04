@@ -267,7 +267,7 @@ Provider 变量只传给 Agent，不会注入 Fast-Call、Adapter 或 FreeSWITCH
 - Console 登录密码哈希与会话密钥。
 - 联系人加密使用的 `FASTCALL_ENCRYPTION_KEYS_JSON`，以及号码索引使用的 `FASTCALL_HMAC_KEYS_JSON`。
 
-客户 Webhook 的 `callback_secret_ref` 与 secret 映射需通过 `FASTCALL_WEBHOOK_SECRETS_JSON` 自行配置，启动器只保留已有映射，不会自动创建客户 secret。
+客户 Webhook 在 Console「Tenant 管理 → 回调设置」自助配置：添加多个接收地址、生成/轮换签名密钥（只显示一次）、逐地址测试、查看失败并重投。每次结果向每个地址各推一次；已接听电话最多等待 60 秒合并 AI 分析，超时降级为无分析发送。
 
 **不要在重启或升级时重新生成并覆盖这些凭据。** 否则 Console 会话会失效，外部 Agent 或调用方可能认证失败，历史加密数据也可能无法解密。请安全备份 `deploy/.env.compose` 和 `deploy/runtime/`；除明确共享的 `signalwire_token` 外，不要提交其中的真实凭据，也不要把真实值写入 `deploy/compose.env.example`。
 
@@ -278,6 +278,8 @@ Provider 变量只传给 Agent，不会注入 Fast-Call、Adapter 或 FreeSWITCH
 生产必须使用 `APP_ENV=prod`、`FASTCALL_SIP_ENABLED=true` 和 `FREESWITCH_DIAL_MODE=gateway`。运营商线路统一在 Console 登记，支持账号密码注册、IP 白名单和免注册认证三种模式。生产 originate 始终使用 Trunk，不查询或回退到测试 App 注册。
 
 当前真实运营商 INVITE、RTP、NAT、双向 AI 音频和挂断清理均**未验收，生产状态为 NO-GO**。必须先通过镜像 smoke，再按 `docs/PRODUCTION_FREESWITCH_MIGRATION.md` 完成无 AI Trunk 基线和完整真实线路验收；容器健康、配置加载或 WSS 测试均不能替代这些证据。
+
+可使用 [真实 SIP Trunk 验收](docs/examples/sip-trunk-acceptance/README.md) 完成可重复的公网出口 IP 检查、5 分钟 Gateway 直拨媒体基线、双向 RTP/录音证据、挂机清理以及 Adapter + Agent 全链路。该脚本必须连接真实供应商 Gateway 和测试号码；没有供应商 Trunk 时只能得出 `PREFLIGHT_ONLY` 或失败，不能产生正式通过结论。
 
 ### 内部 SIP App（默认 WSS）
 

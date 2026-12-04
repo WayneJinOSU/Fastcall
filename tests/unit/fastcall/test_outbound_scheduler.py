@@ -14,6 +14,7 @@ from fastcall_core.domain.calling_windows import (
 )
 from fastcall_core.infrastructure.orm import Base, RobotAppModel, RobotAppVersionModel
 from fastcall_core.infrastructure.outbound_orm import (
+    WebhookEndpointModel,
     CallEventModel,
     OutboundCallModel,
     OutboundTaskModel,
@@ -418,7 +419,10 @@ class SchedulerTests(unittest.TestCase):
     def test_deadline_plus_grace_force_cancels_task_with_reason(self):
         task = self.uow.session.get(OutboundTaskModel, "task_1")
         task.scheduled_end_at = NOW - datetime.timedelta(seconds=601)
-        task.callback_url = "https://example.com/cb"
+        self.uow.session.add(WebhookEndpointModel(
+            id="ep_1", tenant_id="tenant_default", url="https://example.com/cb",
+            status="active", created_at=NOW, updated_at=NOW,
+        ))
         self.uow.commit()
 
         async def scenario():

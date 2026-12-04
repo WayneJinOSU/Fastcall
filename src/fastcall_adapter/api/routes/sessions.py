@@ -56,5 +56,8 @@ def save_analysis(
     uow=Depends(get_uow), _=Depends(agent_auth),
 ):
     return SaveCallAnalysisUseCase(uow).execute(
-        call_id, request.business_result, request.analysis
+        call_id, request.business_result, request.analysis,
+        claim_generation=request.claim_generation,
+        analysis_id=request.analysis_id, version=request.version,
+        has_valid_dialogue=request.has_valid_dialogue,
     )

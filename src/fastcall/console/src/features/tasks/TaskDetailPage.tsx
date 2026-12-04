@@ -7,6 +7,7 @@ import ContactTable from './ContactTable';
 import TaskActions from './TaskActions';
 import TaskCallTable from './TaskCallTable';
 import TaskConfigPanel from './TaskConfigPanel';
+import TaskWebhookTable from './TaskWebhookTable';
 import { getTask } from './api';
 import { OutboundTask } from './types';
 import { TaskStatusLabel } from './TaskListPage';
@@ -52,9 +53,10 @@ export default function TaskDetailPage() {
     {(actionError || error) && <ErrorState message={actionError || error} />}
     <TaskStatsStrip task={task} />
     <div className="context-strip"><div className="context-item">Robot<strong>{task.robot_name || '—'}</strong></div><div className="context-item">固定版本<strong className="mono">{shortId(task.robot_version_id, 18)}</strong></div><div className="context-item">并发<strong>{task.max_concurrent_calls}</strong></div><div className="context-item">速率<strong>{task.calls_per_minute} 次/分钟</strong></div><div className="context-item">活动 Call<strong>{task.active_call_count}</strong></div></div>
-    <div className="tabs" role="tablist">{[['contacts', '联系人'], ['calls', 'Call 记录'], ['config', '任务配置']].map(([value, label]) => <button key={value} role="tab" aria-selected={tab === value} className={`tab ${tab === value ? 'active' : ''}`} onClick={() => selectTab(value)}>{label}</button>)}</div>
+    <div className="tabs" role="tablist">{[['contacts', '联系人'], ['calls', 'Call 记录'], ['webhooks', '回调投递'], ['config', '任务配置']].map(([value, label]) => <button key={value} role="tab" aria-selected={tab === value} className={`tab ${tab === value ? 'active' : ''}`} onClick={() => selectTab(value)}>{label}</button>)}</div>
     {tab === 'contacts' && <ContactTable key={`contacts-${task.state_version}`} taskId={taskId} />}
     {tab === 'calls' && <TaskCallTable key={`calls-${task.state_version}`} taskId={taskId} />}
+    {tab === 'webhooks' && <TaskWebhookTable taskId={taskId} />}
     {tab === 'config' && <TaskConfigPanel task={task} />}
   </div>;
 }

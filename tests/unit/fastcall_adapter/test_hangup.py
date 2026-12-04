@@ -9,6 +9,7 @@ from fastcall_adapter.application.hangup import ReconcileHangupsUseCase
 from fastcall_adapter.infrastructure.uow import SqlAlchemyAdapterUnitOfWork
 from fastcall_core.infrastructure.orm import Base
 from fastcall_core.infrastructure.outbound_orm import (
+    WebhookEndpointModel,
     CallEventModel,
     OutboundCallModel,
     OutboundTaskModel,
@@ -159,7 +160,10 @@ class HangupFlowTests(unittest.TestCase):
 
     def test_cancel_finalizes_unauthorized_reservation_without_requeue(self):
         task = self.uow.session.get(OutboundTaskModel, "task_1")
-        task.callback_url = "https://example.test/callback"
+        self.uow.session.add(WebhookEndpointModel(
+            id="ep_1", tenant_id="tenant_default", url="https://example.test/callback",
+            status="active", created_at=NOW, updated_at=NOW,
+        ))
         call = self.uow.session.get(OutboundCallModel, "call_1")
         call.status = "reserved"
         call.dial_requested_at = None

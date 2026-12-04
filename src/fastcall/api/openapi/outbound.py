@@ -30,8 +30,6 @@ class TaskPutRequest(RequestModel):
     max_concurrent_calls: int = Field(ge=1, le=10000)
     calls_per_minute: int = Field(ge=1, le=10000)
     retry_policy: dict
-    callback_url: str | None = Field(default=None, max_length=2048)
-    callback_secret_ref: str | None = Field(default=None, max_length=255)
 
 
 class ContactItem(RequestModel):

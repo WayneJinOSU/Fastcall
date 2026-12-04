@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 
+from fastcall_core.application.webhook_events import enqueue_event
 from fastcall_core.application.call_results import FinalizeCallUseCase, _task_event_payload
 from fastcall_core.application.dto import isoformat, new_id, utcnow
 from fastcall_core.application.outbound_ports import CallEventRecord, WebhookDeliveryRecord
@@ -59,47 +60,35 @@ class CancelTaskUseCase:
                 contact = self.uow.task_control.cancel_pending_contact(
                     contact.id, now, self.scope.tenant_id
                 )
-                if task.callback_url:
-                    history = self.uow.results.call_history(contact.id)
-                    payload = {
-                        "task_id": task.id,
-                        "customer_task_id": task.customer_task_id,
-                        "contact_id": contact.id,
-                        "customer_contact_id": contact.customer_contact_id,
-                        "status": contact.status,
-                        "result_code": contact.final_result_code,
-                        "result_revision": contact.result_revision,
-                        **history,
-                        "call_id": history["last_call_id"],
-                        "finished_at": isoformat(contact.finished_at),
-                    }
-                    self.uow.webhook_deliveries.enqueue(WebhookDeliveryRecord(
-                        id=new_id("wh"),
-                        organization_id=task.organization_id, tenant_id=task.tenant_id,
-                        event_id=f"contact.completed:{contact.id}:{contact.result_revision}",
-                        aggregate_type="contact", aggregate_id=contact.id,
-                        aggregate_revision=contact.result_revision, task_id=task.id,
-                        contact_id=contact.id, call_id=history["last_call_id"],
-                        event_type="contact.completed", endpoint_url=task.callback_url,
-                        payload_json=payload, status="pending", delivery_owner=None,
-                        delivery_lease_until=None, attempt_count=0, next_delivery_at=now,
-                        last_http_status=None, last_error=None, delivered_at=None, created_at=now,
-                    ))
-            if task.callback_url:
-                counts = self.uow.results.contact_status_counts(task.id)
-                self.uow.webhook_deliveries.enqueue(WebhookDeliveryRecord(
-                    id=new_id("wh"),
-                    organization_id=task.organization_id, tenant_id=task.tenant_id,
-                    event_id=f"task.cancelled:{task.id}:{task.result_revision}",
-                    aggregate_type="task", aggregate_id=task.id,
-                    aggregate_revision=task.result_revision, task_id=task.id,
-                    contact_id=None, call_id=None, event_type="task.cancelled",
-                    endpoint_url=task.callback_url,
-                    payload_json={**_task_event_payload(task, counts), "reason": reason}, status="pending",
-                    delivery_owner=None, delivery_lease_until=None, attempt_count=0,
-                    next_delivery_at=now, last_http_status=None, last_error=None,
-                    delivered_at=None, created_at=now,
-                ))
+                history = self.uow.results.call_history(contact.id)
+                payload = {
+                    "task_id": task.id,
+                    "customer_task_id": task.customer_task_id,
+                    "contact_id": contact.id,
+                    "customer_contact_id": contact.customer_contact_id,
+                    "status": contact.status,
+                    "result_code": contact.final_result_code,
+                    "result_revision": contact.result_revision,
+                    **history,
+                    "call_id": history["last_call_id"],
+                    "finished_at": isoformat(contact.finished_at),
+                }
+                enqueue_event(
+                    self.uow, task, event_type="contact.completed",
+                    event_id=f"contact.completed:{contact.id}:{contact.result_revision}",
+                    aggregate_type="contact", aggregate_id=contact.id,
+                    aggregate_revision=contact.result_revision,
+                    contact_id=contact.id, call_id=history["last_call_id"],
+                    payload=payload, now=now,
+                )
+            counts = self.uow.results.contact_status_counts(task.id)
+            enqueue_event(
+                self.uow, task, event_type="task.cancelled",
+                event_id=f"task.cancelled:{task.id}:{task.result_revision}",
+                aggregate_type="task", aggregate_id=task.id,
+                aggregate_revision=task.result_revision,
+                payload={**_task_event_payload(task, counts), "reason": reason}, now=now,
+            )
             self.uow.commit()
         except Exception:
             self.uow.rollback()

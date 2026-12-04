@@ -77,7 +77,7 @@ class SecureWebhookSender:
         self.policy = policy
         self.clock = clock
 
-    async def send(self, url, payload, event_id, secret):
+    async def send(self, url, payload, event_id, secret, event_type=None):
         hostname, address = await self.policy.resolve(url)
         body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
         timestamp = str(int(self.clock()))
@@ -88,6 +88,7 @@ class SecureWebhookSender:
         ).hexdigest()
         headers = {
             "Content-Type": "application/json",
+            "X-FastCall-Event-Type": event_type or payload.get("event_type", ""),
             "X-FastCall-Event-Id": event_id,
             "X-FastCall-Timestamp": timestamp,
             "X-FastCall-Signature": f"sha256={signature}",

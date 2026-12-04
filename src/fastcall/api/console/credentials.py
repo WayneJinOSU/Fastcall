@@ -75,18 +75,4 @@ def reveal_credential(
     return JSONResponse(jsonable_encoder(result), headers={"Cache-Control": "no-store"})
 
 
-@router.get("/webhook-credentials")
-def list_webhook_credentials(
-    uow=Depends(get_uow), session: ConsoleSession = Depends(console_admin_session)
-):
-    return {"items": CredentialAdminUseCase(uow, session.scope).list_webhook_secrets()}
 
-
-@router.post("/webhook-credentials", status_code=201)
-def bind_webhook_credential(
-    payload: BindWebhookSecretRequest, request: Request, uow=Depends(get_uow),
-    session: ConsoleSession = Depends(console_admin_write_session),
-):
-    return CredentialAdminUseCase(uow, session.scope).bind_webhook_secret(
-        payload.secret_ref, request.app.state.settings.webhook_secret_refs
-    )

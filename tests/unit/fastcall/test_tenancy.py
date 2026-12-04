@@ -93,7 +93,6 @@ class DefaultTenancyTests(unittest.TestCase):
             "scheduled_end_at": None, "calling_windows": [], "excluded_dates": [],
             "max_concurrent_calls": 1, "calls_per_minute": 60,
             "retry_policy": {"max_retries": 0, "retry_intervals_sec": [], "retry_on": []},
-            "callback_url": None, "callback_secret_ref": None,
         })
         stored = uow.tasks.get(task["task_id"])
         self.assertEqual((stored.organization_id, stored.tenant_id), ("org-x", "tenant-x"))

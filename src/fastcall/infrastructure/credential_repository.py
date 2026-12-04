@@ -50,21 +50,3 @@ class SqlAlchemyCredentialRepository:
     def add_api(self, model):
         self.session.add(model)
         self.session.flush()
-
-    def get_webhook_by_ref(self, secret_ref):
-        return self.session.execute(
-            select(WebhookCredentialModel).where(
-                WebhookCredentialModel.secret_ref == secret_ref,
-            )
-        ).scalar_one_or_none()
-
-    def add_webhook(self, model):
-        self.session.add(model)
-        self.session.flush()
-
-    def list_webhook(self, tenant_id):
-        return self.session.execute(
-            select(WebhookCredentialModel).where(
-                WebhookCredentialModel.tenant_id == tenant_id,
-            ).order_by(WebhookCredentialModel.created_at, WebhookCredentialModel.id)
-        ).scalars().all()

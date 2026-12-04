@@ -26,8 +26,6 @@ class OutboundTaskRecord:
     next_dial_at: datetime.datetime | None
     last_dispatched_at: datetime.datetime | None
     retry_policy_json: dict
-    callback_url: str | None
-    callback_secret_ref: str | None
     state_version: int
     result_revision: int
     last_error_code: str | None
@@ -151,6 +149,7 @@ class WebhookDeliveryRecord:
     contact_id: str | None
     call_id: str | None
     event_type: str
+    endpoint_id: str
     endpoint_url: str
     payload_json: dict
     status: str
@@ -162,6 +161,10 @@ class WebhookDeliveryRecord:
     last_error: str | None
     delivered_at: datetime.datetime | None
     created_at: datetime.datetime
+    waiting_analysis: bool = False
+    analysis_wait_until: datetime.datetime | None = None
+    analysis_ready_at: datetime.datetime | None = None
+    analysis_status: str = "not_applicable"
     organization_id: str = DEFAULT_ORGANIZATION_ID
     tenant_id: str = DEFAULT_TENANT_ID
 

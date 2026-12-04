@@ -82,6 +82,7 @@ services:
       MODE: ${MODE:-prod}
       DATABASE_URL: ${AGENT_DATABASE_URL}
       FASTCALL_AGENT_TOKEN: ${FASTCALL_AGENT_TOKEN}
+      FASTCALL_ADAPTER_INTERNAL_URL: http://adapter:8767
       DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY:-}
       CARTESIA_API_KEY: ${CARTESIA_API_KEY:-}
       ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY:-}
@@ -189,7 +190,6 @@ services:
       COLLECTION_AGENT_WS_URL: ${COLLECTION_AGENT_WS_URL}
       COLLECTION_AGENT_HTTP_URL: ${COLLECTION_AGENT_HTTP_URL}
       FASTCALL_ADAPTER_INTERNAL_URL: http://adapter:8767
-      FASTCALL_WEBHOOK_SECRETS_JSON: ${FASTCALL_WEBHOOK_SECRETS_JSON}
     <<: *host-access
     networks: [fastcall-net]
     restart: unless-stopped
@@ -226,7 +226,6 @@ services:
     environment:
       <<: *fastcall-environment
       FASTCALL_CALLBACK_ALLOWED_HOSTNAMES: fastcall.internal
-      FASTCALL_WEBHOOK_SECRETS_JSON: ${FASTCALL_WEBHOOK_SECRETS_JSON}
       SSL_CERT_FILE: /run/fastcall-ca/ca.crt
     volumes:
       - ./runtime/tls/ca.crt:/run/fastcall-ca/ca.crt:ro

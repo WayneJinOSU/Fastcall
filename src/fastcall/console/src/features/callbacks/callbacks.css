@@ -1,0 +1,13 @@
+.cb-secret-row { display: flex; align-items: center; gap: 10px; padding: 14px 18px 0; color: #475467; font-size: 12px; }
+.cb-note { margin: 8px 0 0; padding: 0 18px 14px; color: var(--secondary); font-size: 11px; line-height: 18px; }
+.cb-endpoint { display: flex; align-items: center; gap: 12px; padding: 13px 18px; border-bottom: 1px solid #f0f2f5; }
+.cb-endpoint-url { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #344054; font-size: 12px; }
+.cb-test { padding: 10px 18px; background: #ecfdf3; border-bottom: 1px solid #d1f2df; color: #067647; font-size: 11px; }
+.cb-test.bad { background: #fff4f2; border-color: #fee4e2; color: #b42318; }
+.cb-add { display: flex; gap: 12px; padding: 14px 18px; background: #fafbfc; }
+.cb-add .tenant-field { flex: 1; }
+.cb-empty { padding: 22px; color: var(--secondary); font-size: 12px; text-align: center; }
+.cb-docs { margin: 12px 18px 16px; }
+.cb-docs summary { cursor: pointer; color: #475467; font-size: 12px; font-weight: 550; }
+.cb-code { margin: 10px 0; padding: 14px 16px; overflow-x: auto; background: #101828; color: #d1e0ff; border-radius: 8px; font-family: ui-monospace, monospace; font-size: 11px; line-height: 1.7; white-space: pre; }
+.cb-label { margin: 14px 0 4px; color: #475467; font-size: 11px; font-weight: 550; }

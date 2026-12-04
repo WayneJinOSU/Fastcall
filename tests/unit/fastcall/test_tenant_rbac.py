@@ -35,7 +35,6 @@ class TenantSessionTests(unittest.TestCase):
             tenant_rbac_enabled=True,
             openapi_token="test-tenant-token",
             tenant_creation_mode="test",
-            webhook_secret_refs=("hook-a", "hook-b"),
         )
         self.app = create_app(
             settings=self.settings,
@@ -432,7 +431,7 @@ class TenantSessionTests(unittest.TestCase):
         self.assertEqual([item["grant_id"] for item in grants.json()["items"]], [grant.json()["grant_id"]])
         self.assertEqual(self.client.get("/console/api/v1/trunks").status_code, 403)
 
-    def test_credential_rotation_revocation_and_webhook_secret_binding(self):
+    def test_credential_rotation_revocation_and_callback_management(self):
         login = self.login()
         existing = next(item for item in self.client.get(
             "/console/api/v1/credentials"
@@ -497,19 +496,24 @@ class TenantSessionTests(unittest.TestCase):
         self.assertEqual(actions, {
             "credential.create", "credential.copy", "credential.rotate", "credential.revoke",
         })
-        bound = self.client.post("/console/api/v1/webhook-credentials", json={
-            "secret_ref": "hook-a",
+        secret = self.client.post("/console/api/v1/callback/secret", headers={
+            "X-CSRF-Token": login["csrf_token"],
+        })
+        self.assertEqual(secret.status_code, 200, secret.text)
+        self.assertTrue(secret.json()["secret"])
+        endpoint = self.client.post("/console/api/v1/callback/endpoints", json={
+            "url": "https://crm.example/callback",
         }, headers={"X-CSRF-Token": login["csrf_token"]})
-        self.assertEqual(bound.status_code, 201, bound.text)
+        self.assertEqual(endpoint.status_code, 201, endpoint.text)
+        overview = self.client.get("/console/api/v1/callback/overview")
+        self.assertTrue(overview.json()["secret"]["configured"])
+        self.assertEqual(len(overview.json()["endpoints"]), 1)
         switched = self.client.post("/console/api/v1/tenant-switch", json={"tenant_id": "tenant-b"}, headers={
             "X-CSRF-Token": login["csrf_token"],
         })
-        self.assertEqual(self.client.post("/console/api/v1/webhook-credentials", json={
-            "secret_ref": "hook-a",
-        }, headers={"X-CSRF-Token": switched.json()["csrf_token"]}).status_code, 404)
-        self.assertEqual(self.client.post("/console/api/v1/webhook-credentials", json={
-            "secret_ref": "hook-b",
-        }, headers={"X-CSRF-Token": switched.json()["csrf_token"]}).status_code, 201)
+        other = self.client.get("/console/api/v1/callback/overview")
+        self.assertFalse(other.json()["secret"]["configured"])
+        self.assertEqual(other.json()["endpoints"], [])
 
     def test_openapi_tasks_contacts_and_parent_lists_are_tenant_scoped(self):
         now = utcnow()
