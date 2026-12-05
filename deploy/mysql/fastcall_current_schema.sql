@@ -111,10 +111,22 @@ CREATE TABLE IF NOT EXISTS `robot_app` (
   `enabled` tinyint(1) NOT NULL,
   `draft_json` json NOT NULL,
   `draft_revision` bigint NOT NULL,
+  `max_concurrent_calls` int DEFAULT NULL,
+  `calls_per_minute` int DEFAULT NULL,
+  `next_dial_at` datetime(6) DEFAULT NULL,
+  `quota_version` bigint NOT NULL DEFAULT 1,
   `created_at` datetime NOT NULL,
   `updated_at` datetime NOT NULL,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_robot_app_tenant_code` (`tenant_id`,`app_code`)
+  UNIQUE KEY `uq_robot_app_tenant_code` (`tenant_id`,`app_code`),
+  CONSTRAINT `ck_robot_app_quota` CHECK (
+    (`max_concurrent_calls` IS NULL AND `calls_per_minute` IS NULL)
+    OR (
+      `max_concurrent_calls` IS NOT NULL AND `calls_per_minute` IS NOT NULL
+      AND `max_concurrent_calls` BETWEEN 1 AND 10000
+      AND `calls_per_minute` BETWEEN 1 AND 10000
+    )
+  )
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS `robot_app_version` (
@@ -183,8 +195,9 @@ CREATE TABLE IF NOT EXISTS `outbound_task` (
   `scheduled_end_at` datetime DEFAULT NULL,
   `calling_windows_json` json NOT NULL,
   `excluded_dates_json` json NOT NULL,
-  `max_concurrent_calls` int NOT NULL,
-  `calls_per_minute` int NOT NULL,
+  `max_concurrent_calls` int DEFAULT NULL,
+  `calls_per_minute` int DEFAULT NULL,
+  `quota_mode` varchar(16) NOT NULL DEFAULT 'task',
   `next_dial_at` datetime DEFAULT NULL,
   `last_dispatched_at` datetime DEFAULT NULL,
   `retry_policy_json` json NOT NULL,
@@ -201,6 +214,12 @@ CREATE TABLE IF NOT EXISTS `outbound_task` (
   KEY `ix_task_tenant_status` (`tenant_id`,`status`,`created_at`),
   KEY `robot_app_id` (`robot_app_id`),
   KEY `robot_version_id` (`robot_version_id`),
+  CONSTRAINT `ck_outbound_task_quota` CHECK (
+    (`quota_mode` = 'task' AND `max_concurrent_calls` IS NOT NULL
+      AND `calls_per_minute` IS NOT NULL AND `max_concurrent_calls` BETWEEN 1 AND 10000
+      AND `calls_per_minute` BETWEEN 1 AND 10000)
+    OR (`quota_mode` = 'app' AND `max_concurrent_calls` IS NULL AND `calls_per_minute` IS NULL)
+  ),
   CONSTRAINT `outbound_task_ibfk_1` FOREIGN KEY (`robot_app_id`) REFERENCES `robot_app` (`id`),
   CONSTRAINT `outbound_task_ibfk_2` FOREIGN KEY (`robot_version_id`) REFERENCES `robot_app_version` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

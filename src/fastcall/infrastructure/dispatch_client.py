@@ -15,5 +15,10 @@ class AdapterDispatchClient:
                 headers={"Authorization": f"Bearer {self.token}"},
             )
         if response.status_code != 200:
-            raise RobotConfigError("ADAPTER_DISPATCH_FAILED", "Adapter dispatch request failed")
+            try:
+                error = response.json().get("error", {})
+            except ValueError:
+                error = {}
+            code = error.get("code") or "ADAPTER_DISPATCH_FAILED"
+            raise RobotConfigError(code, "Adapter dispatch request failed")
         return response.json()

@@ -1,3 +1,5 @@
+from dataclasses import dataclass
+
 from sqlalchemy import and_, func, or_, select, update
 
 import datetime
@@ -31,6 +33,12 @@ from fastcall_core.application.outbound_ports import (
     TaskContactRecord,
 )
 from fastcall.infrastructure.routing_repository import SqlAlchemyRoutingRepository
+
+
+@dataclass(frozen=True)
+class ReservationResult:
+    call: OutboundCallRecord | None
+    reason: str
 
 
 class SqlAlchemySchedulerRepository:
@@ -160,36 +168,59 @@ class SqlAlchemySchedulerRepository:
         existing = self.contacts.get(contact_id)
         task = self.tasks.get(existing.task_id) if existing else None
         if existing is None or task is None:
-            return None
+            return ReservationResult(None, "not_found")
         if task.status != TaskStatus.RUNNING.value or task.health_status != "healthy":
-            return None
+            return ReservationResult(None, "task_not_running")
         if task.scheduled_start_at and task.scheduled_start_at > now:
-            return None
+            return ReservationResult(None, "outside_calling_window")
         if task.scheduled_end_at and task.scheduled_end_at <= now:
-            return None
+            return ReservationResult(None, "outside_calling_window")
         if not is_within_calling_window(
             now, task.timezone, task.calling_windows_json, task.excluded_dates_json
         ):
-            return None
+            return ReservationResult(None, "outside_calling_window")
         if state.next_dial_at and state.next_dial_at > now:
-            return None
-        if task.next_dial_at and task.next_dial_at > now:
-            return None
+            return ReservationResult(None, "global_rate_limited")
+        if (
+            task.quota_mode == "task"
+            and task.next_dial_at and task.next_dial_at > now
+        ):
+            return ReservationResult(None, "task_rate_limited")
         if self.calls.count_authorized_since(
             now - datetime.timedelta(seconds=60)
         ) >= global_calls_per_minute:
-            return None
+            return ReservationResult(None, "global_rate_limited")
         if self.calls.count_active() >= global_max_concurrent:
-            return None
-        if self.calls.count_active(task.id) >= task.max_concurrent_calls:
-            return None
-        app = self.session.get(RobotAppModel, task.robot_app_id)
+            return ReservationResult(None, "global_capacity_exceeded")
+        if (
+            task.quota_mode == "task"
+            and self.calls.count_active(task.id) >= task.max_concurrent_calls
+        ):
+            return ReservationResult(None, "task_capacity_exceeded")
+        app = self.session.execute(
+            select(RobotAppModel).where(
+                RobotAppModel.id == task.robot_app_id,
+                RobotAppModel.organization_id == task.organization_id,
+                RobotAppModel.tenant_id == task.tenant_id,
+            ).with_for_update()
+        ).scalar_one_or_none()
         if app is None or not app.enabled:
-            return None
+            return ReservationResult(None, "robot_disabled")
+        if task.quota_mode == "app" and (
+            app.max_concurrent_calls is None or app.calls_per_minute is None
+        ):
+            return ReservationResult(None, "app_quota_missing")
+        if (
+            app.max_concurrent_calls is not None
+            and self.calls.count_active_by_app(app.id, for_update=True) >= app.max_concurrent_calls
+        ):
+            return ReservationResult(None, "app_backpressure")
+        if app.next_dial_at and app.next_dial_at > now:
+            return ReservationResult(None, "app_backpressure")
         if SqlAlchemyCallBlacklistRepository(self.session).is_blocked(
             hmac_versions, now, task.organization_id, task.tenant_id
         ):
-            return None
+            return ReservationResult(None, "call_blacklisted")
         selector = None
         failover_parent_id = existing.pending_failover_from_call_id if existing else None
         if auto_route and failover_parent_id:
@@ -198,10 +229,13 @@ class SqlAlchemySchedulerRepository:
             selector = lambda task, locked_contact: self.routing.select_route_for_reservation(
                 task, locked_contact, phone, now, excluded_trunk_id, call_id=call_id,
             )
-        return self.calls.reserve(
+        call = self.calls.reserve(
             contact_id, call_id, origination_uuid, now, reserved_until,
             trunk_selector=selector, failover_parent_id=failover_parent_id,
         )
+        if call is None:
+            return ReservationResult(None, "no_eligible_route")
+        return ReservationResult(call, "reserved")
 
 
 class SqlAlchemySchedulingContactRepository(SqlAlchemyTaskContactRepository):

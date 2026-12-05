@@ -3,7 +3,8 @@ import datetime
 from fastcall_core.application.dto import isoformat
 
 
-def task_view(task, status_counts=None):
+def task_view(task, status_counts=None, app=None):
+    app_quota = task.quota_mode == "app"
     return {
         "task_id": task.id,
         "origin": task.origin,
@@ -22,6 +23,16 @@ def task_view(task, status_counts=None):
         "excluded_dates": task.excluded_dates_json,
         "max_concurrent_calls": task.max_concurrent_calls,
         "calls_per_minute": task.calls_per_minute,
+        "quota_mode": task.quota_mode,
+        "effective_quota": {
+            "source": "app" if app_quota else "task",
+            "max_concurrent_calls": (
+                app.max_concurrent_calls if app_quota and app else task.max_concurrent_calls
+            ),
+            "calls_per_minute": (
+                app.calls_per_minute if app_quota and app else task.calls_per_minute
+            ),
+        },
         "retry_policy": task.retry_policy_json,
         "state_version": task.state_version,
         "result_revision": task.result_revision,

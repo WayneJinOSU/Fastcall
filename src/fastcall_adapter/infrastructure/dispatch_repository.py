@@ -36,6 +36,22 @@ class SqlAlchemyDispatchRepository:
             raise RobotConfigError("OUTBOUND_CALL_NOT_FOUND", "Outbound call not found")
         if existing.trunk_id is None:
             raise RobotConfigError("ROUTE_REQUIRED", "Dispatch requires a selected Trunk")
+        unlocked_task = self.aggregate.tasks.get(existing.task_id)
+        app = self.session.execute(
+            select(RobotAppModel).where(
+                RobotAppModel.id == unlocked_task.robot_app_id,
+                RobotAppModel.organization_id == unlocked_task.organization_id,
+                RobotAppModel.tenant_id == unlocked_task.tenant_id,
+            ).with_for_update()
+        ).scalar_one_or_none()
+        if app is None or not app.enabled:
+            raise RobotConfigError("ROBOT_DISABLED", "Robot is disabled")
+        if unlocked_task.quota_mode == "app" and (
+            app.max_concurrent_calls is None or app.calls_per_minute is None
+        ):
+            raise RobotConfigError(
+                "APP_QUOTA_REQUIRED", "App quota is required by this task"
+            )
         task, contact, call, trunk, grant, health = self.aggregate.lock_routed(call_id)
         if call.state_version != expected_state_version:
             raise RobotConfigError("STATE_VERSION_CONFLICT", "Call changed before dispatch")
@@ -58,12 +74,19 @@ class SqlAlchemyDispatchRepository:
             hmac_versions, now, task.organization_id, task.tenant_id
         ):
             raise RobotConfigError("CALL_BLACKLISTED", "Phone number is blacklisted")
-        app = self.session.get(RobotAppModel, task.robot_app_id)
-        if app is None or not app.enabled:
-            raise RobotConfigError("ROBOT_DISABLED", "Robot is disabled")
+        if (
+            app.max_concurrent_calls is not None
+            and self.aggregate.calls.count_active_by_app(app.id, for_update=True) > app.max_concurrent_calls
+        ):
+            raise RobotConfigError("APP_CAPACITY_EXCEEDED", "App call capacity is exhausted")
+        if app.next_dial_at and app.next_dial_at > now:
+            raise RobotConfigError("APP_RATE_LIMITED", "App dial rate limit is active")
         if self.aggregate.calls.count_active() > global_max_concurrent:
             raise RobotConfigError("GLOBAL_CAPACITY_EXCEEDED", "Global call capacity is exhausted")
-        if self.aggregate.calls.count_active(task.id) > task.max_concurrent_calls:
+        if (
+            task.quota_mode == "task"
+            and self.aggregate.calls.count_active(task.id) > task.max_concurrent_calls
+        ):
             raise RobotConfigError("TASK_CAPACITY_EXCEEDED", "Task call capacity is exhausted")
         if self.aggregate.calls.count_authorized_since(
             now - datetime.timedelta(seconds=60)
@@ -71,7 +94,10 @@ class SqlAlchemyDispatchRepository:
             raise RobotConfigError("GLOBAL_RATE_LIMITED", "Global dial rate limit is active")
         if scheduler_state.next_dial_at and scheduler_state.next_dial_at > now:
             raise RobotConfigError("GLOBAL_RATE_LIMITED", "Global dial rate limit is active")
-        if task.next_dial_at and task.next_dial_at > now:
+        if (
+            task.quota_mode == "task"
+            and task.next_dial_at and task.next_dial_at > now
+        ):
             raise RobotConfigError("TASK_RATE_LIMITED", "Task dial rate limit is active")
         _compare_and_set(
             self.session,
@@ -90,20 +116,26 @@ class SqlAlchemyDispatchRepository:
                 OutboundCallModel.dial_requested_at.is_(None),
             ),
         )
+        task_values = {"last_dispatched_at": now}
+        if task.quota_mode == "task":
+            task_values["next_dial_at"] = now + datetime.timedelta(
+                seconds=60 / task.calls_per_minute
+            )
         _compare_and_set(
             self.session,
             OutboundTaskModel,
             task.id,
             task.state_version,
-            {
-                "next_dial_at": now + datetime.timedelta(seconds=60 / task.calls_per_minute),
-                "last_dispatched_at": now,
-            },
+            task_values,
             (OutboundTaskModel.status == TaskStatus.RUNNING.value,),
         )
         scheduler_state.next_dial_at = now + datetime.timedelta(
             seconds=60 / global_calls_per_minute
         )
+        if app.calls_per_minute is not None:
+            app.next_dial_at = now + datetime.timedelta(
+                seconds=60 / app.calls_per_minute
+            )
         trunk.next_dial_at = now + datetime.timedelta(
             seconds=60 / trunk.calls_per_minute
         )

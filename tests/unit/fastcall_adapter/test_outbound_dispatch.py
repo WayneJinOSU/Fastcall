@@ -20,7 +20,7 @@ from fastcall_core.infrastructure.orm import Base, RobotAppModel, RobotAppVersio
 from fastcall_core.infrastructure.routing_orm import (
     SipTrunkHealthModel, SipTrunkModel, TenantTrunkGrantModel,
 )
-from fastcall_core.infrastructure.outbound_orm import OutboundCallModel
+from fastcall_core.infrastructure.outbound_orm import OutboundCallModel, OutboundTaskModel
 from fastcall_core.infrastructure.outbound_orm import WebhookEndpointModel
 from fastcall_core.infrastructure.tenant_orm import TenantModel
 from fastcall_core.infrastructure.crypto import PhoneHmac, SecretCodec
@@ -185,6 +185,131 @@ class DispatchTests(unittest.TestCase):
             self.assertEqual(grant.next_dial_at, NOW + datetime.timedelta(seconds=1))
 
         asyncio.run(scenario())
+
+    def test_app_quota_allows_last_slot_and_advances_pacing_once(self):
+        app = self.uow.session.get(RobotAppModel, "app_1")
+        app.max_concurrent_calls = 1
+        app.calls_per_minute = 60
+        self.uow.commit()
+
+        async def scenario():
+            gateway = FakeGateway()
+            result = await self._service(gateway).dispatch("call_1")
+            self.assertEqual(result["dispatch"], "started")
+            self.assertEqual(len(gateway.originate_calls), 1)
+
+        asyncio.run(scenario())
+        self.uow.session.refresh(app)
+        self.assertEqual(app.next_dial_at, NOW + datetime.timedelta(seconds=1))
+        self.assertEqual(app.quota_version, 1)
+
+    def test_app_capacity_rejects_excess_reserved_call_without_originate(self):
+        existing = self.uow.session.get(OutboundCallModel, "call_1")
+        values = {
+            column.name: getattr(existing, column.name)
+            for column in OutboundCallModel.__table__.columns
+        }
+        values.update(
+            id="active-other", origination_uuid="origin-other", call_no=2,
+            status="talking", dial_requested_at=NOW,
+        )
+        self.uow.session.add(OutboundCallModel(**values))
+        app = self.uow.session.get(RobotAppModel, "app_1")
+        app.max_concurrent_calls = 1
+        app.calls_per_minute = 60
+        trunk = self.uow.session.get(SipTrunkModel, "route-1")
+        trunk.max_concurrent_calls = 10
+        grant = self.uow.session.get(TenantTrunkGrantModel, "grant-1")
+        grant.max_concurrent_calls = 10
+        self.uow.commit()
+
+        async def scenario():
+            gateway = FakeGateway()
+            with self.assertRaises(RobotConfigError) as caught:
+                await self._service(gateway).dispatch("call_1")
+            self.assertEqual(caught.exception.code, "APP_CAPACITY_EXCEEDED")
+            self.assertEqual(gateway.originate_calls, [])
+
+        asyncio.run(scenario())
+        self.assertEqual(self.uow.contacts.get("contact_1").status, "pending")
+        self.assertEqual(self.uow.contacts.get("contact_1").retry_count, 0)
+
+    def test_app_rate_limit_releases_reservation_without_business_retry(self):
+        app = self.uow.session.get(RobotAppModel, "app_1")
+        app.max_concurrent_calls = 10
+        app.calls_per_minute = 60
+        app.next_dial_at = NOW + datetime.timedelta(seconds=1)
+        self.uow.commit()
+
+        async def scenario():
+            gateway = FakeGateway()
+            with self.assertRaises(RobotConfigError) as caught:
+                await self._service(gateway).dispatch("call_1")
+            self.assertEqual(caught.exception.code, "APP_RATE_LIMITED")
+            self.assertEqual(gateway.originate_calls, [])
+
+        asyncio.run(scenario())
+        contact = self.uow.contacts.get("contact_1")
+        self.assertEqual(contact.status, "pending")
+        self.assertEqual(contact.retry_count, 0)
+        call = self.uow.calls.get("call_1")
+        self.assertIsNone(call.dial_requested_at)
+        self.assertEqual(call.failure_code, "APP_RATE_LIMITED")
+        self.assertEqual(call.termination_reason, "DIAL_PRECHECK_FAILED")
+
+    def test_app_mode_skips_task_pacing_but_updates_dispatch_recency(self):
+        task = self.uow.session.get(OutboundTaskModel, "task_1")
+        task.quota_mode = "app"
+        task.max_concurrent_calls = None
+        task.calls_per_minute = None
+        task.next_dial_at = NOW + datetime.timedelta(days=1)
+        app = self.uow.session.get(RobotAppModel, "app_1")
+        app.max_concurrent_calls = 10
+        app.calls_per_minute = 60
+        self.uow.commit()
+
+        async def scenario():
+            result = await self._service(FakeGateway()).dispatch("call_1")
+            self.assertEqual(result["dispatch"], "started")
+
+        asyncio.run(scenario())
+        self.uow.session.refresh(task)
+        self.assertEqual(task.last_dispatched_at, NOW)
+        self.assertEqual(task.next_dial_at, NOW + datetime.timedelta(days=1))
+
+    def test_app_mode_requires_quota_at_final_dispatch(self):
+        task = self.uow.session.get(OutboundTaskModel, "task_1")
+        task.quota_mode = "app"
+        task.max_concurrent_calls = None
+        task.calls_per_minute = None
+        self.uow.commit()
+
+        async def scenario():
+            gateway = FakeGateway()
+            with self.assertRaises(RobotConfigError) as caught:
+                await self._service(gateway).dispatch("call_1")
+            self.assertEqual(caught.exception.code, "APP_QUOTA_REQUIRED")
+            self.assertEqual(gateway.originate_calls, [])
+
+        asyncio.run(scenario())
+        self.assertEqual(self.uow.contacts.get("contact_1").status, "pending")
+        self.assertEqual(self.uow.contacts.get("contact_1").retry_count, 0)
+
+    def test_app_ownership_mismatch_never_originates(self):
+        app = self.uow.session.get(RobotAppModel, "app_1")
+        app.tenant_id = "tenant_other"
+        self.uow.commit()
+
+        async def scenario():
+            gateway = FakeGateway()
+            with self.assertRaises(RobotConfigError) as caught:
+                await self._service(gateway).dispatch("call_1")
+            self.assertEqual(caught.exception.code, "ROBOT_DISABLED")
+            self.assertEqual(gateway.originate_calls, [])
+
+        asyncio.run(scenario())
+        self.assertIsNone(self.uow.calls.get("call_1").dial_requested_at)
+        self.assertEqual(self.uow.contacts.get("contact_1").retry_count, 0)
 
     def test_dispatch_rejects_recent_authorized_call_at_global_rate_limit(self):
         existing = self.uow.session.get(OutboundCallModel, "call_1")
@@ -531,6 +656,33 @@ class DispatchTests(unittest.TestCase):
             self._review_unknown_call()
         self.assertEqual(self.uow.contacts.get("contact_1").result_revision, 2)
         self.assertEqual(self._result_changed_count(), 1)
+
+    def test_app_rate_limit_is_exposed_as_structured_429(self):
+        app_model = self.uow.session.get(RobotAppModel, "app_1")
+        app_model.max_concurrent_calls = 10
+        app_model.calls_per_minute = 60
+        app_model.next_dial_at = NOW + datetime.timedelta(seconds=1)
+        self.uow.commit()
+        settings = Settings(
+            "test", "mysql+pymysql://unused:unused@localhost/unused",
+            admin_token="admin-token", adapter_token="adapter-token",
+            agent_token="agent-token", media_token="media-token",
+        )
+        app = create_app(
+            settings=settings,
+            uow_factory=lambda: SqlAlchemyAdapterUnitOfWork(
+                self.sessions(), result_changed_enabled=result_changed_events_enabled
+            ),
+            secret_codec=self.codec, phone_hmac=self.hmac,
+            freeswitch_gateway=FakeGateway(), validate_startup=False,
+            dispatcher=self._service(FakeGateway()),
+        )
+        response = TestClient(app).post(
+            "/internal/v1/calls/call_1/dispatch",
+            headers={"Authorization": "Bearer adapter-token"},
+        )
+        self.assertEqual(response.status_code, 429, response.text)
+        self.assertEqual(response.json()["error"]["code"], "APP_RATE_LIMITED")
 
     def test_review_route_executes_adapter_transaction(self):
         self._move_call_to_unknown()

@@ -115,8 +115,6 @@ async def create_task(
     default_country_code: str = Form("86", pattern=r"^[0-9]{1,4}$"),
     scheduled_start_at: str | None = Form(None),
     scheduled_end_at: str | None = Form(None),
-    max_concurrent_calls: int = Form(10, ge=1, le=10000),
-    calls_per_minute: int = Form(30, ge=1, le=10000),
     retry_policy: str = Form('{"max_retries": 0, "retry_intervals_sec": [], "retry_on": []}'),
     file: UploadFile = File(...),
     uow=Depends(get_uow),
@@ -158,8 +156,9 @@ async def create_task(
         "scheduled_end_at": _parse_schedule(scheduled_end_at, timezone),
         "calling_windows": [],
         "excluded_dates": [],
-        "max_concurrent_calls": max_concurrent_calls,
-        "calls_per_minute": calls_per_minute,
+        "max_concurrent_calls": None,
+        "calls_per_minute": None,
+        "quota_mode": "app",
         "retry_policy": retry,
     }
     tasks = _tasks(uow, codec, request, session.scope)

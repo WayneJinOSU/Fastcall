@@ -103,6 +103,47 @@ class ConsoleApiTests(unittest.TestCase):
         self.assertNotEqual(first_code, second.json()["app_code"])
         self.assertEqual(first.json()["draft"]["app"]["code"], first_code)
 
+    def test_quota_update_uses_independent_version_and_supports_disable(self):
+        csrf = self.login()
+        headers = {"X-CSRF-Token": csrf}
+        created = self.client.post(
+            "/console/api/v1/robot-apps", json={"name": "Quota"}, headers=headers
+        )
+        app = created.json()
+        self.assertIsNone(app["quota"]["max_concurrent_calls"])
+        response = self.client.put(
+            f"/console/api/v1/robot-apps/{app['app_id']}/quota",
+            json={
+                "max_concurrent_calls": 10, "calls_per_minute": 60,
+                "expected_quota_version": 1,
+            }, headers=headers,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["quota"], {
+            "max_concurrent_calls": 10, "calls_per_minute": 60, "quota_version": 2,
+            "active_call_count": 0,
+        })
+        self.assertEqual(response.json()["draft_revision"], 1)
+        conflict = self.client.put(
+            f"/console/api/v1/robot-apps/{app['app_id']}/quota",
+            json={
+                "max_concurrent_calls": 5, "calls_per_minute": 30,
+                "expected_quota_version": 1,
+            }, headers=headers,
+        )
+        self.assertEqual(conflict.status_code, 409, conflict.text)
+        self.assertEqual(conflict.json()["error"]["code"], "APP_QUOTA_VERSION_CONFLICT")
+        disabled = self.client.put(
+            f"/console/api/v1/robot-apps/{app['app_id']}/quota",
+            json={
+                "max_concurrent_calls": None, "calls_per_minute": None,
+                "expected_quota_version": 2,
+            }, headers=headers,
+        )
+        self.assertEqual(disabled.status_code, 200, disabled.text)
+        self.assertIsNone(disabled.json()["quota"]["max_concurrent_calls"])
+        self.assertIsNone(disabled.json()["quota"]["calls_per_minute"])
+
     def test_duplicate_route_creates_copy_with_new_identity(self):
         csrf = self.login()
         headers = {"X-CSRF-Token": csrf}

@@ -152,7 +152,10 @@ class DispatchService:
                         failure_code=error_code, termination_reason="DIAL_PRECHECK_FAILED",
                     )
                 else:
-                    ReleaseUnauthorizedReservationUseCase(uow, self.clock).execute(call_id)
+                    ReleaseUnauthorizedReservationUseCase(uow, self.clock).execute(
+                        call_id, failure_code=error_code,
+                        termination_reason="DIAL_PRECHECK_FAILED",
+                    )
         except Exception:
             uow.rollback()
         finally:

@@ -17,6 +17,12 @@ class DuplicateAppRequest(RequestModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
 
 
+class AppQuotaRequest(RequestModel):
+    max_concurrent_calls: int | None = Field(ge=1, le=10000)
+    calls_per_minute: int | None = Field(ge=1, le=10000)
+    expected_quota_version: int = Field(ge=1)
+
+
 class CreateTenantRequest(RequestModel):
     name: str = Field(min_length=1, max_length=255)
 

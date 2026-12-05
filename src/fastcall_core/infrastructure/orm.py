@@ -1,10 +1,12 @@
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     Column,
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     JSON,
     String,
     UniqueConstraint,
@@ -21,6 +23,13 @@ class RobotAppModel(Base):
     __tablename__ = "robot_app"
     __table_args__ = (
         UniqueConstraint("tenant_id", "app_code", name="uq_robot_app_tenant_code"),
+        CheckConstraint(
+            "(max_concurrent_calls IS NULL AND calls_per_minute IS NULL) OR "
+            "(max_concurrent_calls IS NOT NULL AND calls_per_minute IS NOT NULL "
+            "AND max_concurrent_calls BETWEEN 1 AND 10000 "
+            "AND calls_per_minute BETWEEN 1 AND 10000)",
+            name="ck_robot_app_quota",
+        ),
     )
 
     id = Column(String(40), primary_key=True)
@@ -31,6 +40,10 @@ class RobotAppModel(Base):
     enabled = Column(Boolean(), nullable=False)
     draft_json = Column(JSON(), nullable=False)
     draft_revision = Column(BigInteger(), nullable=False)
+    max_concurrent_calls = Column(Integer(), nullable=True)
+    calls_per_minute = Column(Integer(), nullable=True)
+    next_dial_at = Column(DateTime(6), nullable=True)
+    quota_version = Column(BigInteger(), nullable=False, default=1, server_default="1")
     created_at = Column(DateTime(6), nullable=False)
     updated_at = Column(DateTime(6), nullable=False)
 

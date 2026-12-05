@@ -75,7 +75,13 @@ class SqlAlchemyOutboundQueryRepository:
             statement = statement.where(RobotAppModel.tenant_id == tenant_id)
         models = self.session.execute(statement).scalars().all()
         return {
-            model.id: {"robot_code": model.app_code, "robot_name": model.name}
+            model.id: {
+                "robot_code": model.app_code, "robot_name": model.name,
+                "quota": {
+                    "max_concurrent_calls": model.max_concurrent_calls,
+                    "calls_per_minute": model.calls_per_minute,
+                },
+            }
             for model in models
         }
 

@@ -214,7 +214,7 @@ class DialScheduler:
                 contact = contacts[0]
                 phone = self._phone(contact)
                 call_id = new_id("call")
-                call = uow.scheduling.reserve_dialable(
+                reservation = uow.scheduling.reserve_dialable(
                     contact.id,
                     call_id,
                     new_id("origin"),
@@ -226,9 +226,12 @@ class DialScheduler:
                     auto_route=True,
                     phone=phone,
                 )
-                if call is None:
+                if reservation.call is None:
                     contact = uow.contacts.get(contact.id)
-                    if contact.pending_failover_from_call_id is not None:
+                    if (
+                        reservation.reason == "no_eligible_route"
+                        and contact.pending_failover_from_call_id is not None
+                    ):
                         parent = uow.calls.get(contact.pending_failover_from_call_id)
                         FinalizeCallUseCase(uow, self.clock).execute(
                             parent.id, parent.status, parent.result_code, "failed",

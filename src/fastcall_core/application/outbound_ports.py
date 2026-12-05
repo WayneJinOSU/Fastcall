@@ -21,8 +21,8 @@ class OutboundTaskRecord:
     scheduled_end_at: datetime.datetime | None
     calling_windows_json: list
     excluded_dates_json: list
-    max_concurrent_calls: int
-    calls_per_minute: int
+    max_concurrent_calls: int | None
+    calls_per_minute: int | None
     next_dial_at: datetime.datetime | None
     last_dispatched_at: datetime.datetime | None
     retry_policy_json: dict
@@ -36,6 +36,7 @@ class OutboundTaskRecord:
     origin: str = "outbound"
     organization_id: str = DEFAULT_ORGANIZATION_ID
     tenant_id: str = DEFAULT_TENANT_ID
+    quota_mode: str = "task"
 
 
 @dataclass
@@ -172,6 +173,7 @@ class WebhookDeliveryRecord:
 class OutboundTaskRepository(Protocol):
     def add(self, record: OutboundTaskRecord) -> None: ...
     def get(self, task_id: str) -> OutboundTaskRecord | None: ...
+    def has_nonterminal_app_mode_tasks(self, app_id: str) -> bool: ...
     def get_for_update(self, task_id: str) -> OutboundTaskRecord | None: ...
     def transition_status(self, task_id: str, target: str, expected_state_version: int, now): ...
 
@@ -188,7 +190,12 @@ class OutboundCallRepository(Protocol):
     def get(self, call_id: str) -> OutboundCallRecord | None: ...
     def get_for_update(self, call_id: str) -> OutboundCallRecord | None: ...
     def count_active(self, task_id: str | None = None) -> int: ...
-    def release_unauthorized_reservation(self, call_id: str, expected_state_version: int, now): ...
+    def count_active_by_app(self, app_id: str, for_update=False) -> int: ...
+    def count_active_by_apps(self, app_ids) -> dict: ...
+    def release_unauthorized_reservation(
+        self, call_id: str, expected_state_version: int, now,
+        failure_code="RESERVATION_EXPIRED", termination_reason="RESERVATION_EXPIRED",
+    ): ...
 
 
 class CallEventRepository(Protocol):

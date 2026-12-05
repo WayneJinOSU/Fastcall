@@ -31,6 +31,8 @@ def _time(value):
 
 
 def console_task_view(task, contact_statistics=None, call_statistics=None, robot=None):
+    app_quota = task.quota_mode == "app"
+    quota = (robot or {}).get("quota") or {}
     return {
         "task_id": task.id,
         "origin": task.origin,
@@ -48,6 +50,16 @@ def console_task_view(task, contact_statistics=None, call_statistics=None, robot
         "excluded_dates": task.excluded_dates_json,
         "max_concurrent_calls": task.max_concurrent_calls,
         "calls_per_minute": task.calls_per_minute,
+        "quota_mode": task.quota_mode,
+        "effective_quota": {
+            "source": "app" if app_quota else "task",
+            "max_concurrent_calls": (
+                quota.get("max_concurrent_calls") if app_quota else task.max_concurrent_calls
+            ),
+            "calls_per_minute": (
+                quota.get("calls_per_minute") if app_quota else task.calls_per_minute
+            ),
+        },
         "retry_policy": task.retry_policy_json,
         "state_version": task.state_version,
         "last_error_code": task.last_error_code,

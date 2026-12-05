@@ -16,6 +16,10 @@ class RobotAppRecord:
     updated_at: datetime.datetime
     organization_id: str = DEFAULT_ORGANIZATION_ID
     tenant_id: str = DEFAULT_TENANT_ID
+    max_concurrent_calls: int | None = None
+    calls_per_minute: int | None = None
+    next_dial_at: datetime.datetime | None = None
+    quota_version: int = 1
 
 
 @dataclass

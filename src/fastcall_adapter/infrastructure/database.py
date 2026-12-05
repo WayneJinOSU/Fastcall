@@ -18,8 +18,23 @@ REQUIRED_TABLES = {
     "scheduler_state",
     "outbound_call_analysis",
 }
+REQUIRED_NULLABLE_COLUMNS = {
+    "robot_app": {"max_concurrent_calls", "calls_per_minute", "next_dial_at"},
+    "outbound_task": {"max_concurrent_calls", "calls_per_minute"},
+}
+REQUIRED_NON_NULLABLE_COLUMNS = {
+    "robot_app": {"quota_version"},
+    "outbound_task": {"quota_mode"},
+}
+REQUIRED_CHECK_CONSTRAINTS = {
+    "robot_app": {"ck_robot_app_quota"},
+    "outbound_task": {"ck_outbound_task_quota"},
+}
 REQUIRED_COLUMNS = {
-    "outbound_task": {"origin", "organization_id", "tenant_id"},
+    "robot_app": {
+        "max_concurrent_calls", "calls_per_minute", "next_dial_at", "quota_version",
+    },
+    "outbound_task": {"origin", "organization_id", "tenant_id", "quota_mode"},
     "task_contact": {"organization_id", "tenant_id", "pending_failover_from_call_id"},
     "outbound_call": {
         "mock_browser_uuid", "claim_generation", "dial_phase", "organization_id", "tenant_id",
@@ -48,4 +63,31 @@ class Database(CoreDatabase):
                 if missing_columns:
                     raise RuntimeError(
                         f"Fast-Call Adapter schema is missing columns in {table}: {sorted(missing_columns)}"
+                    )
+            for table, required in REQUIRED_NULLABLE_COLUMNS.items():
+                non_nullable = {
+                    column["name"] for column in inspector.get_columns(table)
+                    if column["name"] in required and column.get("nullable") is False
+                }
+                if non_nullable:
+                    raise RuntimeError(
+                        f"Fast-Call Adapter columns must be nullable in {table}: {sorted(non_nullable)}"
+                    )
+            for table, required in REQUIRED_NON_NULLABLE_COLUMNS.items():
+                nullable = {
+                    column["name"] for column in inspector.get_columns(table)
+                    if column["name"] in required and column.get("nullable") is True
+                }
+                if nullable:
+                    raise RuntimeError(
+                        f"Fast-Call Adapter columns must be non-null in {table}: {sorted(nullable)}"
+                    )
+            for table, required in REQUIRED_CHECK_CONSTRAINTS.items():
+                present = {
+                    constraint["name"]
+                    for constraint in inspector.get_check_constraints(table)
+                }
+                if required - present:
+                    raise RuntimeError(
+                        f"Fast-Call Adapter schema is missing checks in {table}: {sorted(required - present)}"
                     )

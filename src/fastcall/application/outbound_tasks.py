@@ -47,9 +47,16 @@ class OutboundTasksUseCase:
         self.require_webhook_credentials = require_webhook_credentials
         self.require_destination_coverage = require_destination_coverage
 
+    def _view(self, task, status_counts=None):
+        app = (
+            self.uow.apps.get(task.robot_app_id, task.tenant_id)
+            if task.robot_app_id else None
+        )
+        return task_view(task, status_counts, app=app)
+
     def create(self, customer_task_id, data, created_by="openapi", commit=True):
         now = self.clock()
-        app = self.uow.apps.get_by_code(data["robot_code"], self.scope.tenant_id)
+        app = self.uow.apps.get_by_code_for_update(data["robot_code"], self.scope.tenant_id)
         if app is None:
             raise RobotConfigError("ROBOT_APP_NOT_FOUND", "Robot application not found")
         start = _utc(data.get("scheduled_start_at"))
@@ -60,6 +67,19 @@ class OutboundTasksUseCase:
         excluded = data.get("excluded_dates", [])
         validate_calling_windows(windows, excluded, data["timezone"])
         retry = RetryPolicy.from_dict(data["retry_policy"]).as_dict()
+        quota_mode = data.get("quota_mode", "task")
+        if quota_mode == "app":
+            max_concurrent_calls = None
+            calls_per_minute = None
+        elif quota_mode == "task":
+            max_concurrent_calls = data.get("max_concurrent_calls")
+            calls_per_minute = data.get("calls_per_minute")
+            if max_concurrent_calls is None or calls_per_minute is None:
+                raise RobotConfigError(
+                    "INVALID_TASK_QUOTA", "Task quota fields must be configured together"
+                )
+        else:
+            raise RobotConfigError("INVALID_TASK_QUOTA", "Task quota mode is invalid")
         values = {
             "customer_task_id": customer_task_id,
             "name": data["name"],
@@ -70,8 +90,9 @@ class OutboundTasksUseCase:
             "scheduled_end_at": end,
             "calling_windows_json": windows,
             "excluded_dates_json": excluded,
-            "max_concurrent_calls": data["max_concurrent_calls"],
-            "calls_per_minute": data["calls_per_minute"],
+            "max_concurrent_calls": max_concurrent_calls,
+            "calls_per_minute": calls_per_minute,
+            "quota_mode": quota_mode,
             "retry_policy_json": retry,
         }
         existing = self.uow.tasks.get_by_customer_id(
@@ -79,8 +100,14 @@ class OutboundTasksUseCase:
         )
         if existing:
             if all(getattr(existing, key) == value for key, value in values.items()):
-                return task_view(existing)
+                return self._view(existing)
             raise RobotConfigError("OUTBOUND_TASK_EXISTS", "customer_task_id has different content")
+        if quota_mode == "app" and (
+            app.max_concurrent_calls is None or app.calls_per_minute is None
+        ):
+            raise RobotConfigError(
+                "APP_QUOTA_REQUIRED", "App quota must be configured before creating a task"
+            )
         if end and end <= now:
             raise RobotConfigError("INVALID_TASK_SCHEDULE", "Task end must be in the future")
         task = OutboundTaskRecord(
@@ -96,7 +123,7 @@ class OutboundTasksUseCase:
         self.uow.tasks.add(task)
         if commit:
             self.uow.commit()
-        return task_view(task)
+        return self._view(task)
 
     def create_with_contacts(self, customer_task_id, data, items, created_by="console", variable_definitions=None):
         task = self.create(customer_task_id, data, created_by=created_by, commit=False)
@@ -114,7 +141,7 @@ class OutboundTasksUseCase:
         task = self.uow.tasks.get(task_id, self.scope.tenant_id)
         if task is None:
             raise RobotConfigError("OUTBOUND_TASK_NOT_FOUND", "Outbound task not found")
-        return task_view(task, self.uow.results.contact_status_counts(task_id))
+        return self._view(task, self.uow.results.contact_status_counts(task_id))
 
     def _validate_destination(self, task, phone):
         if self.require_destination_coverage and not self.uow.routing.has_destination_coverage(
@@ -210,6 +237,12 @@ class OutboundTasksUseCase:
         if self.uow.queries.next_import_seq(task_id, self.scope.tenant_id) == 1:
             raise RobotConfigError("CONTACTS_REQUIRED", "At least one contact is required")
         app = self.uow.apps.get(task.robot_app_id, task.tenant_id)
+        if task.quota_mode == "app" and (
+            app.max_concurrent_calls is None or app.calls_per_minute is None
+        ):
+            raise RobotConfigError(
+                "APP_QUOTA_REQUIRED", "App quota must be configured before starting a task"
+            )
         resolved = ResolveUseCase(self.uow).execute(app.app_code, task.tenant_id)
         for contact in self._contacts_in_batches(task):
             self._validate_destination(
@@ -234,13 +267,13 @@ class OutboundTasksUseCase:
             )
         if task.scheduled_start_at and task.scheduled_start_at > now:
             self.uow.commit()
-            return task_view(task)
+            return self._view(task)
         task = self.uow.tasks.transition_status(
             task_id, TaskStatus.RUNNING.value, task.state_version, now,
             tenant_id=self.scope.tenant_id,
         )
         self.uow.commit()
-        return task_view(task)
+        return self._view(task)
 
     def pause(self, task_id, expected_state_version):
         task = self.uow.tasks.transition_status(
@@ -248,7 +281,7 @@ class OutboundTasksUseCase:
             tenant_id=self.scope.tenant_id,
         )
         self.uow.commit()
-        return task_view(task)
+        return self._view(task)
 
     def resume(self, task_id, expected_state_version):
         if not self.sip_enabled:
@@ -264,4 +297,4 @@ class OutboundTasksUseCase:
         if completed is not None:
             task = completed
         self.uow.commit()
-        return task_view(task)
+        return self._view(task)

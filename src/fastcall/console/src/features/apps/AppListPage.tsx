@@ -2,7 +2,7 @@ import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { RobotApp } from '../../api/types';
 import Select from '../../components/ui/Select';
-import { createApp, duplicateApp, listApps, setAppEnabled } from './api';
+import { createApp, duplicateApp, listApps, setAppEnabled, updateAppQuota } from './api';
 
 function shortId(value: string) {
   return `${value.slice(0, 12)}…`;
@@ -21,6 +21,9 @@ export default function AppListPage() {
   const [status, setStatus] = useState('all');
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
+  const [quotaApp, setQuotaApp] = useState<RobotApp | null>(null);
+  const [quotaCapacity, setQuotaCapacity] = useState(10);
+  const [quotaCpm, setQuotaCpm] = useState(30);
   const [submitting, setSubmitting] = useState(false);
 
   async function load() {
@@ -74,6 +77,36 @@ export default function AppListPage() {
     }
   }
 
+  function openQuota(app: RobotApp) {
+    setQuotaApp(app);
+    setQuotaCapacity(app.quota.max_concurrent_calls ?? 10);
+    setQuotaCpm(app.quota.calls_per_minute ?? 30);
+    setError('');
+  }
+
+  async function saveQuota(maxConcurrentCalls: number | null, callsPerMinute: number | null) {
+    if (!quotaApp) return;
+    setSubmitting(true);
+    setError('');
+    try {
+      const updated = await updateAppQuota(
+        quotaApp.app_id, maxConcurrentCalls, callsPerMinute, quotaApp.quota.quota_version,
+      );
+      setApps(items => items.map(item => item.app_id === updated.app_id ? updated : item));
+      setQuotaApp(null);
+    } catch (err) {
+      if (err instanceof Error && 'status' in err && err.status === 409) {
+        await load();
+        setQuotaApp(null);
+        setError('应用额度已被其他操作更新，已为你刷新');
+      } else {
+        setError(err instanceof Error ? err.message : '额度保存失败');
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   async function submitCreate(event: FormEvent) {
     event.preventDefault();
     setSubmitting(true);
@@ -116,14 +149,16 @@ export default function AppListPage() {
                 <div className="facts">
                   <div><div className="fact-label">Release</div><div className="fact-value">{app.current_release ? shortId(app.current_release.robot_app_version_id) : '暂无 Release'}</div></div>
                   <div><div className="fact-label">启停状态</div><div className="switch-wrap"><button className={`toggle ${app.enabled ? 'on' : ''}`} role="switch" aria-checked={app.enabled} aria-label={`${app.enabled ? '停用' : '启用'}${app.name}`} disabled={submitting} onClick={() => void toggle(app)} /><span className={app.enabled ? 'status-enabled' : ''}>{app.enabled ? '已启用' : '已停用'}</span></div></div>
+                  <div><div className="fact-label">应用额度</div><div className="fact-value">{app.quota.max_concurrent_calls === null ? '未设置' : `${app.quota.max_concurrent_calls} 路 / ${app.quota.calls_per_minute} 次每分钟`}</div></div>
                   <div className="fact-time"><div className="fact-label">更新时间</div><div className="fact-value">{formatTime(app.updated_at)}</div></div>
                 </div>
-                <div className="card-footer"><div className="card-actions"><button className="action primary-link" onClick={() => navigate(`/apps/${app.app_id}/edit`)}>编辑配置</button><button className="action" aria-label={`复制应用 ${app.name}`} disabled={submitting} onClick={() => void duplicate(app)}>复制</button></div><span className="revision">草稿 r{app.draft_revision}</span></div>
+                <div className="card-footer"><div className="card-actions"><button className="action primary-link" onClick={() => navigate(`/apps/${app.app_id}/edit`)}>编辑配置</button><button className="action" aria-label={`额度管理 ${app.name}`} disabled={submitting} onClick={() => openQuota(app)}>额度</button><button className="action" aria-label={`复制应用 ${app.name}`} disabled={submitting} onClick={() => void duplicate(app)}>复制</button></div><span className="revision">草稿 r{app.draft_revision}</span></div>
               </article>
             ))}
           </div>
         )}
       </section>
+      {quotaApp && <div className="modal-overlay" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setQuotaApp(null); }}><form className="modal" onSubmit={event => { event.preventDefault(); void saveQuota(quotaCapacity, quotaCpm); }}><div className="modal-head"><h2>应用额度 · {quotaApp.name}</h2><button type="button" className="icon-close" onClick={() => setQuotaApp(null)}>×</button></div><p className="modal-description">该应用下所有运行中的任务共享这两项上限。当前活动 Call：{quotaApp.quota.active_call_count ?? '—'}。</p><label>最大同时通话数<input aria-label="最大同时通话数" type="number" min="1" max="10000" value={quotaCapacity} onChange={event => setQuotaCapacity(Number(event.target.value))} required /></label><label>每分钟最大拨号数<input aria-label="每分钟最大拨号数" type="number" min="1" max="10000" value={quotaCpm} onChange={event => setQuotaCpm(Number(event.target.value))} required /></label><div className="modal-actions">{quotaApp.quota.max_concurrent_calls !== null && <button type="button" className="button danger" disabled={submitting} onClick={() => { if (window.confirm('停用应用共享额度？各任务自身的额度仍会继续生效。')) void saveQuota(null, null); }}>停用应用额度</button>}<button type="button" className="button" onClick={() => setQuotaApp(null)}>取消</button><button className="button primary" disabled={submitting}>{submitting ? '保存中…' : '保存额度'}</button></div></form></div>}
       {createOpen && <div className="modal-overlay" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setCreateOpen(false); }}><form className="modal" onSubmit={submitCreate}><div className="modal-head"><h2>新建应用</h2><button type="button" className="icon-close" onClick={() => setCreateOpen(false)}>×</button></div><p className="modal-description">只需填写名称，系统会自动生成稳定的应用代码。</p><label>应用名称<input value={name} onChange={event => setName(event.target.value)} placeholder="Standard English" required /></label><div className="modal-actions"><button type="button" className="button" onClick={() => setCreateOpen(false)}>取消</button><button className="button primary" disabled={submitting}>{submitting ? '创建中…' : '创建并编辑'}</button></div></form></div>}
     </div>
   );

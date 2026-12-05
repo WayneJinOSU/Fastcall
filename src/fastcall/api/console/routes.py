@@ -13,6 +13,7 @@ from fastcall.api.console.auth import (
 )
 from fastcall.api.dependencies import get_uow
 from fastcall.api.requests import (
+    AppQuotaRequest,
     CreateAppRequest,
     CreateTenantRequest,
     DraftRequest,
@@ -129,6 +130,14 @@ def get_app(app_id: str, uow=Depends(get_uow), session=Depends(console_session))
 @router.put("/robot-apps/{app_id}/draft")
 def update_draft(app_id: str, payload: DraftRequest, uow=Depends(get_uow), session=Depends(console_admin_write_session)):
     return RobotAppsUseCase(uow, session.scope).update_draft(app_id, payload.draft_revision, payload.config, session.actor)
+
+
+@router.put("/robot-apps/{app_id}/quota")
+def update_quota(app_id: str, payload: AppQuotaRequest, uow=Depends(get_uow), session=Depends(console_admin_write_session)):
+    return RobotAppsUseCase(uow, session.scope).update_quota(
+        app_id, payload.max_concurrent_calls, payload.calls_per_minute,
+        payload.expected_quota_version, session.actor,
+    )
 
 
 @router.put("/robot-apps/{app_id}/enabled")

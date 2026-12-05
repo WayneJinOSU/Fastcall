@@ -19,7 +19,7 @@ from fastcall_core.application.outbound_ports import CallEventRecord
 from fastcall_core.domain.errors import RobotConfigError
 from fastcall_core.domain.tenancy import TenantScope
 from fastcall_core.infrastructure.orm import RobotAppVersionModel, RobotConfigAuditLogModel
-from fastcall_core.infrastructure.outbound_orm import CallEventModel, OutboundCallModel
+from fastcall_core.infrastructure.outbound_orm import CallEventModel, OutboundCallModel, OutboundTaskModel
 from fastcall.application.outbound_tasks import OutboundTasksUseCase
 from fastcall.application.console_users import ConsoleUsersUseCase
 from fastcall.application.credential_admin import CredentialAdminUseCase
@@ -90,7 +90,7 @@ class MySQLIntegrationTests(unittest.TestCase):
                 connection.execute(text(f"DROP TRIGGER IF EXISTS {table}_no_delete"))
             for table in (
                 "call_record", "scheduler_state", "outbound_call_analysis", "call_analysis",
-                "sip_trunk_health", "tenant_trunk_grant", "sip_trunk",
+                "sip_trunk_health", "tenant_trunk_grant", "sip_trunk_secret", "sip_trunk",
                 "webhook_delivery", "call_blacklist", "call_event",
                 "outbound_call", "task_contact", "outbound_task",
                 "robot_config_audit_log", "robot_release", "robot_app_version",
@@ -142,6 +142,15 @@ class MySQLIntegrationTests(unittest.TestCase):
         from fastcall.infrastructure.database import Database
 
         Database(self.engine, self.sessions).verify()
+        from fastcall_adapter.infrastructure.database import Database as AdapterDatabase
+        AdapterDatabase(self.engine, self.sessions).verify()
+        with self.assertRaises(DatabaseError):
+            self.uow.session.execute(
+                text("UPDATE robot_app SET max_concurrent_calls = 10 WHERE id = :app_id"),
+                {"app_id": self.app["app_id"]},
+            )
+            self.uow.session.commit()
+        self.uow.session.rollback()
         report = self.apps.validate(self.app["app_id"], 1, self.validator)
         published = PublicationUseCase(self.uow, self.validator).publish(
             self.app["app_id"], 1, report["config_hash"], "integration"
@@ -539,7 +548,7 @@ class MySQLIntegrationTests(unittest.TestCase):
         health.applied_config_revision = 1
         health.health_observed_config_revision = 1
         self.uow.commit()
-        TrunkAdminUseCase(self.uow, scope).update_trunk(
+        TrunkAdminUseCase(self.uow, scope, clock=lambda: NOW).update_trunk(
             trunk["trunk_id"], {"admin_status": "enabled"}, 1, "integration"
         )
         selected = self.uow.routing.select_route_for_reservation(
@@ -551,24 +560,217 @@ class MySQLIntegrationTests(unittest.TestCase):
         def reserve(index):
             uow = SqlAlchemyUnitOfWork(self.sessions())
             try:
-                call = uow.scheduling.reserve_dialable(
+                reservation = uow.scheduling.reserve_dialable(
                     f"route_contact_{index}", f"route_call_{index}", f"route_origin_{index}",
                     NOW, NOW, [("a" * 64, "v1")], 10, 60, auto_route=True, phone="+12025550101",
                 )
-                if call is not None:
+                if reservation.call is not None:
                     uow.commit()
-                return call
+                return reservation
             finally:
                 uow.close()
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             results = list(executor.map(reserve, (1, 2)))
-        self.assertEqual(sum(call is not None for call in results), 1)
+        self.assertEqual(sum(result.call is not None for result in results), 1)
         self.uow.session.rollback()
         statuses = sorted(
             self.uow.contacts.get(f"route_contact_{index}").status for index in (1, 2)
         )
         self.assertEqual(statuses, ["calling", "pending"])
+
+    def test_concurrent_reservations_respect_shared_app_capacity(self):
+        from fastcall.application.trunk_admin import TrunkAdminUseCase
+        from fastcall.infrastructure.tenant_orm import TenantModel
+
+        scope = TenantScope("org_default", "tenant_default")
+        self.uow.tenants.add_tenant(TenantModel(
+            id="tenant_default", organization_id="org_default", code="default",
+            name="Default", status="active", created_at=NOW, updated_at=NOW,
+        ))
+        report = self.apps.validate(self.app["app_id"], 1, self.validator)
+        published = PublicationUseCase(self.uow, self.validator).publish(
+            self.app["app_id"], 1, report["config_hash"], "integration"
+        )
+        self.apps.update_quota(self.app["app_id"], 1, 600, 1, "integration")
+        for index in (1, 2):
+            task = task_record(f"app_task_{index}", f"app_customer_{index}")
+            task.robot_app_id = self.app["app_id"]
+            task.robot_version_id = published["robot_app_version_id"]
+            task.config_hash = published["config_hash"]
+            self.uow.tasks.add(task)
+            contact = contact_record(
+                f"app_contact_{index}", f"app_task_{index}", chr(ord("a") + index) * 64
+            )
+            contact.customer_contact_id = f"customer-{index}"
+            contact.import_seq = index
+            self.uow.contacts.add(contact)
+        trunk = TrunkAdminUseCase(self.uow, scope).create_trunk({
+            "code": "app-quota-mysql", "display_name": "App quota", "provider": "test",
+            "destination_prefix": "1", "max_concurrent_calls": 10, "calls_per_minute": 600,
+            "host": "sip.example.com", "register": False,
+        }, "integration")
+        TrunkAdminUseCase(self.uow, scope).create_grant(
+            trunk["trunk_id"], "tenant_default",
+            {"max_concurrent_calls": 10, "calls_per_minute": 600}, "integration",
+        )
+        health = self.uow.routing.get_health(trunk["trunk_id"])
+        health.inventory_present = True
+        health.health_state = "healthy"
+        health.registration_state = "reged"
+        health.observed_at = NOW
+        health.apply_state = "applied"
+        health.applied_config_revision = 1
+        health.health_observed_config_revision = 1
+        from fastcall_core.infrastructure.orm import RobotAppModel
+        self.uow.session.get(RobotAppModel, self.app["app_id"]).next_dial_at = None
+        self.uow.commit()
+        TrunkAdminUseCase(self.uow, scope, clock=lambda: NOW).update_trunk(
+            trunk["trunk_id"], {"admin_status": "enabled"}, 1, "integration"
+        )
+
+        def reserve(index):
+            uow = SqlAlchemyUnitOfWork(self.sessions())
+            try:
+                reservation = uow.scheduling.reserve_dialable(
+                    f"app_contact_{index}", f"app_call_{index}", f"app_origin_{index}",
+                    NOW, NOW, [("a" * 64, "v1")], 10, 600,
+                    auto_route=True, phone="+12025550101",
+                )
+                if reservation.call is not None:
+                    uow.commit()
+                return reservation
+            finally:
+                uow.close()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(reserve, (1, 2)))
+        self.assertEqual(sum(result.call is not None for result in results), 1)
+        self.assertIn("app_backpressure", {result.reason for result in results})
+        self.uow.session.rollback()
+        self.assertEqual(self.uow.calls.count_active_by_app(self.app["app_id"]), 1)
+
+    def test_app_only_upgrade_preserves_legacy_task_and_creates_app_task(self):
+        from fastcall.infrastructure.database import Database
+        from fastcall_adapter.infrastructure.database import Database as AdapterDatabase
+
+        self.apps.update_quota(self.app["app_id"], 10, 60, 1, "integration")
+        tasks = OutboundTasksUseCase(self.uow, None, None)
+        legacy = tasks.create("mysql-legacy-task", {
+            "name": "Legacy", "robot_code": "example-standard-en",
+            "timezone": "UTC", "default_country_code": "1",
+            "max_concurrent_calls": 2, "calls_per_minute": 30,
+            "retry_policy": {"max_retries": 0, "retry_intervals_sec": [], "retry_on": []},
+        })
+        with self.engine.begin() as connection:
+            connection.execute(text(
+                "ALTER TABLE outbound_task DROP CHECK ck_outbound_task_quota"
+            ))
+            connection.execute(text(
+                "ALTER TABLE outbound_task DROP COLUMN quota_mode"
+            ))
+            connection.execute(text(
+                "ALTER TABLE outbound_task MODIFY max_concurrent_calls INT NOT NULL, "
+                "MODIFY calls_per_minute INT NOT NULL"
+            ))
+        self._execute_sql_file("deploy/mysql/fastcall_app_only_quota_upgrade.sql")
+        Database(self.engine, self.sessions).verify()
+        AdapterDatabase(self.engine, self.sessions).verify()
+        self.uow.session.rollback()
+        self.uow.session.expire_all()
+        legacy_model = self.uow.session.get(OutboundTaskModel, legacy["task_id"])
+        self.assertEqual(legacy_model.quota_mode, "task")
+        self.assertEqual(legacy_model.max_concurrent_calls, 2)
+        app_task = tasks.create("mysql-app-task", {
+            "name": "App only", "robot_code": "example-standard-en",
+            "timezone": "UTC", "default_country_code": "1", "quota_mode": "app",
+            "retry_policy": {"max_retries": 0, "retry_intervals_sec": [], "retry_on": []},
+        })
+        self.assertEqual(app_task["quota_mode"], "app")
+        self.assertIsNone(app_task["max_concurrent_calls"])
+        self.assertEqual(app_task["effective_quota"]["max_concurrent_calls"], 10)
+        with self.assertRaises(DatabaseError):
+            self.uow.session.execute(
+                text("UPDATE outbound_task SET max_concurrent_calls = 1 WHERE id = :task_id"),
+                {"task_id": app_task["task_id"]},
+            )
+            self.uow.session.commit()
+        self.uow.session.rollback()
+        with self.engine.begin() as connection:
+            connection.execute(text(
+                "ALTER TABLE outbound_task DROP CHECK ck_outbound_task_quota"
+            ))
+        with self.assertRaisesRegex(RuntimeError, "missing checks"):
+            Database(self.engine, self.sessions).verify()
+        with self.assertRaisesRegex(RuntimeError, "missing checks"):
+            AdapterDatabase(self.engine, self.sessions).verify()
+
+    def test_app_task_creation_and_quota_disable_are_serialized(self):
+        from threading import Barrier
+
+        for index in (1, 2):
+            code = f"quota-race-{index}"
+            config = valid_config()
+            config["app"] = {"code": code, "name": f"Quota race {index}"}
+            setup = SqlAlchemyUnitOfWork(self.sessions())
+            apps = RobotAppsUseCase(setup)
+            app = apps.create(code, config["app"]["name"], config, "integration")
+            apps.update_quota(app["app_id"], 10, 60, 1, "integration")
+            setup.close()
+            barrier = Barrier(2)
+
+            def create_task():
+                uow = SqlAlchemyUnitOfWork(self.sessions())
+                try:
+                    barrier.wait()
+                    return OutboundTasksUseCase(uow, None, None).create(
+                        f"quota-race-task-{index}", {
+                            "name": "Race", "robot_code": code,
+                            "timezone": "UTC", "default_country_code": "1",
+                            "quota_mode": "app", "retry_policy": {
+                                "max_retries": 0, "retry_intervals_sec": [], "retry_on": [],
+                            },
+                        }
+                    )
+                except RobotConfigError as error:
+                    uow.rollback()
+                    return error.code
+                finally:
+                    uow.close()
+
+            def disable_quota():
+                uow = SqlAlchemyUnitOfWork(self.sessions())
+                try:
+                    barrier.wait()
+                    return RobotAppsUseCase(uow).update_quota(
+                        app["app_id"], None, None, 2, "integration"
+                    )
+                except RobotConfigError as error:
+                    uow.rollback()
+                    return error.code
+                finally:
+                    uow.close()
+
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                create_future = executor.submit(create_task)
+                disable_future = executor.submit(disable_quota)
+                created = create_future.result()
+                disabled = disable_future.result()
+            verify = SqlAlchemyUnitOfWork(self.sessions())
+            try:
+                has_app_task = verify.tasks.has_nonterminal_app_mode_tasks(app["app_id"])
+                current = verify.apps.get(app["app_id"], "tenant_default")
+                if isinstance(created, dict):
+                    self.assertEqual(disabled, "APP_QUOTA_IN_USE")
+                    self.assertTrue(has_app_task)
+                    self.assertEqual(current.max_concurrent_calls, 10)
+                else:
+                    self.assertEqual(created, "APP_QUOTA_REQUIRED")
+                    self.assertIsInstance(disabled, dict)
+                    self.assertFalse(has_app_task)
+                    self.assertIsNone(current.max_concurrent_calls)
+            finally:
+                verify.close()
 
     def test_concurrent_grants_cannot_overallocate_trunk(self):
         from fastcall.application.trunk_admin import TrunkAdminUseCase
@@ -685,6 +887,7 @@ class MySQLIntegrationTests(unittest.TestCase):
             for statement in (
                 "DROP TABLE sip_trunk_health",
                 "DROP TABLE tenant_trunk_grant",
+                "DROP TABLE sip_trunk_secret",
                 "DROP TABLE sip_trunk",
                 "DROP TABLE api_credential",
                 "DROP TABLE webhook_credential",

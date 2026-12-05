@@ -29,6 +29,13 @@ export interface ReleaseSummary {
   updated_at: string;
 }
 
+export interface AppQuota {
+  max_concurrent_calls: number | null;
+  calls_per_minute: number | null;
+  quota_version: number;
+  active_call_count: number | null;
+}
+
 export interface RobotApp {
   app_id: string;
   app_code: string;
@@ -36,6 +43,7 @@ export interface RobotApp {
   enabled: boolean;
   draft: AppConfig;
   draft_revision: number;
+  quota: AppQuota;
   created_at: string;
   updated_at: string;
   current_release: ReleaseSummary | null;

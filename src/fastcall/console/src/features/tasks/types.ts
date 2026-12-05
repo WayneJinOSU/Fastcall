@@ -18,8 +18,14 @@ export interface OutboundTask {
   scheduled_end_at: string | null;
   calling_windows: Array<Record<string, unknown>>;
   excluded_dates: string[];
-  max_concurrent_calls: number;
-  calls_per_minute: number;
+  max_concurrent_calls: number | null;
+  calls_per_minute: number | null;
+  quota_mode: 'task' | 'app';
+  effective_quota: {
+    source: 'task' | 'app';
+    max_concurrent_calls: number | null;
+    calls_per_minute: number | null;
+  };
   retry_policy: { max_retries?: number; retry_intervals_sec?: number[]; retry_on?: string[] };
   state_version: number;
   last_error_code: string | null;

@@ -18,8 +18,6 @@ export default function TaskCreatePage() {
   const [startMode, setStartMode] = useState('now');
   const [startAt, setStartAt] = useState('');
   const [endAt, setEndAt] = useState('');
-  const [maxConcurrent, setMaxConcurrent] = useState('10');
-  const [callsPerMinute, setCallsPerMinute] = useState('30');
   const [variables, setVariables] = useState<{ key: string; type?: string }[]>([]);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
@@ -108,8 +106,6 @@ export default function TaskCreatePage() {
         default_country_code: countryCode,
         scheduled_start_at: startMode === 'schedule' ? startAt : '',
         scheduled_end_at: endAt,
-        max_concurrent_calls: maxConcurrent,
-        calls_per_minute: callsPerMinute,
       }, file);
       navigate(`/tasks/${task.task_id}`);
     } catch (err) {
@@ -164,13 +160,10 @@ export default function TaskCreatePage() {
         </div>}
       </section>
       <section className="editor-card form-card">
-        <div className="editor-card-head"><span className="editor-card-title">高级参数（可使用默认值）</span></div>
-        <div className="form-grid two">
-          <label>最大并发<input aria-label="最大并发" type="number" min="1" value={maxConcurrent} onChange={event => setMaxConcurrent(event.target.value)} /></label>
-          <label>每分钟拨号<input aria-label="每分钟拨号" type="number" min="1" value={callsPerMinute} onChange={event => setCallsPerMinute(event.target.value)} /></label>
-        </div>
+        <div className="editor-card-head"><div><span className="editor-card-title">应用共享额度</span><span className="editor-card-subtitle">任务不再单独分配并发或拨号速度</span></div></div>
+        {selectedApp && <p>{selectedApp.quota.max_concurrent_calls === null ? '当前应用尚未设置共享额度，请先在应用列表完成额度管理。' : `当前应用最多同时通话 ${selectedApp.quota.max_concurrent_calls} 路，每分钟拨号 ${selectedApp.quota.calls_per_minute} 次；所有运行中的任务共享。`}</p>}
       </section>
-      <div className="heading-actions"><button className="button primary" type="submit" disabled={submitting || !selectedApp || !file}>{submitting ? '创建中…' : '创建并导入'}</button></div>
+      <div className="heading-actions"><button className="button primary" type="submit" disabled={submitting || !selectedApp || selectedApp.quota.max_concurrent_calls === null || selectedApp.quota.calls_per_minute === null || !file}>{submitting ? '创建中…' : '创建并导入'}</button></div>
     </form>
   </div>;
 }

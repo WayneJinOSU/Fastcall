@@ -72,7 +72,7 @@ src/fastcall_core/
 - 计算重试、时间窗、技术结果和联系人状态。
 - 更新 Call/Contact、重试额度、结果 revision 和首次终态 Outbox。
 - 必要时完成任务并生成任务 Outbox。
-- 只有原始 Q.850/SIP 白名单且未接听的明确技术故障可进入 `pending_failover`；此时不生成联系人最终 Outbox、不消耗业务 retry。Scheduler 通过唯一 `failover_from_call_id` 创建第二跳，父子归属一致、Trunk 不同且不得递归；无候选或子 Call 授权前失败按普通 retry/final 确定性收口。
+- 只有原始 Q.850/SIP 白名单且未接听的明确技术故障可进入 `pending_failover`；此时不生成联系人最终 Outbox、不消耗业务 retry。Scheduler 通过唯一 `failover_from_call_id` 创建第二跳，父子归属一致、Trunk 不同且不得递归；无候选时按父结果 retry/final 收口。任何 `dial_requested_at IS NULL` 的子 Call 预授权失败统一取消预留并回普通 pending，不占业务 retry；后续使用新的首轮 route attempt，避免同一 parent 重复创建 child。
 
 `CompleteTaskUseCase` 的完成统计是完成时快照。嵌套调用使用 `commit=False`，最外层用例只提交一次。不同来源的重复事件只记录，不重复收敛。unknown 不换线、不进入 pending failover。
 
@@ -98,15 +98,16 @@ src/fastcall_core/
 
 `ReleaseUnauthorizedReservationUseCase` 统一处理 Scheduler 和 Adapter 的释放：
 
-- 正常任务确认未授权后释放并重新 pending。
+- 正常任务确认未授权后释放并重新 pending；failover child 也回普通 pending，不再按父结果消费业务重试。
 - 已取消任务使用 cancelled 终态，不让联系人重新 pending。
 - 保留 `state_version`、活动关系和 `dial_requested_at IS NULL` 条件。
+- 释放接收实际失败原因；App 背压保留 `APP_*`，普通过期使用 `RESERVATION_EXPIRED`。
 
 ## 5. DAO 与 UOW 规则
 
 ### 共享 DAO
 
-core 提供 Task/Contact/Call、事件、Outbox、结果、Session、Analysis、Robot 版本读取、blacklist 和 `scheduler_state` 的唯一共享实现。
+core 提供 Task/Contact/Call、事件、Outbox、结果、Session、Analysis、Robot 版本读取、blacklist 和 `scheduler_state` 的唯一共享实现。共享 Call DAO 同时提供按 `Call → Task → robot_app_id` 的 App 活动容量单查与批量聚合；不在 Call 上冗余 App ID，不持久化额度余额。
 
 ### 不整类搬迁混合职责
 
@@ -227,7 +228,8 @@ reserved → dialing → ringing → answered → talking
 |---|---|
 | `organization`、`tenant`、membership | 固定 default 归属、账号与 Organization/Tenant 角色关系 |
 | `sip_trunk`、`sip_trunk_secret`、`tenant_trunk_grant`、`sip_trunk_health` | 公司级线路（含接入参数与 config_revision）、加密密码、Tenant 保障额度、健康/熔断/恢复探测与 apply 状态 |
-| `outbound_task` | 不可变归属、固定 Robot 版本、时区、窗口、容量、速率、状态/结果版本；回调字段已移除 |
+| `robot_app` | 稳定应用归属、启停、草稿，以及可选共享并发/CPM、pacing 和独立 quota_version；额度不进入发布版本 |
+| `outbound_task` | 不可变归属、固定 Robot 版本、时区、窗口、`quota_mode=task/app`、历史 Task 容量/速率、状态/结果版本；app 模式旧额度字段为 NULL；回调字段已移除 |
 | `task_contact` | 加密号码/变量、HMAC、重试、活动 Call、最终结果；同任务客户 ID、号码和导入序号唯一 |
 | `outbound_call` | 每次呼叫的不可变归属与固定 Trunk、父子 failover、授权、通道、Session、核查、原始 Q.850/SIP 事实和状态版本 |
 | `call_event` | 来源稳定事件 ID、脱敏 payload/hash、处理租约；同来源 ID 唯一，同 ID 不同 hash 为冲突 |

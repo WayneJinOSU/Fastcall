@@ -8,7 +8,10 @@ from fastcall_core.application.records import (
 )
 
 
-def app_view(app: RobotAppRecord, release: RobotReleaseRecord | None = None) -> dict:
+def app_view(
+    app: RobotAppRecord, release: RobotReleaseRecord | None = None,
+    active_call_count: int | None = None,
+) -> dict:
     return {
         "app_id": app.id,
         "app_code": app.app_code,
@@ -16,6 +19,12 @@ def app_view(app: RobotAppRecord, release: RobotReleaseRecord | None = None) -> 
         "enabled": app.enabled,
         "draft": copy.deepcopy(app.draft_json),
         "draft_revision": app.draft_revision,
+        "quota": {
+            "max_concurrent_calls": app.max_concurrent_calls,
+            "calls_per_minute": app.calls_per_minute,
+            "quota_version": app.quota_version,
+            "active_call_count": active_call_count,
+        },
         "created_at": isoformat(app.created_at),
         "updated_at": isoformat(app.updated_at),
         "current_release": None if release is None else {

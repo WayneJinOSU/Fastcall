@@ -173,6 +173,7 @@ class SchemaStartupTests(unittest.TestCase):
             "pending_failover_from_call_id", "business_result", "active_user_id",
             "token_ciphertext", "token_key_version", "token_suffix", "active_main_tenant_id",
             "email", "password_hash", "display_name", "role", "status", "auth_version", "id", "created_at", "updated_at",
+            "max_concurrent_calls", "calls_per_minute", "next_dial_at", "quota_version", "quota_mode",
         }
         with patch("fastcall.infrastructure.database.inspect") as inspector:
             inspector.return_value.get_table_names.return_value = tables
@@ -183,7 +184,36 @@ class SchemaStartupTests(unittest.TestCase):
                 {"name": "uq_tenant_membership_active_user", "unique": True, "column_names": ["active_user_id"]},
                 {"name": "uq_api_credential_active_main", "unique": True, "column_names": ["active_main_tenant_id"]},
             ]
+            inspector.return_value.get_check_constraints.side_effect = lambda table: [
+                {"name": f"ck_{table}_quota"}
+            ]
             database.verify()
+            inspector.return_value.get_columns.side_effect = lambda table: [
+                {"name": name, "nullable": not (
+                    table == "outbound_task" and name == "max_concurrent_calls"
+                )}
+                for name in columns
+            ]
+            with self.assertRaisesRegex(RuntimeError, "must be nullable"):
+                database.verify()
+            inspector.return_value.get_columns.side_effect = lambda table: [
+                {"name": name, "nullable": True} for name in columns
+            ]
+            with self.assertRaisesRegex(RuntimeError, "must be non-null"):
+                database.verify()
+            inspector.return_value.get_columns.side_effect = lambda table: [
+                {
+                    "name": name,
+                    "nullable": name in {
+                        "max_concurrent_calls", "calls_per_minute", "next_dial_at",
+                    },
+                }
+                for name in columns
+            ]
+            inspector.return_value.get_check_constraints.side_effect = None
+            inspector.return_value.get_check_constraints.return_value = []
+            with self.assertRaisesRegex(RuntimeError, "missing checks"):
+                database.verify()
 
 
 if __name__ == "__main__":

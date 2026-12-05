@@ -1,4 +1,5 @@
 import copy
+import datetime
 
 from fastcall_core.application.dto import new_id, utcnow
 from fastcall.application.dto import app_view
@@ -53,14 +54,22 @@ class RobotAppsUseCase:
         self.scope = scope
 
     def list(self):
+        apps = self.uow.apps.list(self.scope.tenant_id)
+        active_counts = self.uow.calls.count_active_by_apps([app.id for app in apps])
         return [
-            app_view(app, self.uow.releases.get(app.id))
-            for app in self.uow.apps.list(self.scope.tenant_id)
+            app_view(
+                app, self.uow.releases.get(app.id),
+                active_call_count=active_counts.get(app.id, 0),
+            )
+            for app in apps
         ]
 
     def get(self, app_id):
         app = _get_app(self.uow, app_id, tenant_id=self.scope.tenant_id)
-        return app_view(app, self.uow.releases.get(app.id))
+        return app_view(
+            app, self.uow.releases.get(app.id),
+            active_call_count=self.uow.calls.count_active_by_app(app.id),
+        )
 
     def create(self, app_code, name, config, actor):
         app_code = (app_code or "").strip() or new_id("robot")
@@ -93,7 +102,7 @@ class RobotAppsUseCase:
         except Exception:
             self.uow.rollback()
             raise
-        return app_view(app)
+        return app_view(app, active_call_count=0)
 
     def duplicate(self, app_id, name, actor):
         source = _get_app(self.uow, app_id, tenant_id=self.scope.tenant_id)
@@ -126,6 +135,57 @@ class RobotAppsUseCase:
             self.uow.rollback()
             raise
         return app_view(app)
+
+    def update_quota(
+        self, app_id, max_concurrent_calls, calls_per_minute, expected_quota_version, actor
+    ):
+        values = (max_concurrent_calls, calls_per_minute)
+        if (max_concurrent_calls is None) != (calls_per_minute is None) or any(
+            value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 10000
+            )
+            for value in values
+        ):
+            raise RobotConfigError(
+                "INVALID_APP_QUOTA", "App concurrent calls and CPM must be configured together"
+            )
+        try:
+            app = _get_app(
+                self.uow, app_id, lock=True, tenant_id=self.scope.tenant_id
+            )
+            if app.quota_version != expected_quota_version:
+                raise RobotConfigError(
+                    "APP_QUOTA_VERSION_CONFLICT", "App quota has changed"
+                )
+            if (
+                max_concurrent_calls is None
+                and self.uow.tasks.has_nonterminal_app_mode_tasks(app.id)
+            ):
+                raise RobotConfigError(
+                    "APP_QUOTA_IN_USE", "App quota is used by nonterminal tasks"
+                )
+            now = utcnow()
+            if calls_per_minute is None:
+                app.next_dial_at = None
+            elif calls_per_minute != app.calls_per_minute:
+                app.next_dial_at = now + datetime.timedelta(seconds=60 / calls_per_minute)
+            app.max_concurrent_calls = max_concurrent_calls
+            app.calls_per_minute = calls_per_minute
+            app.quota_version += 1
+            app.updated_at = now
+            self.uow.apps.save_quota(app)
+            _audit(self.uow, actor, "app.quota.update", app.id, {
+                "max_concurrent_calls": max_concurrent_calls,
+                "calls_per_minute": calls_per_minute,
+                "quota_version": app.quota_version,
+            })
+            self.uow.commit()
+        except Exception:
+            self.uow.rollback()
+            raise
+        return app_view(
+            app, active_call_count=self.uow.calls.count_active_by_app(app.id)
+        )
 
     def set_enabled(self, app_id, enabled, actor):
         try:

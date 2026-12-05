@@ -8,7 +8,10 @@ class ReleaseUnauthorizedReservationUseCase:
         self.uow = uow
         self.clock = clock
 
-    def execute(self, call_id, commit=True):
+    def execute(
+        self, call_id, commit=True, failure_code="RESERVATION_EXPIRED",
+        termination_reason="RESERVATION_EXPIRED",
+    ):
         call = self.uow.calls.get(call_id)
         if call.trunk_id is not None:
             self.uow.sessions.lock_routed(call_id)
@@ -20,15 +23,10 @@ class ReleaseUnauthorizedReservationUseCase:
                 commit=commit, expected_state_version=call.state_version,
                 termination_reason="TASK_CANCELLED",
             )
-        if call.route_attempt_no == 2 and call.failover_from_call_id is not None:
-            parent = self.uow.calls.get(call.failover_from_call_id)
-            return FinalizeCallUseCase(self.uow, self.clock).execute(
-                call_id, "failed", parent.result_code, "failed",
-                allow_retry=True, commit=commit,
-                expected_state_version=call.state_version,
-                termination_reason="ROUTE_FAILOVER_PREAUTHORIZATION_FAILED",
-            )
-        self.uow.calls.release_unauthorized_reservation(call_id, call.state_version, self.clock())
+        self.uow.calls.release_unauthorized_reservation(
+            call_id, call.state_version, self.clock(),
+            failure_code=failure_code, termination_reason=termination_reason,
+        )
         if commit:
             self.uow.commit()
         return None

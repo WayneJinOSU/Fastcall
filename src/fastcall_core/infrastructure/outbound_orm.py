@@ -23,6 +23,15 @@ class OutboundTaskModel(Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "customer_task_id", name="uq_task_tenant_customer_id"),
         Index("ix_task_tenant_status", "tenant_id", "status", "created_at"),
+        CheckConstraint(
+            "(quota_mode = 'task' AND max_concurrent_calls IS NOT NULL "
+            "AND calls_per_minute IS NOT NULL "
+            "AND max_concurrent_calls BETWEEN 1 AND 10000 "
+            "AND calls_per_minute BETWEEN 1 AND 10000) OR "
+            "(quota_mode = 'app' AND max_concurrent_calls IS NULL "
+            "AND calls_per_minute IS NULL)",
+            name="ck_outbound_task_quota",
+        ),
     )
 
     id = Column(String(40), primary_key=True)
@@ -41,8 +50,9 @@ class OutboundTaskModel(Base):
     scheduled_end_at = Column(DateTime(6), nullable=True)
     calling_windows_json = Column(JSON(), nullable=False)
     excluded_dates_json = Column(JSON(), nullable=False)
-    max_concurrent_calls = Column(Integer(), nullable=False)
-    calls_per_minute = Column(Integer(), nullable=False)
+    max_concurrent_calls = Column(Integer(), nullable=True)
+    calls_per_minute = Column(Integer(), nullable=True)
+    quota_mode = Column(String(16), nullable=False, default="task", server_default="task")
     next_dial_at = Column(DateTime(6), nullable=True)
     last_dispatched_at = Column(DateTime(6), nullable=True)
     retry_policy_json = Column(JSON(), nullable=False)

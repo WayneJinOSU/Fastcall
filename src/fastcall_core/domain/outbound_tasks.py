@@ -3,6 +3,11 @@ from enum import Enum
 from fastcall_core.domain.errors import RobotConfigError
 
 
+class TaskQuotaMode(str, Enum):
+    TASK = "task"
+    APP = "app"
+
+
 class TaskStatus(str, Enum):
     DRAFT = "draft"
     SCHEDULED = "scheduled"

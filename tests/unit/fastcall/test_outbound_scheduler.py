@@ -310,20 +310,29 @@ class SchedulerTests(unittest.TestCase):
 
         asyncio.run(scenario())
 
-    def test_preauthorization_failure_of_failover_child_does_not_create_another_child(self):
-        from fastcall_core.application.reservations import ReleaseUnauthorizedReservationUseCase
+    def test_preauthorization_failure_of_failover_child_requeues_without_business_retry(self):
         self._add_route("a")
         self._add_route("b")
         parent_id = self._start_failover()
 
         async def scenario():
-            created = await self._scheduler(FakeDispatcher()).scan_once()
-            ReleaseUnauthorizedReservationUseCase(self.uow, clock=lambda: NOW).execute(created[0])
-            self.assertEqual(self.uow.contacts.get("contact_1").status, "failed")
+            scheduler = self._scheduler(FakeDispatcher())
+            created = await scheduler.scan_once()
+            child = self.uow.session.get(OutboundCallModel, created[0])
+            child.reserved_until = NOW - datetime.timedelta(seconds=1)
+            self.uow.commit()
+            self.assertEqual(scheduler.recover_expired_reservations(), [child.id])
+            contact = self.uow.contacts.get("contact_1")
+            self.assertEqual(contact.status, "pending")
+            self.assertEqual(contact.retry_count, 0)
             self.assertEqual(self.uow.session.query(OutboundCallModel).count(), 2)
             again = await self._scheduler(FakeDispatcher()).scan_once()
-            self.assertEqual(again, [])
-            self.assertEqual(self.uow.session.query(OutboundCallModel).count(), 2)
+            self.assertEqual(len(again), 1)
+            replacement = self.uow.calls.get(again[0])
+            self.assertEqual(replacement.route_attempt_no, 1)
+            self.assertIsNone(replacement.failover_from_call_id)
+            self.assertNotEqual(replacement.id, parent_id)
+            self.assertEqual(self.uow.session.query(OutboundCallModel).count(), 3)
 
         asyncio.run(scenario())
 
@@ -357,6 +366,94 @@ class SchedulerTests(unittest.TestCase):
             self.assertEqual(dispatcher.calls, [])
 
         asyncio.run(scenario())
+
+    def test_app_capacity_is_shared_by_multiple_tasks(self):
+        app = self.uow.session.get(RobotAppModel, "app_1")
+        app.max_concurrent_calls = 1
+        app.calls_per_minute = 600
+        self.uow.tasks.add(task_record("task_2", "customer_task_2"))
+        second = contact_record()
+        second.id = "contact_2"
+        second.task_id = "task_2"
+        second.customer_contact_id = "customer_2"
+        second.import_seq = 2
+        second.phone_hmac = "b" * 64
+        second.phone_ciphertext = self.codec.encrypt("+15550000002")
+        second.variables_ciphertext = self.codec.encrypt("{}")
+        self.uow.contacts.add(second)
+        self.uow.commit()
+        scheduler = self._scheduler(FakeDispatcher())
+
+        self.assertEqual(len(asyncio.run(scheduler.scan_once())), 1)
+        self.assertEqual(asyncio.run(scheduler.scan_once()), [])
+        self.assertEqual(self.uow.contacts.get("contact_2").status, "pending")
+        self.assertEqual(self.uow.session.query(OutboundCallModel).count(), 1)
+
+    def test_app_rate_limit_leaves_contact_pending(self):
+        app = self.uow.session.get(RobotAppModel, "app_1")
+        app.max_concurrent_calls = 10
+        app.calls_per_minute = 60
+        app.next_dial_at = NOW + datetime.timedelta(seconds=1)
+        self.uow.commit()
+        dispatcher = FakeDispatcher()
+
+        self.assertEqual(asyncio.run(self._scheduler(dispatcher).scan_once()), [])
+        self.assertEqual(dispatcher.calls, [])
+        self.assertEqual(self.uow.contacts.get("contact_1").status, "pending")
+
+    def test_app_mode_ignores_task_quota_and_pacing(self):
+        task = self.uow.session.get(OutboundTaskModel, "task_1")
+        task.quota_mode = "app"
+        task.max_concurrent_calls = None
+        task.calls_per_minute = None
+        task.next_dial_at = NOW + datetime.timedelta(days=1)
+        app = self.uow.session.get(RobotAppModel, "app_1")
+        app.max_concurrent_calls = 10
+        app.calls_per_minute = 60
+        self.uow.commit()
+
+        created = asyncio.run(self._scheduler(FakeDispatcher()).scan_once())
+        self.assertEqual(len(created), 1)
+        self.assertEqual(self.uow.calls.get(created[0]).task_id, "task_1")
+
+    def test_app_mode_requires_configured_app_quota(self):
+        task = self.uow.session.get(OutboundTaskModel, "task_1")
+        task.quota_mode = "app"
+        task.max_concurrent_calls = None
+        task.calls_per_minute = None
+        self.uow.commit()
+
+        self.assertEqual(asyncio.run(self._scheduler(FakeDispatcher()).scan_once()), [])
+        self.assertEqual(self.uow.contacts.get("contact_1").status, "pending")
+
+    def test_app_ownership_mismatch_fails_closed(self):
+        app = self.uow.session.get(RobotAppModel, "app_1")
+        app.tenant_id = "tenant_other"
+        self.uow.commit()
+        dispatcher = FakeDispatcher()
+
+        self.assertEqual(asyncio.run(self._scheduler(dispatcher).scan_once()), [])
+        self.assertEqual(dispatcher.calls, [])
+        self.assertEqual(self.uow.contacts.get("contact_1").status, "pending")
+        self.assertEqual(self.uow.contacts.get("contact_1").retry_count, 0)
+
+    def test_app_backpressure_does_not_finish_pending_failover(self):
+        parent_id = self._start_failover()
+        parent = self.uow.session.get(OutboundCallModel, parent_id)
+        parent_version = parent.state_version
+        app = self.uow.session.get(RobotAppModel, "app_1")
+        app.max_concurrent_calls = 10
+        app.calls_per_minute = 60
+        app.next_dial_at = NOW + datetime.timedelta(seconds=1)
+        self.uow.commit()
+
+        self.assertEqual(asyncio.run(self._scheduler(FakeDispatcher()).scan_once()), [])
+        contact = self.uow.contacts.get("contact_1")
+        self.assertEqual(contact.status, "pending_failover")
+        self.assertEqual(contact.retry_count, 0)
+        self.assertEqual(contact.result_revision, 0)
+        self.assertEqual(parent.state_version, parent_version)
+        self.assertEqual(self.uow.session.query(OutboundCallModel).count(), 1)
 
     def test_due_retry_is_promoted_and_expired_unauthorized_reservation_recovered(self):
         contact = self.uow.session.get(TaskContactModel, "contact_1")

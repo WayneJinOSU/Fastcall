@@ -12,7 +12,7 @@ const task = {
   robot_code: 'robot_en', robot_name: 'Collection EN', robot_version_id: 'version_1', config_hash: null,
   status: 'running', health_status: 'healthy', timezone: 'Asia/Shanghai', scheduled_start_at: null,
   scheduled_end_at: null, calling_windows: [], excluded_dates: [], max_concurrent_calls: 2,
-  calls_per_minute: 30, retry_policy: {}, state_version: 2, last_error_code: null,
+  calls_per_minute: 30, quota_mode: 'task', effective_quota: { source: 'task', max_concurrent_calls: 2, calls_per_minute: 30 }, retry_policy: {}, state_version: 2, last_error_code: null,
   contact_statistics: { succeeded: 3, pending: 2 }, active_call_count: 1, unknown_call_count: 2,
   created_at: '2026-11-14T01:00:00Z', started_at: '2026-11-14T01:30:00Z', completed_at: null,
 };

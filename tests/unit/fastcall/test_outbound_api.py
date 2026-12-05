@@ -6,6 +6,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from fastcall.application.robot_apps import RobotAppsUseCase
 from fastcall_core.application.call_results import FinalizeCallUseCase
 from fastcall_core.application.dto import utcnow
 from fastcall_core.infrastructure.orm import Base
@@ -104,6 +105,84 @@ class OutboundApiTests(unittest.TestCase):
             f"/openapi/v1/outbound-tasks/{task_id}/contacts", headers=self.open,
             json={"contacts": contacts},
         )
+
+    def test_app_quota_mode_is_persistent_and_idempotent_across_quota_changes(self):
+        payload = self._task_payload()
+        payload.pop("max_concurrent_calls")
+        payload.pop("calls_per_minute")
+        missing = self.client.put(
+            "/openapi/v1/outbound-tasks/customer-app-task", headers=self.open, json=payload
+        )
+        self.assertEqual(missing.status_code, 422, missing.text)
+        self.assertEqual(missing.json()["error"]["code"], "APP_QUOTA_REQUIRED")
+        uow = SqlAlchemyUnitOfWork(self.sessions())
+        app = uow.apps.get_by_code("example-standard-en", "tenant_default")
+        apps = RobotAppsUseCase(uow)
+        apps.update_quota(app.id, 10, 60, 1, "test")
+        created = self.client.put(
+            "/openapi/v1/outbound-tasks/customer-app-task", headers=self.open, json=payload
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        self.assertEqual(created.json()["quota_mode"], "app")
+        self.assertIsNone(created.json()["max_concurrent_calls"])
+        self.assertIsNone(created.json()["calls_per_minute"])
+        self.assertEqual(created.json()["effective_quota"], {
+            "source": "app", "max_concurrent_calls": 10, "calls_per_minute": 60,
+        })
+        self._import(created.json()["task_id"], [{
+            "customer_contact_id": "app-contact", "phone": "+12025550101",
+            "variables": {"user_name": "Alice"},
+        }])
+        started = self.client.post(
+            f"/openapi/v1/outbound-tasks/{created.json()['task_id']}/start",
+            headers=self.open, json={"expected_state_version": 1},
+        )
+        self.assertEqual(started.status_code, 200, started.text)
+        self.assertEqual(started.json()["quota_mode"], "app")
+        self.assertEqual(started.json()["status"], "running")
+        apps.update_quota(app.id, 5, 45, 2, "test")
+        repeated = self.client.put(
+            "/openapi/v1/outbound-tasks/customer-app-task", headers=self.open, json=payload
+        )
+        self.assertEqual(repeated.status_code, 200, repeated.text)
+        self.assertEqual(repeated.json()["task_id"], created.json()["task_id"])
+        self.assertEqual(repeated.json()["effective_quota"]["max_concurrent_calls"], 5)
+        cancelled = self.client.post(
+            f"/openapi/v1/outbound-tasks/{created.json()['task_id']}/cancel",
+            headers=self.open,
+            json={"expected_state_version": started.json()["state_version"]},
+        )
+        self.assertEqual(cancelled.status_code, 200, cancelled.text)
+        apps.update_quota(app.id, None, None, 3, "test")
+        after_disable = self.client.put(
+            "/openapi/v1/outbound-tasks/customer-app-task", headers=self.open, json=payload
+        )
+        self.assertEqual(after_disable.status_code, 200, after_disable.text)
+        self.assertEqual(after_disable.json()["task_id"], created.json()["task_id"])
+        changed = {**payload, "name": "Changed"}
+        conflict = self.client.put(
+            "/openapi/v1/outbound-tasks/customer-app-task", headers=self.open, json=changed
+        )
+        self.assertEqual(conflict.status_code, 409, conflict.text)
+        self.assertEqual(conflict.json()["error"]["code"], "OUTBOUND_TASK_EXISTS")
+        uow.close()
+        explicit = self._create_task()
+        self.assertEqual(explicit["quota_mode"], "task")
+        self.assertEqual(explicit["max_concurrent_calls"], 2)
+        self.assertEqual(explicit["effective_quota"]["source"], "task")
+
+    def test_task_quota_rejects_partial_and_explicit_null_fields(self):
+        for values in (
+            {"max_concurrent_calls": None, "calls_per_minute": 30},
+            {"max_concurrent_calls": None, "calls_per_minute": None},
+        ):
+            payload = self._task_payload()
+            payload.update(values)
+            response = self.client.put(
+                "/openapi/v1/outbound-tasks/customer-invalid-quota",
+                headers=self.open, json=payload,
+            )
+            self.assertEqual(response.status_code, 422, response.text)
 
     def test_task_contact_start_pause_resume_and_cancel(self):
         task = self._create_task()

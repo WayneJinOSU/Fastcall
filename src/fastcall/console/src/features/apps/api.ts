@@ -19,6 +19,22 @@ export function setAppEnabled(appId: string, enabled: boolean) {
   });
 }
 
+export function updateAppQuota(
+  appId: string,
+  maxConcurrentCalls: number | null,
+  callsPerMinute: number | null,
+  expectedQuotaVersion: number,
+) {
+  return api<RobotApp>(`/robot-apps/${appId}/quota`, {
+    method: 'PUT',
+    body: JSON.stringify({
+      max_concurrent_calls: maxConcurrentCalls,
+      calls_per_minute: callsPerMinute,
+      expected_quota_version: expectedQuotaVersion,
+    }),
+  });
+}
+
 export function duplicateApp(appId: string, name?: string) {
   return api<RobotApp>(`/robot-apps/${appId}/duplicate`, {
     method: 'POST',

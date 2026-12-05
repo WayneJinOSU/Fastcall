@@ -95,7 +95,11 @@ class CancelTaskUseCase:
             raise
         if hangup_active and self.hangup_client:
             await self._request_hangups(active_call_ids)
-        return task_view(task)
+        app = (
+            self.uow.apps.get(task.robot_app_id, task.tenant_id)
+            if task.robot_app_id else None
+        )
+        return task_view(task, app=app)
 
     async def _request_hangups(self, call_ids):
         semaphore = asyncio.Semaphore(10)

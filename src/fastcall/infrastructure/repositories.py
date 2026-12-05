@@ -23,6 +23,9 @@ def _app_record(model):
         id=model.id, organization_id=model.organization_id, tenant_id=model.tenant_id,
         app_code=model.app_code, name=model.name, enabled=model.enabled,
         draft_json=model.draft_json, draft_revision=model.draft_revision,
+        max_concurrent_calls=model.max_concurrent_calls,
+        calls_per_minute=model.calls_per_minute,
+        next_dial_at=model.next_dial_at, quota_version=model.quota_version,
         created_at=model.created_at, updated_at=model.updated_at,
     )
 
@@ -88,6 +91,15 @@ class SqlAlchemyRobotAppRepository:
         ).scalar_one_or_none()
         return _app_record(model) if model else None
 
+    def get_by_code_for_update(self, app_code, tenant_id=DEFAULT_TENANT_ID):
+        model = self.session.execute(
+            select(RobotAppModel).where(
+                RobotAppModel.app_code == app_code,
+                RobotAppModel.tenant_id == tenant_id,
+            ).with_for_update()
+        ).scalar_one_or_none()
+        return _app_record(model) if model else None
+
     def add(self, record):
         self.session.add(RobotAppModel(**record.__dict__))
         self.session.flush()
@@ -100,6 +112,20 @@ class SqlAlchemyRobotAppRepository:
             )
         ).scalar_one()
         for field in ("name", "enabled", "draft_json", "draft_revision", "updated_at"):
+            setattr(model, field, getattr(record, field))
+        self.session.flush()
+
+    def save_quota(self, record):
+        model = self.session.execute(
+            select(RobotAppModel).where(
+                RobotAppModel.id == record.id,
+                RobotAppModel.tenant_id == record.tenant_id,
+            )
+        ).scalar_one()
+        for field in (
+            "max_concurrent_calls", "calls_per_minute", "next_dial_at",
+            "quota_version", "updated_at",
+        ):
             setattr(model, field, getattr(record, field))
         self.session.flush()
 

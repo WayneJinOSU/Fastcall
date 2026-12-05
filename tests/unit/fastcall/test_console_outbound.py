@@ -99,6 +99,14 @@ class ConsoleOutboundApiTests(unittest.TestCase):
             "app_code": "example-standard-en", "name": "Standard English", "config": valid_config(),
         })
         app_id = response.json()["app_id"]
+        quota = self.client.put(
+            f"/console/api/v1/robot-apps/{app_id}/quota",
+            json={
+                "max_concurrent_calls": 10, "calls_per_minute": 60,
+                "expected_quota_version": 1,
+            }, headers=self.write,
+        )
+        self.assertEqual(quota.status_code, 200, quota.text)
         report = self.client.post(
             f"/api/v1/robot-apps/{app_id}/validate", headers=self.management,
             json={"draft_revision": 1},

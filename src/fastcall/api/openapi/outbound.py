@@ -1,7 +1,7 @@
 import datetime
 
 from fastapi import APIRouter, Depends, Path, Query, Request
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from fastcall.api.dependencies import (
     get_secret_codec,
@@ -27,9 +27,22 @@ class TaskPutRequest(RequestModel):
     scheduled_end_at: datetime.datetime | None = None
     calling_windows: list = Field(default_factory=list)
     excluded_dates: list = Field(default_factory=list)
-    max_concurrent_calls: int = Field(ge=1, le=10000)
-    calls_per_minute: int = Field(ge=1, le=10000)
+    max_concurrent_calls: int | None = Field(default=None, ge=1, le=10000)
+    calls_per_minute: int | None = Field(default=None, ge=1, le=10000)
     retry_policy: dict
+
+    @model_validator(mode="after")
+    def validate_quota_fields(self):
+        present = {"max_concurrent_calls", "calls_per_minute"}.intersection(
+            self.model_fields_set
+        )
+        if len(present) == 1:
+            raise ValueError("Task quota fields must be provided together")
+        if len(present) == 2 and (
+            self.max_concurrent_calls is None or self.calls_per_minute is None
+        ):
+            raise ValueError("Explicit null is not supported for Task quota")
+        return self
 
 
 class ContactItem(RequestModel):
@@ -65,7 +78,13 @@ def create_task(
     data: TaskPutRequest = None, request: Request = None,
     uow=Depends(get_uow), codec=Depends(get_secret_codec), scope=auth,
 ):
-    return _tasks(uow, codec, request, scope).create(customer_task_id, data.model_dump())
+    values = data.model_dump()
+    values["quota_mode"] = (
+        "task"
+        if "max_concurrent_calls" in data.model_fields_set
+        else "app"
+    )
+    return _tasks(uow, codec, request, scope).create(customer_task_id, values)
 
 
 @router.post("/outbound-tasks/{task_id}/contacts")

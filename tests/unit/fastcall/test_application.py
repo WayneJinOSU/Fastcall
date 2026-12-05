@@ -2,16 +2,18 @@ import copy
 import unittest
 
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from fastcall.application.outbound_tasks import OutboundTasksUseCase
 from fastcall.application.publication import PublicationUseCase
 from fastcall.application.resolve import ResolveUseCase
 from fastcall.application.robot_apps import RobotAppsUseCase
 from fastcall.application.validation import ValidateConfigUseCase
 from fastcall.capabilities.loader import CapabilityCatalog, load_catalog
 from fastcall_core.domain.errors import RobotConfigError
-from fastcall_core.infrastructure.orm import Base, RobotAppVersionModel, RobotConfigAuditLogModel, RobotReleaseModel
+from fastcall_core.infrastructure.orm import Base, RobotAppModel, RobotAppVersionModel, RobotConfigAuditLogModel, RobotReleaseModel
 from fastcall.infrastructure.unit_of_work import SqlAlchemyUnitOfWork
 
 from tests.unit.fastcall.fixtures import valid_config
@@ -52,11 +54,55 @@ class ApplicationTests(unittest.TestCase):
         self.assertEqual(clone["draft"]["app"], {"code": clone["app_code"], "name": clone["name"]})
         self.assertEqual(clone["draft"]["prompt"], valid_config()["prompt"])
         self.assertEqual(clone["draft"]["llm"], valid_config()["llm"])
+        self.assertIsNone(clone["quota"]["max_concurrent_calls"])
+        self.assertIsNone(clone["quota"]["calls_per_minute"])
 
         second = self.apps.duplicate(self.app["app_id"], "Custom Name", "editor")
         self.assertEqual(second["app_code"], "example-standard-en-copy-2")
         self.assertEqual(second["name"], "Custom Name")
         self.assertEqual(second["draft"]["app"]["code"], second["app_code"])
+
+    def test_quota_update_resets_pacing_only_when_cpm_changes(self):
+        self.assertIsNone(self.app["quota"]["max_concurrent_calls"])
+        updated = self.apps.update_quota(self.app["app_id"], 10, 60, 1, "editor")
+        self.assertEqual(updated["quota"]["quota_version"], 2)
+        self.assertEqual(updated["draft_revision"], 1)
+        model = self.uow.session.get(RobotAppModel, self.app["app_id"])
+        first_deadline = model.next_dial_at
+        self.assertIsNotNone(first_deadline)
+        updated = self.apps.update_quota(self.app["app_id"], 5, 60, 2, "editor")
+        self.assertEqual(updated["quota"]["max_concurrent_calls"], 5)
+        self.assertEqual(model.next_dial_at, first_deadline)
+        self.apps.update_quota(self.app["app_id"], 5, 30, 3, "editor")
+        self.assertGreater(model.next_dial_at, first_deadline)
+        audits = self.uow.session.query(RobotConfigAuditLogModel).filter_by(
+            action="app.quota.update"
+        ).count()
+        self.assertEqual(audits, 3)
+
+    def test_quota_cannot_be_disabled_while_app_mode_task_is_nonterminal(self):
+        self.apps.update_quota(self.app["app_id"], 10, 60, 1, "editor")
+        task = OutboundTasksUseCase(self.uow, None, None).create("app-mode-task", {
+            "name": "App mode", "robot_code": "example-standard-en",
+            "timezone": "UTC", "default_country_code": "1",
+            "quota_mode": "app", "retry_policy": {
+                "max_retries": 0, "retry_intervals_sec": [], "retry_on": [],
+            },
+        })
+        self.assertEqual(task["quota_mode"], "app")
+        with self.assertRaises(RobotConfigError) as caught:
+            self.apps.update_quota(self.app["app_id"], None, None, 2, "editor")
+        self.assertEqual(caught.exception.code, "APP_QUOTA_IN_USE")
+        self.assertEqual(self.apps.get(self.app["app_id"])["quota"]["max_concurrent_calls"], 10)
+
+    def test_database_rejects_partial_app_quota(self):
+        with self.assertRaises(IntegrityError):
+            self.uow.session.execute(
+                text("UPDATE robot_app SET max_concurrent_calls = 10 WHERE id = :app_id"),
+                {"app_id": self.app["app_id"]},
+            )
+            self.uow.session.commit()
+        self.uow.rollback()
 
     def test_draft_optimistic_lock(self):
         with self.assertRaises(RobotConfigError) as caught:

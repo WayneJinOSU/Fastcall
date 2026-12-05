@@ -1,5 +1,6 @@
 from typing import Protocol
 
+from fastcall_core.application.outbound_ports import OutboundCallRepository
 from fastcall_core.application.records import (
     AuditEntry,
     RobotAppRecord,
@@ -13,8 +14,10 @@ class RobotAppRepository(Protocol):
     def get(self, app_id: str) -> RobotAppRecord | None: ...
     def get_for_update(self, app_id: str) -> RobotAppRecord | None: ...
     def get_by_code(self, app_code: str) -> RobotAppRecord | None: ...
+    def get_by_code_for_update(self, app_code: str) -> RobotAppRecord | None: ...
     def add(self, record: RobotAppRecord) -> None: ...
     def save(self, record: RobotAppRecord) -> None: ...
+    def save_quota(self, record: RobotAppRecord) -> None: ...
 
 
 class RobotVersionRepository(Protocol):
@@ -40,6 +43,7 @@ class AuditLogRepository(Protocol):
 
 class RobotConfigUnitOfWork(Protocol):
     apps: RobotAppRepository
+    calls: OutboundCallRepository
     versions: RobotVersionRepository
     releases: RobotReleaseRepository
     audits: AuditLogRepository

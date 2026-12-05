@@ -116,6 +116,15 @@ class SqlAlchemyOutboundTaskRepository:
         model = self.session.execute(statement).scalar_one_or_none()
         return _to_record(OutboundTaskRecord, model)
 
+    def has_nonterminal_app_mode_tasks(self, app_id):
+        return self.session.execute(
+            select(OutboundTaskModel.id).where(
+                OutboundTaskModel.robot_app_id == app_id,
+                OutboundTaskModel.quota_mode == "app",
+                OutboundTaskModel.status.not_in(["completed", "cancelled"]),
+            ).limit(1)
+        ).scalar_one_or_none() is not None
+
     def get_for_update(self, task_id, tenant_id=None):
         return _to_record(
             OutboundTaskRecord, _locked(self.session, OutboundTaskModel, task_id, tenant_id)
@@ -275,6 +284,33 @@ class SqlAlchemyOutboundCallRepository:
             statement = statement.where(OutboundCallModel.task_id == task_id)
         return self.session.execute(statement).scalar_one()
 
+    def count_active_by_app(self, app_id, for_update=False):
+        statement = select(func.count(OutboundCallModel.id)).join(
+            OutboundTaskModel,
+            OutboundCallModel.task_id == OutboundTaskModel.id,
+        ).where(
+            OutboundTaskModel.robot_app_id == app_id,
+            OutboundCallModel.status.in_(sorted(status.value for status in ACTIVE_CALL_STATUSES)),
+        )
+        if for_update:
+            statement = statement.with_for_update()
+        return self.session.execute(statement).scalar_one()
+
+    def count_active_by_apps(self, app_ids):
+        ids = list(set(app_ids))
+        if not ids:
+            return {}
+        statement = select(
+            OutboundTaskModel.robot_app_id, func.count(OutboundCallModel.id)
+        ).join(
+            OutboundTaskModel,
+            OutboundCallModel.task_id == OutboundTaskModel.id,
+        ).where(
+            OutboundTaskModel.robot_app_id.in_(ids),
+            OutboundCallModel.status.in_(sorted(status.value for status in ACTIVE_CALL_STATUSES)),
+        ).group_by(OutboundTaskModel.robot_app_id)
+        return dict(self.session.execute(statement).all())
+
     def count_authorized_since(self, since, task_id=None):
         statement = select(func.count(OutboundCallModel.id)).where(
             OutboundCallModel.dial_requested_at.is_not(None),
@@ -284,7 +320,10 @@ class SqlAlchemyOutboundCallRepository:
             statement = statement.where(OutboundCallModel.task_id == task_id)
         return self.session.execute(statement).scalar_one()
 
-    def release_unauthorized_reservation(self, call_id, expected_state_version, now):
+    def release_unauthorized_reservation(
+        self, call_id, expected_state_version, now,
+        failure_code="RESERVATION_EXPIRED", termination_reason="RESERVATION_EXPIRED",
+    ):
         existing = self.get(call_id)
         if existing is None:
             raise RobotConfigError("OUTBOUND_CALL_NOT_FOUND", "Outbound call not found")
@@ -314,8 +353,8 @@ class SqlAlchemyOutboundCallRepository:
             expected_state_version,
             {
                 "status": CallStatus.CANCELLED.value,
-                "failure_code": "RESERVATION_EXPIRED",
-                "termination_reason": "RESERVATION_EXPIRED",
+                "failure_code": failure_code,
+                "termination_reason": termination_reason,
                 "ended_at": now,
             },
             (
