@@ -4,6 +4,25 @@
 
 ![Fastcall 部署与双路径架构](docs/images/architecture.svg)
 
+## Console 实拍
+
+| 外呼运营 | 任务详情（含回调投递） |
+|---|---|
+| ![外呼任务](docs/images/console-tasks.png) | ![任务详情](docs/images/console-task-detail.png) |
+
+| 通话技术分析 | 回调设置（多地址 + 密钥 + 测试） |
+|---|---|
+| ![通话技术分析](docs/images/console-reports.png) | ![回调设置](docs/images/console-callbacks.png) |
+
+| SIP 供应商管理 | Robot 应用 |
+|---|---|
+| ![SIP 线路](docs/images/console-trunks.png) | ![Robot 应用](docs/images/console-apps.png) |
+
+| 全局账号 | 回调投递记录 |
+|---|---|
+| ![全局账号](docs/images/console-users.png) | ![回调投递](docs/images/console-task-webhooks.png) |
+
+
 ## 解决什么问题
 
 | 组件 | 解决的问题 |

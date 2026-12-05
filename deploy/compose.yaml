@@ -225,7 +225,7 @@ services:
         condition: service_healthy
     environment:
       <<: *fastcall-environment
-      FASTCALL_CALLBACK_ALLOWED_HOSTNAMES: fastcall.internal
+      FASTCALL_CALLBACK_ALLOWED_HOSTNAMES: fastcall.internal,callback-receiver
       SSL_CERT_FILE: /run/fastcall-ca/ca.crt
     volumes:
       - ./runtime/tls/ca.crt:/run/fastcall-ca/ca.crt:ro

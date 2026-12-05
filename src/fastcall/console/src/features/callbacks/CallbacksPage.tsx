@@ -114,7 +114,7 @@ export default function CallbacksPage({ role }: { role?: string }) {
 
     <section className="panel tenant-panel"><div className="panel-head"><span className="panel-title">最近回调问题</span><span className="panel-note">最终失败 {counts.failed} · 待重试 {counts.retrying}</span></div>
       {!issues.length ? <div className="cb-empty">暂无失败或待重试的回调</div> : <div className="table-scroll"><table className="data-table"><thead><tr><th>事件</th><th>任务</th><th>回调地址</th><th>错误与排查提示</th><th>尝试</th><th>操作</th></tr></thead><tbody>
-        {issues.map(issue => <tr key={issue.delivery_id}><td>{issue.event_type}</td><td>{issue.task_name}</td><td className="mono">{issue.endpoint_url}</td><td>{issue.last_error || `HTTP ${issue.last_http_status}`} · {issueHint(issue)}</td><td>{issue.attempt_count}</td><td><a className="link" href={`/tasks/${issue.task_id}?tab=webhooks`}>查看投递</a></td></tr>)}
+        {issues.map(issue => <tr key={issue.delivery_id}><td>{issue.event_type}</td><td>{issue.task_name}</td><td className="mono">{new URL(issue.endpoint_url).host}</td><td>{issue.last_error || `HTTP ${issue.last_http_status}`} · {issueHint(issue)}</td><td>{issue.attempt_count}</td><td><a className="link" href={`/tasks/${issue.task_id}?tab=webhooks`}>查看投递</a></td></tr>)}
       </tbody></table></div>}
     </section>
 
