@@ -41,6 +41,14 @@ describe('AppShell', () => {
     expect(onSwitch).toHaveBeenCalledWith('tenant-b');
   });
 
+  it('does not highlight the tenant list on a tenant detail route', () => {
+    const tenants = [{ tenant_id: 'tenant-a', code: 'a', name: 'Tenant A', status: 'active' }];
+    render(<MemoryRouter initialEntries={['/tenants/tenant-a']}><AppShell actorId="owner" role="owner" tenants={tenants} activeTenantId="tenant-a" onLogout={vi.fn()}><div>成员</div></AppShell></MemoryRouter>);
+    const nav = within(screen.getByLabelText('主导航'));
+    expect(nav.getByRole('link', { name: 'Tenant 设置' })).toHaveAttribute('aria-current', 'page');
+    expect(nav.getByRole('link', { name: 'Tenant' })).not.toHaveAttribute('aria-current', 'page');
+  });
+
   it('shows only current tenant management to tenant admins', () => {
     const tenants = [{ tenant_id: 'tenant-a', code: 'a', name: 'Tenant A', status: 'active' }];
     render(<MemoryRouter initialEntries={['/tasks']}><AppShell actorId="admin" role="admin" tenants={tenants} activeTenantId="tenant-a" onLogout={vi.fn()}><div>内容</div></AppShell></MemoryRouter>);
