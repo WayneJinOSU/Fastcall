@@ -6,22 +6,43 @@
 
 ## Console 实拍
 
-| 外呼运营 | 任务详情（含回调投递） |
-|---|---|
-| ![外呼任务](docs/images/console-tasks.png) | ![任务详情](docs/images/console-task-detail.png) |
+**外呼运营**：任务列表（运行中 / 已计划 / 已暂停 / 已完成 / 已取消）、新建任务向导（CSV/XLSX 导入与预检）、任务详情、统一 Call 详情（电话事实 + Agent 技术指标）。
 
-| 通话技术分析 | 回调设置（多地址 + 密钥 + 测试） |
+| 任务列表 | 新建任务向导 |
 |---|---|
-| ![通话技术分析](docs/images/console-reports.png) | ![回调设置](docs/images/console-callbacks.png) |
+| ![外呼任务](docs/images/console-tasks.png) | ![新建任务](docs/images/console-task-create.png) |
 
-| SIP 供应商管理 | Robot 应用 |
+| 任务详情（含回调投递） | Call 详情（ASR/LLM/TTS 指标） |
 |---|---|
-| ![SIP 线路](docs/images/console-trunks.png) | ![Robot 应用](docs/images/console-apps.png) |
+| ![任务详情](docs/images/console-task-detail.png) | ![Call 详情](docs/images/console-call-detail.png) |
 
-| 全局账号 | 回调投递记录 |
+| 自定义时间范围（日历） | 每日指标展开（ASR/LLM/TTS 分位数） |
 |---|---|
-| ![全局账号](docs/images/console-users.png) | ![回调投递](docs/images/console-task-webhooks.png) |
+| ![时间范围](docs/images/console-report-range.png) | ![每日指标](docs/images/console-report-daily.png) |
 
+**多租户与自助配置**：Tenant 创建与切换、成员与角色、主 API Token、SIP 供应商管理（三认证模式、加密凭据、发布状态）、回调设置（多地址、密钥、测试、失败重投）。
+
+| Tenant 管理 | Tenant 设置（主 Token / 成员 / 额度） |
+|---|---|
+| ![Tenant 管理](docs/images/console-tenants.png) | ![Tenant 设置](docs/images/console-tenant-settings.png) |
+
+| SIP 供应商管理 | 回调设置 |
+|---|---|
+| ![SIP 线路](docs/images/console-trunks.png) | ![回调设置](docs/images/console-callbacks.png) |
+
+**配置与观测**：Robot 草稿/发布/版本管理、通话技术分析（趋势、轮次、成本、TTFB 分布）、全局账号与角色。
+
+| Robot 编辑器 | 通话技术分析 |
+|---|---|
+| ![Robot 编辑器](docs/images/console-editor.png) | ![通话技术分析](docs/images/console-reports.png) |
+
+| 全局账号（转移弹窗） | 回调投递记录 |
+|---|---|
+| ![全局账号](docs/images/console-user-transfer.png) | ![回调投递](docs/images/console-task-webhooks.png) |
+
+| 一次性密钥弹窗 | 线路编辑（高级选项） |
+|---|---|
+| ![密钥弹窗](docs/images/console-callback-secret.png) | ![线路编辑](docs/images/console-trunk-edit.png) |
 
 ## 解决什么问题
 
