@@ -65,7 +65,17 @@ def session(request: Request, session: ConsoleSession = Depends(console_session)
 
 
 @router.get("/tenants")
-def tenants(uow=Depends(get_uow), session: ConsoleSession = Depends(console_session)):
+def tenants(
+    search: str | None = Query(default=None, max_length=255),
+    status: str | None = None,
+    cursor: str | None = None,
+    limit: int | None = Query(default=None, ge=1, le=100),
+    uow=Depends(get_uow), session: ConsoleSession = Depends(console_session),
+):
+    if any(value is not None for value in (search, status, cursor, limit)):
+        return TenantAdminUseCase(uow, session.scope).browse_tenants(
+            session.user_id, session.role, search or "", status if status is not None else "all", cursor, limit or 20
+        )
     if session.role == "owner":
         items = uow.tenants.list_organization_tenants(session.organization_id)
     else:
@@ -107,8 +117,17 @@ def capabilities(request: Request, session=Depends(console_session)):
 
 
 @router.get("/robot-apps")
-def list_apps(uow=Depends(get_uow), session=Depends(console_session)):
-    return {"items": RobotAppsUseCase(uow, session.scope).list()}
+def list_apps(
+    search: str | None = Query(default=None, max_length=255),
+    status: str | None = None,
+    cursor: str | None = None,
+    limit: int | None = Query(default=None, ge=1, le=100),
+    uow=Depends(get_uow), session=Depends(console_session),
+):
+    use_case = RobotAppsUseCase(uow, session.scope)
+    if any(value is not None for value in (search, status, cursor, limit)):
+        return use_case.browse(search or "", status if status is not None else "all", cursor, limit or 12)
+    return {"items": use_case.list()}
 
 
 @router.post("/robot-apps", status_code=201)

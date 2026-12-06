@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import Field
 
 from fastcall.api.console.auth import (
@@ -47,11 +47,21 @@ class StatusRequest(RequestModel):
 
 
 @router.get("/users")
-def list_users(request: Request, uow=Depends(get_uow), session: ConsoleSession = Depends(console_owner_session)):
+def list_users(
+    request: Request,
+    search: str | None = Query(default=None, max_length=255),
+    status: str | None = None,
+    cursor: str | None = None,
+    limit: int | None = Query(default=None, ge=1, le=100),
+    uow=Depends(get_uow), session: ConsoleSession = Depends(console_owner_session),
+):
     organization_id = (
         session.organization_id if request.app.state.settings.tenant_rbac_enabled else None
     )
-    return {"items": ConsoleUsersUseCase(uow, organization_id=organization_id).list_users()}
+    use_case = ConsoleUsersUseCase(uow, organization_id=organization_id)
+    if any(value is not None for value in (search, status, cursor, limit)):
+        return use_case.browse_users(search or "", status if status is not None else "all", cursor, limit or 20)
+    return {"items": use_case.list_users()}
 
 
 @router.post("/users", status_code=201)

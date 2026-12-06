@@ -1,6 +1,6 @@
 # Fast-Call Core 共享内核设计
 
-> 维护说明（2026-12-04）：仅维护四份模块文档——`COLLECTION_AGENT.md`、`FASTCALL.md`、`FASTCALL_ADAPTER.md`、`FASTCALL_CORE.md`；其余 docs 均为历史资料，不再同步。
+> 维护说明（2026-12-06）：仅维护四份模块文档——`COLLECTION_AGENT.md`、`FASTCALL.md`、`FASTCALL_ADAPTER.md`、`FASTCALL_CORE.md`；其余 docs 均为历史资料，不再同步。
 
 ## 1. 定位与目标
 
@@ -92,9 +92,10 @@ src/fastcall_core/
 - 所有对外事件只能经 `webhook_events.enqueue_event` 产生：读取 Tenant active 端点，逐端点写 delivery；body 注入 `event_type`；幂等键 `(endpoint_id, event_id)`。
 - 接听电话的 `contact.completed` 置 `waiting_analysis` + `analysis_wait_until=now+60s`，`next_delivery_at` 初始为窗口终点；`SaveCallAnalysisUseCase` 在分析到达时提前唤醒（`next_delivery_at=now`、`analysis_ready_at`），无有效对话时直接按 `not_applicable` 唤醒。
 - `SaveCallAnalysisUseCase` 强制 `claim_generation` 等于当前 Call 代际；`analysis_id` 相同或 version 不增时幂等返回；通过 Call 行锁串行化 upsert，避免并发重复插入。
+- 新建 `outbound_call_analysis` 的主键使用 `anls_<32位小写hex>`（37 字符），不得超过当前 `varchar(40)` 主键字段；更新既有分析时保留原主键。外部 `analysis_id` 是独立的幂等字段，与数据库主键不得混用。
 - Worker 在首次发送前冻结 payload（含分析白名单投影 `business_result/tags/summary/analyzed_at`），此后重试/reset 内容不变。
 
-### 4.3 未授权预留释放
+### 4.4 未授权预留释放
 
 `ReleaseUnauthorizedReservationUseCase` 统一处理 Scheduler 和 Adapter 的释放：
 

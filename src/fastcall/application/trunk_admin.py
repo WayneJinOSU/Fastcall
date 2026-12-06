@@ -2,6 +2,7 @@ import datetime
 import re
 import uuid
 
+from fastcall.application.pagination import decode_cursor, encode_cursor
 from fastcall_core.application.dto import new_id, utcnow
 from fastcall_core.application.records import AuditEntry
 from fastcall_core.domain.errors import RobotConfigError
@@ -37,6 +38,52 @@ class TrunkAdminUseCase:
             )
             for trunk in self.uow.routing.list_trunks(self.scope.organization_id)
         ]
+
+    def browse_trunks(
+        self, search="", admin_status="all", health_state="all", cursor=None, limit=20
+    ):
+        search = (search or "").strip()
+        admin_status = "all" if admin_status is None else admin_status
+        health_state = "all" if health_state is None else health_state
+        if admin_status not in {"all", "enabled", "draining", "disabled"}:
+            raise RobotConfigError("INVALID_TRUNK_FILTER", "Trunk admin status filter is invalid")
+        if health_state not in {"all", "healthy", "unhealthy", "unknown"}:
+            raise RobotConfigError("INVALID_TRUNK_FILTER", "Trunk health filter is invalid")
+        filters = {
+            "resource": "trunks", "scope": f"organization:{self.scope.organization_id}",
+            "search": search, "admin_status": admin_status, "health_state": health_state,
+        }
+        after = decode_cursor(cursor, filters)
+        if after is not None and (
+            not isinstance(after, list) or len(after) != 1
+            or not isinstance(after[0], str) or not after[0]
+        ):
+            raise RobotConfigError("INVALID_CURSOR", "Cursor position is invalid")
+        trunks = self.uow.routing.browse_trunks(
+            self.scope.organization_id, search, admin_status, health_state, after, limit
+        )
+        page = trunks[:limit]
+        trunk_ids = [trunk.id for trunk in page]
+        health = self.uow.routing.list_health_by_trunks(trunk_ids)
+        secrets = self.uow.routing.list_secrets_by_trunks(trunk_ids)
+        allocations = self.uow.routing.grant_capacity_by_trunks(trunk_ids)
+        items = []
+        for trunk in page:
+            item = self._trunk_view(trunk, health.get(trunk.id), secrets.get(trunk.id))
+            allocated_capacity, allocated_cpm = allocations.get(trunk.id, (0, 0))
+            item["allocated_concurrent_calls"] = allocated_capacity
+            item["allocated_calls_per_minute"] = allocated_cpm
+            items.append(item)
+        next_cursor = None
+        if len(trunks) > limit and page:
+            next_cursor = encode_cursor(filters, [page[-1].code])
+        return {
+            "items": items,
+            "total": self.uow.routing.count_trunks(
+                self.scope.organization_id, search, admin_status, health_state
+            ),
+            "next_cursor": next_cursor,
+        }
 
     def create_trunk(self, data, actor):
         code = (data.get("code") or "").strip() or f"trunk-{uuid.uuid4().hex[:12]}"

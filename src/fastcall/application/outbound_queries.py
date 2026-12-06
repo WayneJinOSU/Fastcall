@@ -1,38 +1,12 @@
-import base64
 import datetime
-import json
 
+from fastcall.application.pagination import decode_cursor as _decode_cursor
+from fastcall.application.pagination import encode_cursor as _cursor
+from fastcall.application.pagination import read_cursor as _read_cursor
 from fastcall_core.application.dto import isoformat, utcnow
 from fastcall_core.application.views import call_view, contact_view
 from fastcall_core.domain.errors import RobotConfigError
 from fastcall_core.domain.tenancy import DEFAULT_TENANT_SCOPE
-
-
-def _cursor(filters, after):
-    raw = json.dumps({"filters": filters, "after": after}, sort_keys=True).encode("utf-8")
-    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
-
-
-def _read_cursor(cursor):
-    if not cursor:
-        return None
-    try:
-        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
-        value = json.loads(raw)
-        if not isinstance(value, dict) or not isinstance(value.get("filters"), dict):
-            raise ValueError("Cursor must contain filters")
-        return value
-    except (ValueError, UnicodeDecodeError) as error:
-        raise RobotConfigError("INVALID_CURSOR", "Cursor is invalid") from error
-
-
-def _decode_cursor(cursor, filters):
-    value = _read_cursor(cursor)
-    if value is None:
-        return None
-    if value.get("filters") != filters:
-        raise RobotConfigError("INVALID_CURSOR", "Cursor filters do not match the request")
-    return value.get("after")
 
 
 def _time(value):

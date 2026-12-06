@@ -1,6 +1,28 @@
 import { api } from '../../api/client';
 import { RobotApp } from '../../api/types';
 
+export interface RobotAppSummary {
+  total: number;
+  enabled: number;
+  disabled: number;
+  unpublished: number;
+}
+
+export interface RobotAppBrowseResponse {
+  items: RobotApp[];
+  total: number;
+  next_cursor: string | null;
+  summary: RobotAppSummary;
+}
+
+export function browseApps(values: Record<string, string | number | undefined>, signal?: AbortSignal) {
+  const params = new URLSearchParams();
+  Object.entries(values).forEach(([key, value]) => {
+    if (value !== undefined && value !== '') params.set(key, String(value));
+  });
+  return api<RobotAppBrowseResponse>(`/robot-apps?${params}`, { signal });
+}
+
 export async function listApps() {
   return api<{ items: RobotApp[] }>('/robot-apps');
 }

@@ -1,8 +1,9 @@
-from sqlalchemy import func, select
+from sqlalchemy import case, func, or_, select, tuple_
 
 from fastcall_core.application.dto import utcnow
 from fastcall_core.domain.tenancy import DEFAULT_TENANT_ID
 
+from fastcall.infrastructure.search import case_sensitive_contains
 from fastcall.application.ports import (
     AuditEntry,
     RobotAppRecord,
@@ -63,6 +64,55 @@ class SqlAlchemyRobotAppRepository:
             ).order_by(RobotAppModel.app_code)
         ).scalars().all()
         return [_app_record(model) for model in models]
+
+    def _browse_conditions(self, tenant_id, search, status):
+        conditions = [RobotAppModel.tenant_id == tenant_id]
+        release_exists = select(RobotReleaseModel.id).where(
+            RobotReleaseModel.app_id == RobotAppModel.id
+        ).exists()
+        if search:
+            conditions.append(or_(
+                case_sensitive_contains(RobotAppModel.app_code, search, self.session.bind.dialect.name),
+                case_sensitive_contains(RobotAppModel.name, search, self.session.bind.dialect.name),
+            ))
+        if status == "enabled":
+            conditions.append(RobotAppModel.enabled.is_(True))
+        elif status == "disabled":
+            conditions.append(RobotAppModel.enabled.is_(False))
+        elif status == "unpublished":
+            conditions.append(~release_exists)
+        return conditions, release_exists
+
+    def browse(self, tenant_id, search, status, after, limit):
+        conditions, _ = self._browse_conditions(tenant_id, search, status)
+        if after:
+            conditions.append(RobotAppModel.app_code > after[0])
+        models = self.session.execute(
+            select(RobotAppModel).where(*conditions)
+            .order_by(RobotAppModel.app_code).limit(limit + 1)
+        ).scalars().all()
+        return [_app_record(model) for model in models]
+
+    def count(self, tenant_id, search, status):
+        conditions, _ = self._browse_conditions(tenant_id, search, status)
+        return self.session.execute(
+            select(func.count(RobotAppModel.id)).where(*conditions)
+        ).scalar_one()
+
+    def summary(self, tenant_id):
+        conditions, release_exists = self._browse_conditions(tenant_id, "", "all")
+        row = self.session.execute(
+            select(
+                func.count(RobotAppModel.id),
+                func.coalesce(func.sum(case((RobotAppModel.enabled, 1), else_=0)), 0),
+                func.coalesce(func.sum(case((~release_exists, 1), else_=0)), 0),
+            ).where(*conditions)
+        ).one()
+        total, enabled, unpublished = (int(value) for value in row)
+        return {
+            "total": total, "enabled": enabled, "disabled": total - enabled,
+            "unpublished": unpublished,
+        }
 
     def get(self, app_id, tenant_id=DEFAULT_TENANT_ID):
         model = self.session.execute(
@@ -196,6 +246,14 @@ class SqlAlchemyRobotReleaseRepository:
         ).scalar_one_or_none()
         return _release_record(model) if model else None
 
+    def list_by_apps(self, app_ids):
+        if not app_ids:
+            return {}
+        models = self.session.execute(
+            select(RobotReleaseModel).where(RobotReleaseModel.app_id.in_(app_ids))
+        ).scalars().all()
+        return {model.app_id: _release_record(model) for model in models}
+
     def get_for_update(self, app_id):
         model = self.session.execute(
             select(RobotReleaseModel).where(RobotReleaseModel.app_id == app_id).with_for_update()
@@ -232,9 +290,33 @@ class SqlAlchemyConsoleUserRepository:
             select(ConsoleUserModel).order_by(ConsoleUserModel.created_at, ConsoleUserModel.id)
         ).scalars().all()
 
+    def _browse_conditions(self, search, status):
+        conditions = []
+        if search:
+            conditions.append(or_(
+                case_sensitive_contains(ConsoleUserModel.email, search, self.session.bind.dialect.name),
+                case_sensitive_contains(ConsoleUserModel.display_name, search, self.session.bind.dialect.name),
+            ))
+        if status in {"active", "disabled"}:
+            conditions.append(ConsoleUserModel.status == status)
+        return conditions
+
+    def browse(self, search, status, after, limit):
+        conditions = self._browse_conditions(search, status)
+        if after:
+            conditions.append(tuple_(ConsoleUserModel.created_at, ConsoleUserModel.id) > (after[0], after[1]))
+        return self.session.execute(
+            select(ConsoleUserModel).where(*conditions)
+            .order_by(ConsoleUserModel.created_at, ConsoleUserModel.id).limit(limit + 1)
+        ).scalars().all()
+
+    def count(self, search, status):
+        return self.session.execute(
+            select(func.count(ConsoleUserModel.id)).where(*self._browse_conditions(search, status))
+        ).scalar_one()
+
     def get(self, user_id):
         return self.session.get(ConsoleUserModel, user_id)
-
     def get_for_update(self, user_id):
         return self.session.execute(
             select(ConsoleUserModel).where(ConsoleUserModel.id == user_id).with_for_update()

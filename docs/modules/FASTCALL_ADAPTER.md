@@ -1,6 +1,6 @@
 # Fast-Call Adapter 设计
 
-> 维护说明（2026-12-04）：仅维护四份模块文档——`COLLECTION_AGENT.md`、`FASTCALL.md`、`FASTCALL_ADAPTER.md`、`FASTCALL_CORE.md`；其余 docs 均为历史资料，不再同步。
+> 维护说明（2026-12-06）：仅维护四份模块文档——`COLLECTION_AGENT.md`、`FASTCALL.md`、`FASTCALL_ADAPTER.md`、`FASTCALL_CORE.md`；其余 docs 均为历史资料，不再同步。
 
 ## 1. 职责与核心不变量
 
@@ -174,6 +174,8 @@ send_silence_when_idle=-1
 
 事件可能早于 `bgapi` 响应，必须先按实际 Channel UUID 和 `origination_uuid` 关联，再校验 `fastcall_call_id`。只处理 Fast-Call originate 主通道，其他通道不得覆盖主通道或触发第二个 Agent Session。Job-UUID 只写入命令事件用于诊断。
 
+事件结果通过 `_handle_event_result` 执行后续动作：结果中没有真实 `call_id`（例如 duplicate 或 terminal_duplicate）时直接跳过，不得无条件索引。挂断清理只对已关联 Call 执行，重复 `CHANNEL_ANSWER` 不得重复启动媒体任务；正常接听和正常挂断仍按原路径处理。
+
 ### 9.2 接听后的顺序
 
 1. 收到 `CHANNEL_ANSWER`，保存 `answered_at`。
@@ -186,7 +188,7 @@ send_silence_when_idle=-1
 
 FreeSWITCH 负责 SIP codec 转码；模块与 Agent 内部处理其他采样率。Adapter 按字节流重组 320B 帧，不依赖 WebSocket 消息边界。
 
-接听后 Adapter 通过 `uuid_record` 将通话 WAV 保存为 `/var/log/freeswitch/fastcall-{call_id}.wav`，使用现有 `freeswitch-logs` 卷持久化；镜像安装并加载 `mod_sndfile`，通道结束时由 FreeSWITCH 自动停止录音。录音启动失败仅记录 warning，不阻断 Agent 或通话。当前不提供 Console 播放、下载或录音生命周期管理。
+接听后 Adapter 通过 `uuid_record` 将通话 WAV 保存为 `/var/log/freeswitch/fastcall-{call_id}.wav`，使用现有 `freeswitch-logs` 卷持久化；镜像安装并加载 `mod_sndfile`，通道结束时由 FreeSWITCH 自动停止录音。通道标识沿用实际 `origination_uuid`（可为 `origin_<32位hex>`），不得按 RFC UUID 外形误拒绝。录音启动失败仅记录 warning，不阻断 Agent 或通话。当前不提供 Console 播放、下载或录音生命周期管理。
 
 ### 9.3 挂断与清理
 

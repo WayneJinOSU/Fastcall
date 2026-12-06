@@ -103,6 +103,64 @@ class ConsoleApiTests(unittest.TestCase):
         self.assertNotEqual(first_code, second.json()["app_code"])
         self.assertEqual(first.json()["draft"]["app"]["code"], first_code)
 
+    def test_app_browse_searches_filters_and_paginates_without_changing_legacy_list(self):
+        csrf = self.login()
+        headers = {"X-CSRF-Token": csrf}
+        for code, name in (("robot-a", "Alpha"), ("robot-b", "Beta"), ("robot-c", "Alpha Plus"), ("robot-d", "Delta")):
+            response = self.client.post(
+                "/console/api/v1/robot-apps", json={"app_code": code, "name": name},
+                headers=headers,
+            )
+            self.assertEqual(response.status_code, 201, response.text)
+        app_b = self.client.get("/console/api/v1/robot-apps").json()["items"][1]
+        disabled = self.client.put(
+            f"/console/api/v1/robot-apps/{app_b['app_id']}/enabled",
+            json={"enabled": False}, headers=headers,
+        )
+        self.assertEqual(disabled.status_code, 200, disabled.text)
+
+        legacy = self.client.get("/console/api/v1/robot-apps").json()
+        self.assertEqual(len(legacy["items"]), 4)
+        self.assertNotIn("total", legacy)
+        first = self.client.get("/console/api/v1/robot-apps?limit=2").json()
+        self.assertEqual([item["app_code"] for item in first["items"]], ["robot-a", "robot-b"])
+        self.assertEqual(first["total"], 4)
+        self.assertEqual(first["summary"], {"total": 4, "enabled": 3, "disabled": 1, "unpublished": 4})
+        second = self.client.get(
+            f"/console/api/v1/robot-apps?limit=2&cursor={first['next_cursor']}"
+        ).json()
+        self.assertEqual([item["app_code"] for item in second["items"]], ["robot-c", "robot-d"])
+        self.assertIsNone(second["next_cursor"])
+
+        searched = self.client.get("/console/api/v1/robot-apps?search=Alpha&limit=12").json()
+        self.assertEqual([item["app_code"] for item in searched["items"]], ["robot-a", "robot-c"])
+        self.assertEqual(searched["total"], 2)
+        self.assertEqual(searched["summary"]["total"], 4)
+        filtered = self.client.get("/console/api/v1/robot-apps?status=disabled&limit=12").json()
+        self.assertEqual([item["app_code"] for item in filtered["items"]], ["robot-b"])
+        self.assertEqual(filtered["total"], 1)
+        stale = self.client.get(
+            f"/console/api/v1/robot-apps?search=Beta&limit=2&cursor={first['next_cursor']}"
+        )
+        self.assertEqual(stale.status_code, 400, stale.text)
+        self.assertEqual(stale.json()["error"]["code"], "INVALID_CURSOR")
+
+    def test_app_browse_uses_literal_case_and_accent_sensitive_search(self):
+        csrf = self.login()
+        headers = {"X-CSRF-Token": csrf}
+        for code, name in (("robot-Alpha", "Alpha"), ("robot-accent", "Éclair"), ("robot-percent", "100%_Real")):
+            response = self.client.post(
+                "/console/api/v1/robot-apps", json={"app_code": code, "name": name}, headers=headers,
+            )
+            self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual(self.client.get("/console/api/v1/robot-apps?search=Alpha&limit=12").json()["total"], 1)
+        self.assertEqual(self.client.get("/console/api/v1/robot-apps?search=alpha&limit=12").json()["total"], 0)
+        self.assertEqual(self.client.get("/console/api/v1/robot-apps?search=Éclair&limit=12").json()["total"], 1)
+        self.assertEqual(self.client.get("/console/api/v1/robot-apps?search=éclair&limit=12").json()["total"], 0)
+        self.assertEqual(self.client.get("/console/api/v1/robot-apps?search=%25&limit=12").json()["total"], 1)
+        self.assertEqual(self.client.get("/console/api/v1/robot-apps?search=_&limit=12").json()["total"], 1)
+        self.assertEqual(self.client.get("/console/api/v1/robot-apps?status=&limit=12").status_code, 400)
+
     def test_quota_update_uses_independent_version_and_supports_disable(self):
         csrf = self.login()
         headers = {"X-CSRF-Token": csrf}

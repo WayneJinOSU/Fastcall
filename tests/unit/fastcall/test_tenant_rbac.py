@@ -215,6 +215,32 @@ class TenantSessionTests(unittest.TestCase):
         uow.close()
         self.assertEqual(self.client.get("/console/api/v1/session").status_code, 401)
 
+    def test_tenant_and_user_browse_preserve_scope_and_batch_membership_views(self):
+        self.login()
+        legacy = self.client.get("/console/api/v1/tenants").json()["items"]
+        first = self.client.get("/console/api/v1/tenants?limit=1").json()
+        self.assertEqual(first["total"], 2)
+        self.assertEqual(first["items"][0]["code"], legacy[0]["code"])
+        second = self.client.get(f"/console/api/v1/tenants?limit=1&cursor={first['next_cursor']}").json()
+        self.assertEqual(second["items"][0]["code"], legacy[1]["code"])
+        self.assertIsNone(second["next_cursor"])
+        searched = self.client.get("/console/api/v1/tenants?search=Tenant%20B&limit=20").json()
+        self.assertEqual([item["code"] for item in searched["items"]], ["b"])
+        self.assertEqual(self.client.get("/console/api/v1/tenants?status=&limit=20").status_code, 400)
+
+        users = self.client.get("/console/api/v1/users?limit=20").json()
+        admin = next(item for item in users["items"] if item["email"] == "admin")
+        member = next(item for item in users["items"] if item["email"] == "user@example.com")
+        self.assertEqual(admin["organization_role"], "owner")
+        self.assertEqual(member["membership"]["tenant_id"], DEFAULT_TENANT_ID)
+
+        self.client.cookies.clear()
+        self.login("user@example.com", "user-password")
+        scoped = self.client.get("/console/api/v1/tenants?limit=20").json()
+        self.assertEqual(scoped["total"], 1)
+        self.assertEqual([item["tenant_id"] for item in scoped["items"]], [DEFAULT_TENANT_ID])
+        self.assertEqual(self.client.get("/console/api/v1/tenants?status=disabled&limit=20").status_code, 400)
+
     def test_owner_can_disable_and_reenable_tenant_without_disabling_last_active(self):
         owner = self.login()
         headers = {"X-CSRF-Token": owner["csrf_token"]}

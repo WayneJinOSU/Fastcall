@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import Field, SecretStr
 
 from fastcall.api.console.auth import (
@@ -67,9 +67,19 @@ class GrantUpdateRequest(RequestModel):
 
 @router.get("/trunks")
 def list_trunks(
-    uow=Depends(get_uow), session: ConsoleSession = Depends(console_owner_session)
+    search: str | None = Query(default=None, max_length=255),
+    admin_status: str | None = None,
+    health_state: str | None = None,
+    cursor: str | None = None,
+    limit: int | None = Query(default=None, ge=1, le=100),
+    uow=Depends(get_uow), session: ConsoleSession = Depends(console_owner_session),
 ):
-    return {"items": TrunkAdminUseCase(uow, session.scope).list_trunks()}
+    use_case = TrunkAdminUseCase(uow, session.scope)
+    if any(value is not None for value in (search, admin_status, health_state, cursor, limit)):
+        return use_case.browse_trunks(
+            search or "", admin_status if admin_status is not None else "all", health_state if health_state is not None else "all", cursor, limit or 20
+        )
+    return {"items": use_case.list_trunks()}
 
 
 @router.post("/trunks", status_code=201)

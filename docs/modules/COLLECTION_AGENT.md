@@ -1,6 +1,6 @@
 # Collection Agent 模块设计
 
-> 维护说明（2026-12-04）：仅维护四份模块文档——`COLLECTION_AGENT.md`、`FASTCALL.md`、`FASTCALL_ADAPTER.md`、`FASTCALL_CORE.md`；其余 docs 均为历史资料，不再同步。
+> 维护说明（2026-12-06）：仅维护四份模块文档——`COLLECTION_AGENT.md`、`FASTCALL.md`、`FASTCALL_ADAPTER.md`、`FASTCALL_CORE.md`；其余 docs 均为历史资料，不再同步。
 
 ## 1. 职责与独立性
 
@@ -123,6 +123,8 @@ BI 按固定 Asia/Shanghai 自然日聚合，日界线由 `zoneinfo` 转为 UTC 
 
 完整对话、号码、变量和录音不得因为 Fast-Call 集成而进入客户 Webhook。
 
+正常外呼的整通 WAV 由 Adapter 在接听后通过 FreeSWITCH `uuid_record` 写入 `/var/log/freeswitch/fastcall-{call_id}.wav`，由 `freeswitch-logs` 卷持久化。Agent 不复制音频、不负责录音存储、下载或生命周期管理；分析回传仍只包含白名单摘要，不包含录音。
+
 **分析回传（2026-12 起）**：`_build_collection_note` 保存本地分析后调用 `push_analysis_to_fastcall`，向 Adapter `POST /internal/v1/calls/{call_id}/analysis` 推送（Bearer Agent token，`FASTCALL_ADAPTER_INTERNAL_URL` 默认 `http://adapter:8767`）。请求带 `claim_generation`、`analysis_id=analysis:{call_id}:{generation}`、`version` 与 `has_valid_dialogue`；仅白名单摘要字段（summary/tags/intent/label/businessResult，单字段最长 2000 字符），内部 workOrderId、call UUID、transcript 不透出。最多 3 次指数退避重试，失败只记录日志，不影响本地落库与通话。Fast-Call 侧在 60 秒窗口内把分析合并进 `contact.completed`；超时按无分析发送，不再补发。
 
 ## 7. 启动、资源与配置
@@ -185,6 +187,8 @@ BI 按固定 Asia/Shanghai 自然日聚合，日界线由 `zoneinfo` 转为 UTC 
 
 `requirements.txt` 固定的 `pyrnnoise==0.3.8` 已从 PyPI 下架（仅余 0.4.3+），Agent 镜像 `pip install` 会失败。2026-12-04 的 Agent 变更通过 `docker cp` + 重启部署；重建容器会丢失该变更。正式修复需升级 pyrnnoise 到 0.4.x 并单独验证 Realtime 降噪行为，不得与其它改造混做。
 
+2026-12-06 的真实 PSTN 验收还观察到：对端挂断后，部分标准 Bot 收尾可能在 WebSocket 已关闭时继续发送 `completed` 或 hangup，产生 `WebSocketDisconnect` / `RuntimeError: Cannot call "send" once a close message has been sent` 日志。该收尾兼容问题尚未修复；电话事实、Transcript、分析保存和 FreeSWITCH 通道释放不受其影响，但文档不得将这部分描述为已处理。
+
 ## 10. 基础设施与验收约束
 
 - FreeSWITCH 与 Adapter 使用独立容器和受控网络；ESL 通过强密码与 Adapter 专用 ACL 放行，不向宿主机发布 8021。不得在验收中为了省事放宽生产 ACL 或 dialplan。
@@ -215,12 +219,10 @@ BI 按固定 Asia/Shanghai 自然日聚合，日界线由 `zoneinfo` 转为 UTC 
 ## 12. 火山引擎 ASR/TTS WebSocket
 
 - `services/volcengine_stt.py` 使用 `wss://openspeech.bytedance.com/api/v3/sauc/bigmodel` 的 full-client/audio-only 二进制协议，持续发送重采样后的 PCM16LE、单声道、16kHz 音频，并把中间结果和 `definite` 最终结果分别映射为 `InterimTranscriptionFrame` 与 `TranscriptionFrame`。只支持 `X-Api-Key`，不提供 V2 或旧配置别名。
-- `services/volcengine_tts.py` 使用 `wss://openspeech.bytedance.com/api/v3/tts/bidirection`，一条连接内串行执行多个合成 Session，输出 PCM16LE、单声道、8kHz；用户打断发送 `CancelSession`，结束使用 `FinishSession` 和 `FinishConnection`。
 - `services/volcengine_tts.py` 使用 `wss://openspeech.bytedance.com/api/v3/tts/bidirection`，一条连接内串行执行多个合成 Session，输出 PCM16LE、单声道、8kHz；用户打断发送 `CancelSession`，结束使用 `FinishSession` 和 `FinishConnection`。**StartSession 只在开启新 session 时发送，同一 session 的后续文本仅发送 TaskRequest**；服务端 session 结束/取消/失败、用户打断、连接断开时清理 `_session_id` 跟踪，避免同连接重复 StartSession 触发 `session number limit exceeded: 1` 导致多句回复无声。
 - ASR 与 TTS 共用 `VOLCENGINE_API_KEY`，`tts.voice_id` 必填。ASR 的 `provider_config.resource_id` 默认 `volc.seedasr.sauc.duration`，TTS 的 `provider_config.resource_id` 默认 `seed-tts-2.0`。Provider 均配置为 `volcengine`，模型和音色必须在 capability catalog 中启用。
 - `provider_config.url` 可覆盖默认地址。凭据不进入 Robot JSON 或媒体 URL。
 - **ASR 保活**：`keepalive_timeout=2.0`、`keepalive_interval=1.0`，空闲 2 秒即补静音包。否则开场白播放期间（约 10 秒无音频包）会被服务端以 `Timeout waiting next packet` 结束会话，导致用户首句话零转写、机器人静默。
 - 注意：官方文档中 ASR 的 `audio.language` 参数仅流式输入模式（`bigmodel_nostream`）生效；双向流式接口默认模型识别中英文及方言，非中英文外呼需将 `asr.provider_config.url` 覆盖为 nostream 地址并实测。
 - 单元测试覆盖协议、连续音频、最终/中间转写、同 Session 多文本仅一次 StartSession、取消和清理。2026-11-29 已用真实火山凭据通过多通完整四轮对话验收（含优雅挂断与冷启动场景）。
-- 固定语音信箱缓存资源仍只支持 Cartesia，火山 TTS 按既有行为回退实时合成。火山 ASR/TTS 的价格未内置，成本报表在没有价格配置前不得当作供应商账单。
 - 固定语音信箱缓存资源仍只支持 Cartesia，火山 TTS 按既有行为回退实时合成。火山 ASR/TTS 的价格未内置，成本报表在没有价格配置前不得当作供应商账单。

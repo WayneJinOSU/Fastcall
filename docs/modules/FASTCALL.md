@@ -1,6 +1,6 @@
 # Fast-Call 控制面设计
 
-> 维护说明（2026-12-04）：仅维护四份模块文档——`COLLECTION_AGENT.md`、`FASTCALL.md`、`FASTCALL_ADAPTER.md`、`FASTCALL_CORE.md`；其余 docs 均为历史资料，不再同步。
+> 维护说明（2026-12-06）：仅维护四份模块文档——`COLLECTION_AGENT.md`、`FASTCALL.md`、`FASTCALL_ADAPTER.md`、`FASTCALL_CORE.md`；其余 docs 均为历史资料，不再同步。
 
 ## 1. 职责与边界
 
@@ -348,16 +348,18 @@ SPA base 保持 `/console/`：
 | `/calls` | 通话记录列表 | Call ID/时间/状态、任务/结束结果五维搜索；行内右侧抽屉快速查看 |
 | `/calls/:callId?record=:recordId&from=:source` | 统一 Call 详情 | 主 Call、Agent 记录与 transcript 独立加载；`record` 可选，`from=tasks|reports|calls` 与受校验 return_to 用于导航 |
 | `/reports/agent` | 通话技术分析 | 当前 Tenant 汇总、垂直趋势图和每日报表；不含记录明细或 Call 搜索 |
-| `/tenants` | Tenant 列表 | owner 创建、停用、恢复和进入 Tenant；普通账号无切换入口 |
+| `/tenants` | Tenant 列表 | owner 创建、停用、恢复和进入 Tenant；服务端名称/Code 搜索、状态筛选和游标分页 |
 | `/tenants/:tenantId` | Tenant 详情 | 成员、API 凭据、线路额度三个页签；owner 不计入普通成员 |
-| `/trunks` | SIP 线路 | owner 管理供应商：三认证模式表单、加密凭据、四状态（管理/发布/注册/健康）、编辑弹窗与启停排空 |
+| `/trunks` | SIP 线路 | owner 管理供应商；服务端线路搜索、管理/健康筛选、游标分页和当前页 Grant 容量聚合 |
 | `/callbacks` | 回调设置 | 地址列表（添加/删除/逐地址测试）、密钥生成轮换、最近问题列表、折叠接入说明 |
-| `/users` | 全局账号 | owner 创建未分配账号、分配/转移、重置密码和账号状态；创建本身不授权 membership |
-| `/apps` | Robot 应用列表 | 保留现有能力，按当前 Tenant 隔离 |
+| `/users` | 全局账号 | owner 创建、分配/转移、重置密码；服务端账号搜索、状态筛选和游标分页 |
+| `/apps` | Robot 应用列表 | 当前 Tenant 隔离；服务端名称/Code 搜索、启停/发布筛选、游标分页和全局概览 |
 | `/apps/:appId/edit` | Robot 配置编辑 | 保留现有能力，应用导航保持高亮 |
 
 - `/` 和未知路径默认跳转 `/tasks`，不改变 `/console/api/v1` 的 JSON 404。
-- AppShell 使用显式路由元数据统一维护导航项、当前高亮、页面标题和面包屑，替换固定 `active` 与固定标题写法。
+- AppShell 使用显式路由元数据统一维护导航项、当前高亮、页面标题和面包屑，替换固定 `active` 与固定标题写法。导航按外呼运营、技术观测、Robot 配置、Tenant 管理和组织管理分组，并继续按角色过滤。
+- `CommandPalette` 提供 `Ctrl/Cmd+K` 快速导航和“新建外呼任务”快捷操作；支持文本过滤、上下键、Enter、Escape、鼠标选择和焦点恢复，不改变实际路由或权限。
+- 窄屏使用可关闭的移动侧栏，打开时限制主内容交互并管理焦点，关闭后恢复页面滚动和菜单按钮焦点。
 - Agent 报表不另建重复的记录详情页；点击记录进入统一 Call 页并通过 `record` 选中记录。
 - `record` 不存在、已不可用或请求失败时，主 Call 不受影响；默认选中首条可用记录并显示记录级错误。
 - 直接打开 Call 页时提供明确回退；从任务进入时可依据主 Call 的 `task_id` 返回任务，从报表进入时返回 `/reports/agent`。不得依赖不稳定的内存页面状态才能返回。
@@ -377,8 +379,13 @@ src/fastcall/console/
     │   ├── types.ts                  # 现有类型及少量真正跨 feature 的稳定 DTO
     │   └── agentRecords.ts           # 报表与 Call 页真实复用的 Agent 记录 API
     ├── components/
-    │   ├── AppShell.tsx              # 导航、面包屑、工作区与页面容器
+    │   ├── AppShell.tsx              # 分组导航、面包屑、移动侧栏与命令面板装配
+    │   ├── AppShell.css              # Shell、移动导航与命令面板样式
+    │   ├── BrandMark.tsx             # 登录页与侧栏共用的品牌标识
+    │   ├── CommandPalette.tsx        # Ctrl/Cmd+K 搜索、键盘导航与焦点恢复
+    │   ├── ShellIcon.tsx             # 导航与命令项共享的 SVG 图标集合
     │   ├── LoginPage.tsx
+    │   ├── LoginPage.css             # 独立品牌登录页样式
     │   └── ui/                       # 不预建；仅在真实复用出现后提取
     ├── features/
     │   ├── apps/                     # 保留现有应用列表
@@ -421,6 +428,7 @@ src/fastcall/console/
     │   └── numbers.ts                # 仅放真实共享的数字、时长和 USD 格式
     ├── styles/
     │   ├── tokens.css
+    │   ├── experience.css            # 当前登录页、卡片、按钮和交互体验的集中增量样式
     │   └── global.css
     └── test/
         └── setup.ts
@@ -436,6 +444,7 @@ src/fastcall/console/
 
 ### 13.4 页面组件与状态契约
 
+- AppShell 本地维护命令面板和移动侧栏开关；`CommandPalette` 维护查询文本与活动选项，打开时聚焦搜索框并锁定背景滚动，关闭时恢复原焦点，不引入全局 UI store。
 - `TaskListPage` 拥有筛选、列表、汇总和分页状态；当前页任务及聚合数据由 BFF 一次返回，前端不循环请求任务详情。
 - `TaskDetailPage` 拥有任务、联系人、Call 和配置 Tab 状态。Tab 只组织同一任务的对象，不承担全局导航。
 - `TaskActions` 根据服务端任务状态展示启动、暂停、恢复和取消；写操作携带当前 `expected_state_version` 和 CSRF，进行中禁用重复提交。
@@ -479,8 +488,9 @@ GET 使用 Console Session，写操作额外要求 CSRF。Agent 记录由 Fast-C
 
 - `tokens.css` 继续维护页面、表面、文字、边框、主色和状态色；`global.css` 只放基础元素、共享布局与已有组件。
 - 新 feature 样式分别放入 `tasks.css`、`calls.css`、`agent-reports.css`，使用 `tasks-`、`calls-`、`agent-reports-` 前缀，避免继续向全局样式追加无前缀类名。现有 editor 样式不做无关重写。
-- 延续 Dify 式内容优先：浅灰背景、白色侧栏、淡蓝选中态、细边框、8–10px 圆角和低饱和状态色；不使用渐变、玻璃卡片、发光或深色大屏。
-- 页标题约 24px，区块标题 14px，正文 13px，辅助文字 11–12px，表格 12–13px；数字右对齐，ID 使用等宽字体。
+- 延续内容优先：浅灰背景、白色侧栏、细边框、圆角和低饱和状态色，当前主色以紫色系为主。登录页使用独立品牌视觉、语音波形和渐变，`experience.css` 集中维护这些增量体验，避免把登录页视觉扩散成第二套业务组件体系。
+- `BrandMark` 与 `ShellIcon` 统一品牌和导航 SVG 图标；按钮、卡片、Modal、Select、焦点可见状态和减少动画偏好由共享增量样式覆盖，窄屏继续响应式降级。
+- 当前页标题约 29px，区块标题约 13px，正文与表格以 11–13px 为主；数字右对齐，ID 使用等宽字体。
 - 表格先使用语义化 HTML，不提前建立配置驱动的通用 DataTable。布局必须覆盖 1440px 桌面视口，窄屏沿用现有响应式策略，不为首期增加独立移动端应用。
 
 ### 13.7 后端配套目录
@@ -506,7 +516,7 @@ src/collection_agents/
 
 前端测试继续与组件同目录，使用 Vitest 和 Testing Library，mock feature API 或 fetch，不新增测试框架：
 
-- 路由：默认首页、应用导航高亮、URL 筛选恢复、非法 `record` 和返回来源。
+- 路由与 Shell：默认首页、应用导航高亮、URL 筛选恢复、非法 `record` 和返回来源；`Ctrl/Cmd+K` 开关、命令过滤与执行、Escape、移动导航焦点恢复及登录页品牌展示。
 - 任务：筛选与 cursor、状态按钮、重复提交、409 刷新、取消语义和超时处理。
 - BI 报表：全局 Robot/模式、测试通话不落库、日历应用与取消、昨天边界、92 日限制、空库、空样本、样本截断、成本/轮次/重连缺失、NULL 断线和长范围刻度抽样。每日总量只执行一次条件聚合，TTFB 每日最多 1000 条采样记录。
 - Call：主 Call 成功/Agent 失败、主 Call 失败/Agent 成功、双侧空态及记录切换，验证两侧互不影响；使用 `source=all` 验证同一 `call_uuid` 的正式、测试和历史 NULL 来源记录均不会因报表默认过滤而消失。
@@ -531,6 +541,19 @@ npm run build
 5. 已实现：全局通话技术分析、日期时间日历、七张垂直趋势图、合并 TTFB 分布和每日报表；测试通话不写技术指标。
 6. 已实现（2026-12）：任务创建与名单导入；SIP 供应商管理页；回调设置页与任务投递页签；顶栏租户切换器（统一自定义 Select 组件）、初始密码/Token 一次性 Modal。
 7. 已实现：全局通话记录、五维搜索、右侧快速详情抽屉、单段历史对话与折叠技术详情；后续为回调 payload 脱敏查看抽屉。
+8. 已实现（2026-12-06）：`Ctrl/Cmd+K` 命令面板与快捷新建任务、分组导航、移动侧栏焦点管理、统一品牌标识和登录页，以及 `experience.css` 的当前视觉与交互体验。
+9. 已实现（2026-12-06）：Robot、全局账号、Tenant 和 SIP 线路的服务端搜索、稳定游标分页及当前页批量投影；无参数旧列表保持兼容。
+
+### 13.10 管理列表搜索与分页
+
+- Robot、Users、Tenant、Trunks 管理页显式传 `search`、资源筛选、`limit` 和 `cursor`；响应包含 `items/total/next_cursor`。Robot 额外返回未应用搜索和筛选的 `summary`，不能用当前页应用数替代全局概览。
+- 搜索统一为大小写敏感、重音敏感的 `INSTR` 语义；MySQL 显式 `utf8mb4_bin`，SQLite 使用二进制文本语义，`%`、`_` 只按普通字符匹配，不依赖默认 collation。
+- 无参数 Console `/robot-apps`、`/users`、`/tenants`、`/trunks` 继续返回原完整列表和字段。顶部 Tenant 切换器、账号分配、任务 Robot 筛选及 Management API 不依赖管理页当前页数据。
+- 游标绑定资源、Tenant/Organization scope、搜索和全部筛选。Robot、Tenant、Trunk 使用现有不可变 `code` 排序；Users 保留 `created_at,id` 顺序。非法 after 或条件不匹配返回 `INVALID_CURSOR`，DAO 始终独立强制 scope。
+- Robot 的 enabled/disabled/unpublished 在 SQL 层过滤；Release 与活动 Call 只批量投影当前页。Users 先分页，再批量读取当前页 Organization/Tenant membership 和 Tenant 名称，不逐账号查询。
+- Trunk 搜索覆盖名称、Code、主机和前缀，可按管理状态和健康状态筛选；当前页健康、凭据和 Grant 使用固定数量批量查询。列表响应的 `allocated_concurrent_calls/allocated_calls_per_minute` 聚合同一 Organization 下当前页 Trunk 的 Grant，disabled Grant 仍占预留容量，列表不再读取全量 `/grants`。
+- 前端搜索使用 300ms 防抖并跟随 URL queryKey；条件变化清空 cursor 和上一页栈。请求通过 `AbortController` 取消，写操作保持原 API、状态版本和审计，成功后刷新当前筛选结果。
+- `fastcall/application/pagination.py` 共享游标编码与读取；Outbound 原有游标序列化和错误行为保持兼容。所有 browse 查询复用现有 UOW/Session，不增加隐藏提交。
 
 ## 14. 历史 Mock 数据兼容
 

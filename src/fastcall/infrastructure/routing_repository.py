@@ -1,6 +1,7 @@
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 import datetime
 
+from fastcall.infrastructure.search import case_sensitive_contains
 from fastcall_core.domain.calls import ACTIVE_CALL_STATUSES
 from fastcall_core.infrastructure.outbound_orm import OutboundCallModel, OutboundTaskModel
 from fastcall_core.infrastructure.routing_orm import (
@@ -22,6 +23,42 @@ class SqlAlchemyRoutingRepository:
                 SipTrunkModel.organization_id == organization_id,
             ).order_by(SipTrunkModel.code)
         ).scalars().all()
+
+    def _trunk_browse_conditions(self, organization_id, search, admin_status, health_state):
+        conditions = [SipTrunkModel.organization_id == organization_id]
+        if search:
+            conditions.append(or_(
+                case_sensitive_contains(SipTrunkModel.code, search, self.session.bind.dialect.name),
+                case_sensitive_contains(SipTrunkModel.display_name, search, self.session.bind.dialect.name),
+                case_sensitive_contains(SipTrunkModel.host, search, self.session.bind.dialect.name),
+                case_sensitive_contains(SipTrunkModel.destination_prefix, search, self.session.bind.dialect.name),
+            ))
+        if admin_status in {"enabled", "draining", "disabled"}:
+            conditions.append(SipTrunkModel.admin_status == admin_status)
+        if health_state != "all":
+            conditions.append(func.coalesce(SipTrunkHealthModel.health_state, "unknown") == health_state)
+        return conditions
+
+    def browse_trunks(self, organization_id, search, admin_status, health_state, after, limit):
+        conditions = self._trunk_browse_conditions(
+            organization_id, search, admin_status, health_state
+        )
+        if after:
+            conditions.append(SipTrunkModel.code > after[0])
+        return self.session.execute(
+            select(SipTrunkModel).outerjoin(
+                SipTrunkHealthModel, SipTrunkHealthModel.trunk_id == SipTrunkModel.id
+            ).where(*conditions).order_by(SipTrunkModel.code).limit(limit + 1)
+        ).scalars().all()
+
+    def count_trunks(self, organization_id, search, admin_status, health_state):
+        return self.session.execute(
+            select(func.count(SipTrunkModel.id)).outerjoin(
+                SipTrunkHealthModel, SipTrunkHealthModel.trunk_id == SipTrunkModel.id
+            ).where(*self._trunk_browse_conditions(
+                organization_id, search, admin_status, health_state
+            ))
+        ).scalar_one()
 
     def get_trunk(self, trunk_id, organization_id=None):
         statement = select(SipTrunkModel).where(SipTrunkModel.id == trunk_id)
@@ -52,6 +89,35 @@ class SqlAlchemyRoutingRepository:
     def add_secret(self, model):
         self.session.add(model)
         self.session.flush()
+
+    def list_health_by_trunks(self, trunk_ids):
+        if not trunk_ids:
+            return {}
+        models = self.session.execute(
+            select(SipTrunkHealthModel).where(SipTrunkHealthModel.trunk_id.in_(trunk_ids))
+        ).scalars().all()
+        return {model.trunk_id: model for model in models}
+
+    def list_secrets_by_trunks(self, trunk_ids):
+        if not trunk_ids:
+            return {}
+        models = self.session.execute(
+            select(SipTrunkSecretModel).where(SipTrunkSecretModel.trunk_id.in_(trunk_ids))
+        ).scalars().all()
+        return {model.trunk_id: model for model in models}
+
+    def grant_capacity_by_trunks(self, trunk_ids):
+        if not trunk_ids:
+            return {}
+        rows = self.session.execute(
+            select(
+                TenantTrunkGrantModel.trunk_id,
+                func.coalesce(func.sum(TenantTrunkGrantModel.max_concurrent_calls), 0),
+                func.coalesce(func.sum(TenantTrunkGrantModel.calls_per_minute), 0),
+            ).where(TenantTrunkGrantModel.trunk_id.in_(trunk_ids))
+            .group_by(TenantTrunkGrantModel.trunk_id)
+        ).all()
+        return {trunk_id: (int(capacity), int(cpm)) for trunk_id, capacity, cpm in rows}
 
     def list_grants(self, tenant_id=None, trunk_id=None):
         statement = select(TenantTrunkGrantModel)

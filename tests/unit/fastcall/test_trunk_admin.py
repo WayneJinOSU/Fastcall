@@ -14,6 +14,7 @@ from fastcall.main import create_app
 from fastcall.settings import Settings
 from fastcall_core.application.dto import utcnow
 from fastcall_core.domain.errors import RobotConfigError
+from fastcall_core.domain.tenancy import DEFAULT_TENANT_ID
 from fastcall_core.infrastructure.orm import Base, RobotConfigAuditLogModel
 
 
@@ -174,6 +175,52 @@ class TrunkAdminTests(unittest.TestCase):
         response = self.create(code=None)
         self.assertEqual(response.status_code, 201, response.text)
         self.assertRegex(response.json()["code"], r"^trunk-[0-9a-f]{12}$")
+
+    def test_trunk_browse_filters_before_pagination_and_aggregates_disabled_grants(self):
+        trunks = {}
+        for code in ("a", "b", "c"):
+            response = self.create(
+                code=code, display_name=f"Trunk {code.upper()}", host=f"sip.{code}.example.com",
+                register=False, sip_username="", password=None,
+            )
+            self.assertEqual(response.status_code, 201, response.text)
+            trunks[code] = response.json()
+        self.mark_ready(trunks["a"]["trunk_id"])
+        enabled = self.client.put(f"/console/api/v1/trunks/{trunks['a']['trunk_id']}", json={
+            "admin_status": "enabled", "expected_state_version": 1,
+        }, headers=self.headers)
+        self.assertEqual(enabled.status_code, 200, enabled.text)
+        uow = SqlAlchemyUnitOfWork(self.sessions())
+        uow.routing.get_health(trunks["b"]["trunk_id"]).health_state = "unhealthy"
+        uow.commit()
+        uow.close()
+        grant = self.client.post(f"/console/api/v1/trunks/{trunks['a']['trunk_id']}/grants", json={
+            "tenant_id": DEFAULT_TENANT_ID, "max_concurrent_calls": 1, "calls_per_minute": 5,
+        }, headers=self.headers)
+        self.assertEqual(grant.status_code, 201, grant.text)
+        disabled_grant = self.client.put(f"/console/api/v1/grants/{grant.json()['grant_id']}", json={
+            "status": "disabled", "expected_state_version": 1,
+        }, headers=self.headers)
+        self.assertEqual(disabled_grant.status_code, 200, disabled_grant.text)
+
+        legacy = self.client.get("/console/api/v1/trunks").json()
+        self.assertEqual(len(legacy["items"]), 3)
+        self.assertNotIn("allocated_concurrent_calls", legacy["items"][0])
+        first = self.client.get("/console/api/v1/trunks?limit=2").json()
+        self.assertEqual([item["code"] for item in first["items"]], ["a", "b"])
+        self.assertEqual(first["total"], 3)
+        self.assertEqual(first["items"][0]["allocated_concurrent_calls"], 1)
+        self.assertEqual(first["items"][0]["allocated_calls_per_minute"], 5)
+        second = self.client.get(f"/console/api/v1/trunks?limit=2&cursor={first['next_cursor']}").json()
+        self.assertEqual([item["code"] for item in second["items"]], ["c"])
+        healthy = self.client.get("/console/api/v1/trunks?health_state=healthy&limit=20").json()
+        self.assertEqual([item["code"] for item in healthy["items"]], ["a"])
+        disabled = self.client.get("/console/api/v1/trunks?admin_status=disabled&limit=20").json()
+        self.assertEqual([item["code"] for item in disabled["items"]], ["b", "c"])
+        searched = self.client.get("/console/api/v1/trunks?search=sip.b.example.com&limit=20").json()
+        self.assertEqual([item["code"] for item in searched["items"]], ["b"])
+        self.assertEqual(self.client.get("/console/api/v1/trunks?admin_status=&limit=20").status_code, 400)
+        self.assertEqual(self.client.get("/console/api/v1/trunks?health_state=&limit=20").status_code, 400)
 
     def test_unsafe_identity_and_host_are_rejected(self):
         self.assertEqual(self.create(host="sip.12voip.com:5060").status_code, 400)

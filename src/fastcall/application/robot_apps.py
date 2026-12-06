@@ -3,6 +3,7 @@ import datetime
 
 from fastcall_core.application.dto import new_id, utcnow
 from fastcall.application.dto import app_view
+from fastcall.application.pagination import decode_cursor, encode_cursor
 from fastcall.application.ports import (
     AuditEntry,
     RobotAppRecord,
@@ -63,6 +64,41 @@ class RobotAppsUseCase:
             )
             for app in apps
         ]
+
+    def browse(self, search="", status="all", cursor=None, limit=12):
+        search = (search or "").strip()
+        status = "all" if status is None else status
+        if status not in {"all", "enabled", "disabled", "unpublished"}:
+            raise RobotConfigError("INVALID_APP_FILTER", "Robot app status filter is invalid")
+        filters = {
+            "resource": "robot_apps", "scope": f"tenant:{self.scope.tenant_id}",
+            "search": search, "status": status,
+        }
+        after = decode_cursor(cursor, filters)
+        if after is not None and (
+            not isinstance(after, list) or len(after) != 1
+            or not isinstance(after[0], str) or not after[0]
+        ):
+            raise RobotConfigError("INVALID_CURSOR", "Cursor position is invalid")
+        apps = self.uow.apps.browse(self.scope.tenant_id, search, status, after, limit)
+        page = apps[:limit]
+        releases = self.uow.releases.list_by_apps([app.id for app in page])
+        active_counts = self.uow.calls.count_active_by_apps([app.id for app in page])
+        next_cursor = None
+        if len(apps) > limit and page:
+            next_cursor = encode_cursor(filters, [page[-1].app_code])
+        return {
+            "items": [
+                app_view(
+                    app, releases.get(app.id),
+                    active_call_count=active_counts.get(app.id, 0),
+                )
+                for app in page
+            ],
+            "total": self.uow.apps.count(self.scope.tenant_id, search, status),
+            "next_cursor": next_cursor,
+            "summary": self.uow.apps.summary(self.scope.tenant_id),
+        }
 
     def get(self, app_id):
         app = _get_app(self.uow, app_id, tenant_id=self.scope.tenant_id)

@@ -1,10 +1,10 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import TrunksPage from './TrunksPage';
 import * as api from './api';
 
 vi.mock('./api', () => ({
-  listTrunks: vi.fn(),
-  listGrants: vi.fn(),
+  browseTrunks: vi.fn(),
   createTrunk: vi.fn(),
   updateTrunk: vi.fn(),
 }));
@@ -21,22 +21,19 @@ const trunkFixture = {
 
 describe('TrunksPage', () => {
   it('counts disabled grants as reserved physical capacity', async () => {
-    vi.mocked(api.listTrunks).mockResolvedValue({ items: [trunkFixture] });
-    vi.mocked(api.listGrants).mockResolvedValue({ items: [{
-      grant_id: 'grant-a', tenant_id: 'tenant-a', trunk_id: 'trunk-a', status: 'disabled',
-      max_concurrent_calls: 10, calls_per_minute: 60, state_version: 2,
-    }] });
+    vi.mocked(api.browseTrunks).mockResolvedValue({ items: [{
+      ...trunkFixture, allocated_concurrent_calls: 10, allocated_calls_per_minute: 60,
+    }], total: 1, next_cursor: null });
 
-    render(<TrunksPage />);
+    render(<MemoryRouter><TrunksPage /></MemoryRouter>);
     expect(await screen.findByText('已分配 10 / 10')).toBeInTheDocument();
     expect(screen.getByText('已分配 60 / 60')).toBeInTheDocument();
   });
 
   it('registers a provider with host and credentials in one form', async () => {
-    vi.mocked(api.listTrunks).mockResolvedValue({ items: [] });
-    vi.mocked(api.listGrants).mockResolvedValue({ items: [] });
+    vi.mocked(api.browseTrunks).mockResolvedValue({ items: [], total: 0, next_cursor: null });
     vi.mocked(api.createTrunk).mockResolvedValue(trunkFixture);
-    const { container } = render(<TrunksPage />);
+    const { container } = render(<MemoryRouter><TrunksPage /></MemoryRouter>);
 
     fireEvent.change(await screen.findByLabelText('显示名称'), { target: { value: '12VoIP' } });
     fireEvent.change(screen.getByLabelText('SIP 主机'), { target: { value: 'sip.12voip.com' } });
@@ -53,13 +50,32 @@ describe('TrunksPage', () => {
   });
 
   it('hides credential fields for IP-whitelist providers', async () => {
-    vi.mocked(api.listTrunks).mockResolvedValue({ items: [] });
-    vi.mocked(api.listGrants).mockResolvedValue({ items: [] });
-    render(<TrunksPage />);
+    vi.mocked(api.browseTrunks).mockResolvedValue({ items: [], total: 0, next_cursor: null });
+    render(<MemoryRouter><TrunksPage /></MemoryRouter>);
 
     fireEvent.click(await screen.findByLabelText('认证方式'));
     fireEvent.click(await screen.findByRole('option', { name: 'IP 白名单（无账号密码）' }));
     expect(screen.queryByLabelText('SIP 用户名')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('SIP 密码')).not.toBeInTheDocument();
+  });
+
+  it('shows a filtered empty state instead of an unregistered state', async () => {
+    vi.mocked(api.browseTrunks).mockResolvedValue({ items: [], total: 0, next_cursor: null });
+    render(<MemoryRouter initialEntries={['/trunks?search=missing']}><TrunksPage /></MemoryRouter>);
+    expect(await screen.findByText('没有匹配的 SIP 线路')).toBeInTheDocument();
+    expect(screen.queryByText('还没有 SIP 线路')).not.toBeInTheDocument();
+  });
+
+  it('hides stale pagination while a health filter request is pending', async () => {
+    let resolveSecond: (value: any) => void = () => {};
+    vi.mocked(api.browseTrunks)
+      .mockResolvedValueOnce({ items: [trunkFixture], total: 2, next_cursor: 'cursor-2' })
+      .mockReturnValueOnce(new Promise(resolve => { resolveSecond = resolve; }));
+    render(<MemoryRouter><TrunksPage /></MemoryRouter>);
+    expect(await screen.findByRole('button', { name: '下一页' })).toBeEnabled();
+    fireEvent.click(screen.getByLabelText('健康状态'));
+    fireEvent.click(screen.getByRole('option', { name: '健康' }));
+    expect(screen.queryByRole('button', { name: '下一页' })).not.toBeInTheDocument();
+    await act(async () => resolveSecond({ items: [], total: 0, next_cursor: null }));
   });
 });

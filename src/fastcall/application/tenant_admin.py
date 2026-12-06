@@ -7,6 +7,7 @@ from fastcall_core.application.dto import new_id, utcnow
 from fastcall_core.application.records import AuditEntry
 from fastcall_core.domain.errors import RobotConfigError
 from fastcall.application.console_users import ConsoleUsersUseCase
+from fastcall.application.pagination import decode_cursor, encode_cursor
 from fastcall.domain.passwords import normalize_email
 from fastcall.infrastructure.tenant_orm import (
     OrganizationMembershipModel, TenantMembershipModel, TenantModel,
@@ -58,6 +59,48 @@ class TenantAdminUseCase:
             self.uow.rollback()
             raise RobotConfigError("TENANT_EXISTS", "Tenant code already exists") from error
         return {"tenant_id": tenant.id, "code": tenant.code, "name": tenant.name}
+
+    def browse_tenants(self, user_id, role, search="", status="all", cursor=None, limit=20):
+        search = (search or "").strip()
+        status = "all" if status is None else status
+        if status not in {"all", "active", "disabled"} or (
+            role != "owner" and status == "disabled"
+        ):
+            raise RobotConfigError("INVALID_TENANT_FILTER", "Tenant status filter is invalid")
+        scope = self.scope.organization_id if role == "owner" else user_id
+        filters = {
+            "resource": "tenants", "scope": f"{role}:{scope}",
+            "search": search, "status": status,
+        }
+        after = decode_cursor(cursor, filters)
+        if after is not None and (
+            not isinstance(after, list) or len(after) != 1
+            or not isinstance(after[0], str) or not after[0]
+        ):
+            raise RobotConfigError("INVALID_CURSOR", "Cursor position is invalid")
+        if role == "owner":
+            tenants = self.uow.tenants.browse_organization_tenants(
+                self.scope.organization_id, search, status, after, limit
+            )
+            total = self.uow.tenants.count_organization_tenants(
+                self.scope.organization_id, search, status
+            )
+        else:
+            tenants = self.uow.tenants.browse_active_user_tenants(
+                user_id, search, after, limit
+            )
+            total = self.uow.tenants.count_active_user_tenants(user_id, search)
+        page = tenants[:limit]
+        next_cursor = None
+        if len(tenants) > limit and page:
+            next_cursor = encode_cursor(filters, [page[-1].code])
+        return {
+            "items": [
+                {"tenant_id": tenant.id, "code": tenant.code, "name": tenant.name, "status": tenant.status}
+                for tenant in page
+            ],
+            "total": total, "next_cursor": next_cursor,
+        }
 
     def set_tenant_status(self, tenant_id, status, actor):
         if status not in {"active", "disabled"}:

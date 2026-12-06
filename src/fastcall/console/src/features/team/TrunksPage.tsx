@@ -1,7 +1,9 @@
 import { FormEvent, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import Select from '../../components/ui/Select';
 import Modal from '../../components/ui/Modal';
-import { GrantItem, TrunkItem, createTrunk, listGrants, listTrunks, updateTrunk } from './api';
+import Pagination from '../../components/ui/Pagination';
+import { TrunkItem, TrunkBrowseResponse, browseTrunks, createTrunk, updateTrunk } from './api';
 import './team.css';
 
 type AuthMode = 'register' | 'ip' | 'digest';
@@ -98,24 +100,67 @@ function payloadOf(form: FormState, editing: boolean) {
 }
 
 export default function TrunksPage() {
-  const [trunks, setTrunks] = useState<TrunkItem[]>([]);
-  const [grants, setGrants] = useState<GrantItem[]>([]);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [result, setResult] = useState<TrunkBrowseResponse | null>(null);
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [editing, setEditing] = useState<TrunkItem | null>(null);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [searchInput, setSearchInput] = useState(searchParams.get('search') || '');
+  const [reload, setReload] = useState(0);
+  const [previousCursors, setPreviousCursors] = useState<string[]>([]);
+  const queryKey = searchParams.toString();
+  const trunks = result?.items || [];
+  const adminStatus = searchParams.get('admin_status') || 'all';
+  const healthState = searchParams.get('health_state') || 'all';
 
-  async function load() {
-    try {
-      const [trunkPage, grantPage] = await Promise.all([listTrunks(), listGrants()]);
-      setTrunks(trunkPage.items);
-      setGrants(grantPage.items);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '线路加载失败');
-    }
+  const urlSearch = searchParams.get('search') || '';
+  useEffect(() => setSearchInput(urlSearch), [urlSearch]);
+
+  useEffect(() => {
+    const currentSearch = searchParams.get('search') || '';
+    if (searchInput === currentSearch) return;
+    const timer = window.setTimeout(() => changeFilters({ search: searchInput.trim() }), 300);
+    return () => window.clearTimeout(timer);
+  }, [searchInput, queryKey]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setResult(null);
+    setError('');
+    const values = Object.fromEntries(searchParams.entries());
+    browseTrunks({ ...values, limit: 20 }, controller.signal)
+      .then(setResult)
+      .catch(err => {
+        if (err.name !== 'AbortError') setError(err instanceof Error ? err.message : '线路加载失败');
+      });
+    return () => controller.abort();
+  }, [queryKey, reload]);
+
+  function changeFilters(values: Record<string, string>) {
+    const next = new URLSearchParams(searchParams);
+    next.delete('cursor');
+    Object.entries(values).forEach(([key, value]) => value ? next.set(key, value) : next.delete(key));
+    setPreviousCursors([]);
+    setSearchParams(next);
   }
 
-  useEffect(() => { void load(); }, []);
+  function nextPage() {
+    if (!result?.next_cursor) return;
+    setPreviousCursors(stack => [...stack, searchParams.get('cursor') || '']);
+    const next = new URLSearchParams(searchParams);
+    next.set('cursor', result.next_cursor);
+    setSearchParams(next);
+  }
+
+  function previousPage() {
+    const target = previousCursors[previousCursors.length - 1];
+    if (target === undefined) return;
+    setPreviousCursors(stack => stack.slice(0, -1));
+    const next = new URLSearchParams(searchParams);
+    if (target) next.set('cursor', target); else next.delete('cursor');
+    setSearchParams(next);
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -124,7 +169,7 @@ export default function TrunksPage() {
     try {
       await createTrunk(payloadOf(form, false));
       setForm(EMPTY_FORM);
-      await load();
+      setReload(value => value + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : '登记线路失败');
     } finally {
@@ -142,7 +187,7 @@ export default function TrunksPage() {
         ...payloadOf(form, true), expected_state_version: editing.state_version,
       });
       setEditing(null);
-      await load();
+      setReload(value => value + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存线路失败');
     } finally {
@@ -154,20 +199,24 @@ export default function TrunksPage() {
     setError('');
     try {
       await updateTrunk(trunk.trunk_id, { admin_status: status, expected_state_version: trunk.state_version });
-      await load();
+      setReload(value => value + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : '状态变更失败');
     }
   }
 
+  const currentPage = previousCursors.length + 1;
+  const firstItem = trunks.length ? (currentPage - 1) * 20 + 1 : 0;
+  const lastItem = firstItem ? firstItem + trunks.length - 1 : 0;
+  const hasFilters = Boolean(searchParams.get('search') || searchParams.get('admin_status') || searchParams.get('health_state'));
+
   return <div className="page tenant-page trunks-page">
-    <section className="heading"><div><div className="page-eyebrow">TELEPHONY INFRASTRUCTURE</div><h1>SIP 线路</h1><p>管理运营商接入、物理容量与配置发布状态。</p></div></section>
+    <section className="heading"><div><div className="page-eyebrow">TELEPHONY INFRASTRUCTURE</div><h1>SIP 线路</h1><p>管理运营商接入、物理容量与配置发布状态。</p></div><div className="heading-actions"><input className="search-input" type="search" aria-label="搜索线路" placeholder="搜索名称、Code、主机或前缀" value={searchInput} onChange={event => setSearchInput(event.target.value)} /><Select ariaLabel="管理状态" value={adminStatus} onChange={value => changeFilters({ admin_status: value === 'all' ? '' : value })} options={[{ value: 'all', label: '全部管理状态' }, { value: 'enabled', label: '已启用' }, { value: 'draining', label: '排空中' }, { value: 'disabled', label: '已停用' }]} /><Select ariaLabel="健康状态" value={healthState} onChange={value => changeFilters({ health_state: value === 'all' ? '' : value })} options={[{ value: 'all', label: '全部健康状态' }, { value: 'healthy', label: '健康' }, { value: 'unhealthy', label: '异常' }, { value: 'unknown', label: '未知' }]} /></div></section>
     {error && <div className="alert error" role="alert">{error}<button onClick={() => setError('')}>×</button></div>}
-    <section className="panel tenant-panel"><div className="panel-head"><span className="panel-title">物理线路</span><span className="count">{trunks.length}</span><span className="panel-note">{trunks.filter(trunk => trunk.health_state === 'healthy').length} 条健康线路</span></div>
-      {!trunks.length ? <div className="tenant-empty"><div className="tenant-empty-mark">SIP</div><h3>还没有 SIP 线路</h3><p>先登记物理线路和容量，再到 Tenant 详情中分配线路额度。</p></div> : <div className="table-scroll"><table className="data-table trunks-table"><thead><tr><th>线路</th><th>接入地址</th><th>前缀</th><th>并发</th><th>CPM</th><th>管理状态</th><th>配置发布</th><th>注册</th><th>健康</th><th>操作</th></tr></thead><tbody>{trunks.map(trunk => {
-        const allocated = grants.filter(grant => grant.trunk_id === trunk.trunk_id);
-        const usedCapacity = allocated.reduce((sum, grant) => sum + grant.max_concurrent_calls, 0);
-        const usedCpm = allocated.reduce((sum, grant) => sum + grant.calls_per_minute, 0);
+    <section className="panel tenant-panel"><div className="panel-head"><span className="panel-title">物理线路</span><span className="count">{result?.total || 0}</span><span className="panel-note">按 Code 排序</span></div>
+      {!trunks.length ? <div className="tenant-empty"><div className="tenant-empty-mark">SIP</div><h3>{hasFilters ? '没有匹配的 SIP 线路' : '还没有 SIP 线路'}</h3><p>{hasFilters ? '请调整搜索或筛选条件。' : '先登记物理线路和容量，再到 Tenant 详情中分配线路额度。'}</p></div> : <div className="table-scroll"><table className="data-table trunks-table"><thead><tr><th>线路</th><th>接入地址</th><th>前缀</th><th>并发</th><th>CPM</th><th>管理状态</th><th>配置发布</th><th>注册</th><th>健康</th><th>操作</th></tr></thead><tbody>{trunks.map(trunk => {
+        const usedCapacity = trunk.allocated_concurrent_calls ?? 0;
+        const usedCpm = trunk.allocated_calls_per_minute ?? 0;
         return <tr key={trunk.trunk_id}>
           <td><div className="trunk-name">{trunk.display_name}</div><div className="trunk-code mono" title={trunk.code}>{trunk.code}</div></td>
           <td><div className="trunk-host mono" title={`${trunk.host}:${trunk.port}`}>{trunk.host}<span>:{trunk.port}</span></div><span className="transport-badge">{trunk.transport.toUpperCase()}</span></td>
@@ -181,6 +230,7 @@ export default function TrunksPage() {
           <td><div className="card-actions trunk-actions"><button className="action trunk-edit-action" onClick={() => { setForm(formFromTrunk(trunk)); setEditing(trunk); }}>编辑</button>{trunk.admin_status !== 'enabled' && <button className="action" onClick={() => void changeStatus(trunk, 'enabled')}>启用</button>}{trunk.admin_status === 'enabled' && <button className="action" onClick={() => void changeStatus(trunk, 'draining')}>排空</button>}{trunk.admin_status !== 'disabled' && <button className="action trunk-disable-action" onClick={() => void changeStatus(trunk, 'disabled')}>停用</button>}</div></td>
         </tr>;
       })}</tbody></table></div>}
+      {result && <Pagination note={`第 ${firstItem}–${lastItem} 条，共 ${result.total} 条 · 第 ${currentPage} 页`} hasPrevious={previousCursors.length > 0} hasNext={Boolean(result.next_cursor)} onPrevious={previousPage} onNext={nextPage} />}
     </section>
     <section className="panel trunk-create-panel"><div className="trunk-create-heading"><span className="trunk-create-icon"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3v18M5 7l7-4 7 4-7 4-7-4ZM5 17l7-4 7 4-7 4-7-4Z" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg></span><div><h3>登记物理线路</h3><p>接入新的运营商线路，并设置可分配的物理容量。</p></div><span className="trunk-code-note">Code 自动生成</span></div><form className="trunk-create-form" onSubmit={event => void submit(event)}>
       <div className="tenant-form-grid three"><TrunkFields form={form} editing={false} onChange={patch => setForm(current => ({ ...current, ...patch }))} /></div>

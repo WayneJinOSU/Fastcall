@@ -25,6 +25,20 @@ export interface PasswordResult {
   new_password?: string;
 }
 
+export interface ConsoleUserBrowseResponse {
+  items: ConsoleUser[];
+  total: number;
+  next_cursor: string | null;
+}
+
+export function browseUsers(values: Record<string, string | number | undefined>, signal?: AbortSignal) {
+  const params = new URLSearchParams();
+  Object.entries(values).forEach(([key, value]) => {
+    if (value !== undefined && value !== '') params.set(key, String(value));
+  });
+  return api<ConsoleUserBrowseResponse>(`/users?${params}`, { signal });
+}
+
 export function listUsers() {
   return api<{ items: ConsoleUser[] }>('/users');
 }

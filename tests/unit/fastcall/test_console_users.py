@@ -132,6 +132,37 @@ class ConsoleUsersTests(unittest.TestCase):
         disable = self.client.put(f"/console/api/v1/users/{owner_id}/status", json={"status": "disabled"}, headers={"X-CSRF-Token": csrf})
         self.assertEqual(disable.status_code, 409)
 
+    def test_user_browse_preserves_legacy_order_and_filters_before_pagination(self):
+        csrf = self.login()
+        headers = {"X-CSRF-Token": csrf}
+        user_ids = {}
+        for name in ("a", "b", "c"):
+            response = self.client.post("/console/api/v1/users", json={
+                "email": f"user-{name}@example.com", "display_name": f"User {name.upper()}",
+            }, headers=headers)
+            self.assertEqual(response.status_code, 201, response.text)
+            user_ids[name] = response.json()["user"]["user_id"]
+        disabled = self.client.put(
+            f"/console/api/v1/users/{user_ids['c']}/status",
+            json={"status": "disabled"}, headers=headers,
+        )
+        self.assertEqual(disabled.status_code, 200, disabled.text)
+        legacy = self.client.get("/console/api/v1/users").json()
+        self.assertEqual(len(legacy["items"]), 4)
+        self.assertNotIn("total", legacy)
+        first = self.client.get("/console/api/v1/users?limit=2").json()
+        self.assertEqual(len(first["items"]), 2)
+        self.assertEqual(first["total"], 4)
+        self.assertEqual(first["items"][0]["email"], "admin")
+        second = self.client.get(f"/console/api/v1/users?limit=2&cursor={first['next_cursor']}").json()
+        self.assertEqual(len(second["items"]), 2)
+        self.assertIsNone(second["next_cursor"])
+        searched = self.client.get("/console/api/v1/users?search=User%20B&limit=20").json()
+        self.assertEqual([item["email"] for item in searched["items"]], ["user-b@example.com"])
+        filtered = self.client.get("/console/api/v1/users?status=disabled&limit=20").json()
+        self.assertEqual([item["email"] for item in filtered["items"]], ["user-c@example.com"])
+        self.assertEqual(self.client.get("/console/api/v1/users?status=&limit=20").status_code, 400)
+
     def test_login_rate_limiter(self):
         limiter = LoginRateLimiter(max_failures=2, window_sec=60)
         limiter.fail("ip|a")

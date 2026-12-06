@@ -50,6 +50,8 @@ export interface TrunkItem {
   apply_state: string;
   applied_config_revision: number | null;
   apply_error: string | null;
+  allocated_concurrent_calls?: number;
+  allocated_calls_per_minute?: number;
 }
 
 export interface GrantItem {
@@ -60,6 +62,34 @@ export interface GrantItem {
   max_concurrent_calls: number;
   calls_per_minute: number;
   state_version: number;
+}
+
+export interface TenantBrowseResponse {
+  items: TenantItem[];
+  total: number;
+  next_cursor: string | null;
+}
+
+export function browseTenants(values: Record<string, string | number | undefined>, signal?: AbortSignal) {
+  const params = new URLSearchParams();
+  Object.entries(values).forEach(([key, value]) => {
+    if (value !== undefined && value !== '') params.set(key, String(value));
+  });
+  return api<TenantBrowseResponse>(`/tenants?${params}`, { signal });
+}
+
+export interface TrunkBrowseResponse {
+  items: TrunkItem[];
+  total: number;
+  next_cursor: string | null;
+}
+
+export function browseTrunks(values: Record<string, string | number | undefined>, signal?: AbortSignal) {
+  const params = new URLSearchParams();
+  Object.entries(values).forEach(([key, value]) => {
+    if (value !== undefined && value !== '') params.set(key, String(value));
+  });
+  return api<TrunkBrowseResponse>(`/trunks?${params}`, { signal });
 }
 
 export function listTenants() {

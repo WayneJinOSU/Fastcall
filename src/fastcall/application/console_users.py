@@ -1,3 +1,4 @@
+import datetime
 import secrets
 import threading
 import time
@@ -14,6 +15,7 @@ from fastcall_core.application.dto import new_id, utcnow
 from fastcall_core.domain.errors import RobotConfigError
 from fastcall_core.infrastructure.orm import ConsoleUserModel
 from fastcall.application.ports import AuditEntry
+from fastcall.application.pagination import decode_cursor, encode_cursor
 
 
 ROLES = ("owner", "admin", "operator", "viewer")
@@ -69,6 +71,75 @@ class ConsoleUsersUseCase:
                     }
             result.append(item)
         return result
+
+    def browse_users(self, search="", status="all", cursor=None, limit=20):
+        search = (search or "").strip()
+        status = "all" if status is None else status
+        if status not in {"all", "active", "disabled"}:
+            raise RobotConfigError("INVALID_USER_FILTER", "Console user status filter is invalid")
+        scope = self.organization_id or "legacy"
+        filters = {
+            "resource": "console_users", "scope": f"organization:{scope}",
+            "search": search, "status": status,
+        }
+        after = decode_cursor(cursor, filters)
+        if after is not None:
+            try:
+                if not isinstance(after, list) or len(after) != 2 or not all(
+                    isinstance(value, str) and value for value in after
+                ):
+                    raise ValueError("Cursor position must contain timestamp and id")
+                after = [datetime.datetime.fromisoformat(after[0]), after[1]]
+            except ValueError as error:
+                raise RobotConfigError("INVALID_CURSOR", "Cursor position is invalid") from error
+        users = self.uow.console_users.browse(search, status, after, limit)
+        page = users[:limit]
+        user_ids = [user.id for user in page]
+        owners = {}
+        memberships = {}
+        tenants = {}
+        if self.organization_id is not None:
+            owners = {
+                membership.user_id: membership
+                for membership in self.uow.tenants.list_organization_memberships_for_users(
+                    self.organization_id, user_ids
+                )
+                if membership.status == "active"
+            }
+            memberships = {
+                membership.user_id: membership
+                for membership in self.uow.tenants.list_active_tenant_memberships(user_ids)
+            }
+            tenants = {
+                tenant.id: tenant for tenant in self.uow.tenants.list_tenants_by_ids([
+                    membership.tenant_id for membership in memberships.values()
+                ])
+            }
+        items = []
+        for user in page:
+            item = user_view(user)
+            if self.organization_id is not None:
+                owner = owners.get(user.id)
+                membership = memberships.get(user.id)
+                tenant = tenants.get(membership.tenant_id) if membership else None
+                item["organization_role"] = "owner" if owner is not None else None
+                item["membership"] = None
+                if membership is not None:
+                    item["membership"] = {
+                        "tenant_id": membership.tenant_id,
+                        "code": tenant.code if tenant else None,
+                        "name": tenant.name if tenant else None,
+                        "role": membership.role,
+                    }
+            items.append(item)
+        next_cursor = None
+        if len(users) > limit and page:
+            last = page[-1]
+            next_cursor = encode_cursor(filters, [last.created_at.isoformat(), last.id])
+        return {
+            "items": items, "total": self.uow.console_users.count(search, status),
+            "next_cursor": next_cursor,
+        }
 
     def create_user(self, email, display_name, role, actor, commit=True):
         return self._create_user(email, display_name, role, actor, "user.create", commit)
