@@ -16,21 +16,56 @@
 .agent-trend-legend span { display: flex; align-items: center; gap: 5px; }
 .agent-trend-legend i { display: inline-block; width: 13px; height: 2px; }
 .agent-trend-truncated { padding: 8px 17px; color: var(--amber); background: var(--amber-soft); border-top: 1px solid #fef0c7; font-size: 9px; }
-.agent-daily-panel { margin-top: 18px; }
-.agent-daily-table th:nth-child(1) { width: 12%; }
-.agent-daily-table th:nth-child(2) { width: 13%; }
+.agent-daily-panel { margin-top: 20px; overflow: hidden; }
+.agent-daily-panel .panel-head { min-height: 58px; }
+.agent-daily-table { min-width: 1000px; }
+.agent-daily-table th:nth-child(1) { width: 13%; }
+.agent-daily-table th:nth-child(2) { width: 14%; }
 .agent-daily-table th:nth-child(3) { width: 12%; }
 .agent-daily-table th:nth-child(4) { width: 14%; }
 .agent-daily-table th:nth-child(5) { width: 10%; }
 .agent-daily-table th:nth-child(6) { width: 12%; }
 .agent-daily-table th:nth-child(7) { width: 12%; }
-.agent-daily-group { border: 0; }
-.agent-daily-technical-row td { height: auto; padding: 0; background: #fafbfc; }
-.agent-daily-technical { padding: 10px 16px 13px; }
-.agent-daily-technical table { background: #fff; border: 1px solid #e9ecf1; }
-.agent-daily-technical td { height: 32px; font-size: 10px; }
-.agent-daily-technical th { height: 29px; font-size: 9px; }
-.block-note { display: block; margin-top: 3px; color: var(--tertiary); font-size: 8px; }
+.agent-daily-table th:nth-child(8) { width: 13%; }
+.agent-daily-table th { height: 43px; padding-right: 18px; padding-left: 18px; color: #8993a6; background: #fafbfc; font-size: 9px; letter-spacing: .15px; }
+.agent-daily-table td { height: 69px; padding: 11px 18px; color: #566176; font-size: 11px; font-variant-numeric: tabular-nums; }
+.agent-daily-row { cursor: pointer; }
+.agent-daily-row td { transition: background .15s, border-color .15s; }
+.agent-daily-row:hover td { background: #fbfaff; }
+.agent-daily-row.expanded td { background: #f7f5ff; border-bottom-color: #e4def8; }
+.agent-daily-row.empty td { color: #929cad; }
+.daily-date { display: flex; align-items: center; gap: 8px; color: #374256; font-size: 11px; font-weight: 550; }
+.daily-date small { padding: 2px 6px; color: #8d96a7; background: #f2f3f6; border: 1px solid #e8eaf0; border-radius: 5px; font-size: 8px; font-weight: 450; white-space: nowrap; }
+.record-value { color: #344054; font-weight: 650; }
+.cost-value { color: #514778; font-weight: 550; }
+.pair-separator { margin: 0 7px; color: #c0c6d1; }
+.null-value { color: #b0b7c4; font-weight: 400; }
+.agent-daily-group { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 78px; height: 29px; padding: 0 9px; appearance: none; color: #6857d2; background: #f5f3ff; border: 1px solid #e2dcf8; border-radius: 8px; font-size: 9px; font-weight: 550; white-space: nowrap; cursor: pointer; transition: color .15s, background .15s, border-color .15s, box-shadow .15s; }
+.agent-daily-group:hover { color: #5847c4; background: #eeebff; border-color: #cfc6f4; box-shadow: 0 2px 6px rgba(80,64,170,.07); }
+.agent-daily-group.open { color: #5d4bc8; background: #e9e4ff; border-color: #cfc5f3; }
+.agent-daily-chevron { font-size: 12px; line-height: 1; }
+.agent-daily-technical-row td { height: auto; padding: 0; background: #f7f6fb; }
+.agent-daily-technical-row:hover td { background: #f7f6fb; }
+.agent-daily-technical { padding: 20px 22px 22px; background: linear-gradient(100deg,#f8f6ff,#f9fafc); border-top: 1px solid #e5e0f8; animation: technical-enter .18s ease-out; }
+.technical-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; margin-bottom: 13px; }
+.technical-heading > div { display: flex; flex-direction: column; gap: 4px; }
+.technical-eyebrow { color: #9183dd; font-size: 7px; font-weight: 700; letter-spacing: 1.3px; }
+.technical-heading strong { color: #3d4659; font-size: 11px; font-weight: 600; }
+.technical-sample { color: #939cad; font-size: 9px; }
+.agent-provider-table { width: 100%; overflow: hidden; background: #fff; border: 1px solid #e5e3ef; border-radius: 10px; border-collapse: separate; border-spacing: 0; box-shadow: 0 3px 10px rgba(30,27,65,.025); }
+.agent-daily-technical .agent-provider-table th { height: 34px; padding: 0 13px; color: #8e97a8; background: #fafbfc; border: 0; font-size: 9px; font-weight: 550; text-align: left; }
+.agent-daily-technical .agent-provider-table td { height: 41px; padding: 0 13px; color: #556075; background: #fff; border: 0; border-top: 1px solid #eff0f4; font-size: 10px; }
+.agent-provider-table .number { text-align: right; }
+.provider-badge { display: inline-flex; align-items: center; gap: 7px; color: #435068; font-size: 9px; font-weight: 650; letter-spacing: .5px; }
+.provider-badge i { width: 7px; height: 7px; background: #6c8ee8; border-radius: 50%; box-shadow: 0 0 0 3px #edf2fd; }
+.provider-badge.llm i { background: #8a72e3; box-shadow: 0 0 0 3px #f0ecfc; }
+.provider-badge.tts i { background: #2baa83; box-shadow: 0 0 0 3px #e9f7f2; }
+.block-note { display: block; margin-top: 4px; color: #9ba4b3; font-size: 8px; text-align: right; }
+.agent-daily-footer { display: flex; align-items: center; gap: 7px; min-height: 45px; padding: 11px 18px; color: #8c96a7; background: #fafbfc; border-top: 1px solid #eceef3; font-size: 9px; line-height: 16px; }
+.agent-daily-footer svg { flex: none; width: 14px; height: 14px; color: #9a8de0; }
+.agent-daily-footer-hint { margin-left: auto; color: #a0a7b4; }
+@keyframes technical-enter { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: translateY(0); } }
+@media (max-width: 700px) { .agent-daily-footer-hint { display: none; } .technical-heading { align-items: flex-start; flex-direction: column; } .agent-daily-technical { padding: 16px; } }
 .date-range { position: relative; }
 .date-button { min-width: 245px; height: 35px; padding: 0 11px; color: #475467; background: #fff; border: 1px solid var(--border); border-radius: 6px; font-size: 11px; text-align: left; }
 .calendar-backdrop { position: fixed; inset: 0; z-index: 30; background: rgba(16,24,40,.1); }

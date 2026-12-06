@@ -171,7 +171,7 @@ POST   /webhook-deliveries/{id}/reset    # 仅 failed，沿用原 event_id/paylo
 
 - Console BFF 新增 `POST /console/api/v1/outbound-tasks`（multipart：任务字段 + 工单文件）与 `POST /console/api/v1/outbound-tasks/import-preview`（只预检不落库）。
 - 只允许已发布且启用的机器人；变量定义取**当前发布版本**（不是草稿），与启动时 Resolve 的口径一致。
-- `application/contact_import.py` 负责解析与预检：CSV（先 UTF-8-SIG、再 GB18030）与 XLSX（openpyxl `read_only/data_only`）；保留列 `phone`、`customer_contact_id`；其余列即机器人变量 key；未知/重复/空表头、缺 phone 列直接报错；行级错误带行号/列/错误码；变量显式类型转换后走 `validate_contact_variables`（默认值生效）；全文件重复号码与工单号检测；单文件 500 行上限。
+- `application/contact_import.py` 负责解析与预检：CSV（先 UTF-8-SIG、再 GB18030）与 XLSX（openpyxl `read_only/data_only`）；保留列 `phone`、`customer_contact_id`；其余列即机器人变量 key；未知/重复/空表头、缺 phone 列直接报错；行级错误带行号/列/错误码；变量显式类型转换后走 `validate_contact_variables`（默认值生效）；全文件重复号码与工单号检测；单文件 500 行上限。号码优先按 E.164 校验；无 `+` 的纯数字若已包含默认国家码且构成有效 E.164，也按国际号码接受，无法判断地区的本地号码仍要求显式 `+`。
 - `OutboundTasksUseCase.create_with_contacts` 以 `commit=False` 串起创建与导入，单事务提交，失败整体回滚。任务创建（Console 与 OpenAPI）均不再接受 `callback_url/callback_secret_ref`；回调统一按 Tenant 地址广播。
 - 前端 `/tasks/new` 向导：基本信息、起止时间（立即/预约）、模板下载（按发布版变量生成）、上传预检预览（行数/错误/重复/脱敏样例）、高级参数；创建后进详情页手动启动。
 

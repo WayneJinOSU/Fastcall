@@ -48,4 +48,20 @@ describe('TaskListPage', () => {
     await waitFor(() => expect(listTasks).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'campaign' }), expect.any(AbortSignal)));
     expect(listTasks).toHaveBeenLastCalledWith(expect.not.objectContaining({ cursor: 'old' }), expect.any(AbortSignal));
   });
+
+  it('summarizes the contacts and active calls returned for the current page', async () => {
+    vi.mocked(listTasks).mockResolvedValue({ items: [task] as any, next_cursor: null });
+    render(<MemoryRouter initialEntries={['/tasks']}><TaskListPage /></MemoryRouter>);
+    const overview = await screen.findByLabelText('当前页任务概览');
+    expect(overview).toHaveTextContent('5位联系人');
+    expect(overview).toHaveTextContent('60%');
+    expect(overview).toHaveTextContent('1路');
+    expect(overview).toHaveTextContent('2 个 UNKNOWN');
+  });
+
+  it('does not count a task without a Robot as an active Robot', async () => {
+    vi.mocked(listTasks).mockResolvedValue({ items: [{ ...task, robot_app_id: null }] as any, next_cursor: null });
+    render(<MemoryRouter initialEntries={['/tasks']}><TaskListPage /></MemoryRouter>);
+    expect(await screen.findByLabelText('当前页任务概览')).toHaveTextContent('0 个 Robot');
+  });
 });

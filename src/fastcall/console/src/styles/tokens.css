@@ -1,15 +1,19 @@
 :root {
-  --page: #f6f7f9;
+  --page: #f5f6fa;
   --surface: #fff;
-  --text: #1d2433;
-  --secondary: #667085;
-  --tertiary: #98a2b3;
-  --border: #e4e7ec;
-  --blue: #155eef;
-  --blue-soft: #eff4ff;
-  --green: #067647;
-  --green-soft: #ecfdf3;
-  --amber: #b54708;
+  --text: #182032;
+  --secondary: #697488;
+  --tertiary: #8f99ab;
+  --border: #e4e7ee;
+  --blue: #6c5ce7;
+  --blue-soft: #f0edff;
+  --green: #087a55;
+  --green-soft: #eaf8f2;
+  --amber: #a15c07;
+  --amber-soft: #fff6e8;
   --red: #b42318;
-  font-family: "Avenir Next", "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --radius-card: 14px;
+  --radius-control: 9px;
+  --shadow-card: 0 4px 16px rgba(22,30,48,.025);
+  font-family: Inter, "SF Pro Text", "SF Pro Display", "PingFang SC", "Microsoft YaHei", sans-serif;
 }

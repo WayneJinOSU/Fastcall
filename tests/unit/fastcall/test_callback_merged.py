@@ -14,6 +14,7 @@ from fastcall_core.domain.errors import RobotConfigError
 from fastcall_core.infrastructure.crypto import SecretCodec
 from fastcall_core.infrastructure.orm import Base
 from fastcall_core.infrastructure.outbound_orm import (
+    CallAnalysisModel,
     OutboundCallModel,
     WebhookDeliveryModel,
     WebhookEndpointModel,
@@ -113,6 +114,8 @@ class CallbackMergedTests(unittest.TestCase):
             "call_1", "PROMISE_TO_PAY", {"summary": "客户承诺周五还款"},
             claim_generation=call.claim_generation, analysis_id="a1",
         )
+        analysis = self.uow.session.query(CallAnalysisModel).one()
+        self.assertLessEqual(len(analysis.id), 40)
         delivery = self.uow.session.query(WebhookDeliveryModel).first()
         self.assertEqual(delivery.next_delivery_at, NOW)
         self.assertIsNotNone(delivery.analysis_ready_at)

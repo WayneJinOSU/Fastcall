@@ -56,6 +56,13 @@ class FreeSwitchImageTests(unittest.TestCase):
         self.assertIn("sha256sum /usr/lib/freeswitch/mod/mod_audio_stream.so", self.dockerfile)
         self.assertIn("grep -q 'not found'", self.dockerfile)
 
+    def test_wav_recording_module_is_installed_and_loaded(self):
+        self.assertIn('"freeswitch-mod-sndfile=${package_version}"', self.dockerfile)
+        modules = (
+            ROOT / "deploy/freeswitch/config/autoload_configs/modules.conf.xml"
+        ).read_text()
+        self.assertIn('<load module="mod_sndfile"/>', modules)
+
     def test_signalwire_token_is_only_a_build_secret(self):
         self.assertIn(
             "RUN --mount=type=secret,id=signalwire_token,required=true",

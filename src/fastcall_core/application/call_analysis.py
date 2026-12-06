@@ -31,7 +31,7 @@ class SaveCallAnalysisUseCase:
             waiting = []
         else:
             self.uow.analysis.upsert(
-                existing.id if existing is not None else new_id("analysis"),
+                existing.id if existing is not None else new_id("anls"),
                 call_id, business_result, analysis, now,
             )
             target = self.uow.session.execute(

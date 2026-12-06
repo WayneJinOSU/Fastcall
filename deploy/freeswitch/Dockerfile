@@ -137,6 +137,7 @@ RUN --mount=type=secret,id=signalwire_token,required=true \
         "freeswitch-mod-event-socket=${package_version}" \
         "freeswitch-mod-logfile=${package_version}" \
         "freeswitch-mod-opus=${package_version}" \
+        "freeswitch-mod-sndfile=${package_version}" \
         "freeswitch-mod-sofia=${package_version}"; \
     rm -rf /var/lib/apt/lists/*
 

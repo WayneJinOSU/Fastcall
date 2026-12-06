@@ -12,6 +12,10 @@ const AUTH_OPTIONS: { value: AuthMode; label: string }[] = [
   { value: 'digest', label: '免注册 + 账号密码认证' },
 ];
 
+const ADMIN_STATUS_LABELS: Record<string, string> = { enabled: '已启用', draining: '排空中', disabled: '已停用' };
+const HEALTH_LABELS: Record<string, string> = { healthy: '健康', unhealthy: '异常', unknown: '未知' };
+const REGISTRATION_LABELS: Record<string, string> = { reged: '已注册', registering: '注册中', failed: '注册失败', unreged: '未注册' };
+
 interface FormState {
   authMode: AuthMode;
   code: string;
@@ -156,32 +160,32 @@ export default function TrunksPage() {
     }
   }
 
-  return <div className="page tenant-page">
-    <section className="heading"><div><h1>SIP 线路</h1></div></section>
+  return <div className="page tenant-page trunks-page">
+    <section className="heading"><div><div className="page-eyebrow">TELEPHONY INFRASTRUCTURE</div><h1>SIP 线路</h1><p>管理运营商接入、物理容量与配置发布状态。</p></div></section>
     {error && <div className="alert error" role="alert">{error}<button onClick={() => setError('')}>×</button></div>}
-    <section className="panel tenant-panel"><div className="panel-head"><span className="panel-title">物理线路</span><span className="count">{trunks.length}</span></div>
-      {!trunks.length ? <div className="tenant-empty"><div className="tenant-empty-mark">SIP</div><h3>还没有 SIP 线路</h3><p>先登记物理线路和容量，再到 Tenant 详情中分配线路额度。</p></div> : <div className="table-scroll"><table className="data-table"><thead><tr><th>Code</th><th>接入地址</th><th>前缀</th><th>并发</th><th>CPM</th><th>管理</th><th>配置发布</th><th>注册</th><th>健康</th><th>操作</th></tr></thead><tbody>{trunks.map(trunk => {
+    <section className="panel tenant-panel"><div className="panel-head"><span className="panel-title">物理线路</span><span className="count">{trunks.length}</span><span className="panel-note">{trunks.filter(trunk => trunk.health_state === 'healthy').length} 条健康线路</span></div>
+      {!trunks.length ? <div className="tenant-empty"><div className="tenant-empty-mark">SIP</div><h3>还没有 SIP 线路</h3><p>先登记物理线路和容量，再到 Tenant 详情中分配线路额度。</p></div> : <div className="table-scroll"><table className="data-table trunks-table"><thead><tr><th>线路</th><th>接入地址</th><th>前缀</th><th>并发</th><th>CPM</th><th>管理状态</th><th>配置发布</th><th>注册</th><th>健康</th><th>操作</th></tr></thead><tbody>{trunks.map(trunk => {
         const allocated = grants.filter(grant => grant.trunk_id === trunk.trunk_id);
         const usedCapacity = allocated.reduce((sum, grant) => sum + grant.max_concurrent_calls, 0);
         const usedCpm = allocated.reduce((sum, grant) => sum + grant.calls_per_minute, 0);
         return <tr key={trunk.trunk_id}>
-          <td><div>{trunk.code}</div><div className="mono">{trunk.display_name}</div></td>
-          <td className="mono">{trunk.host}:{trunk.port}<div>{trunk.transport.toUpperCase()}</div></td>
-          <td>{trunk.destination_prefix}</td>
-          <td>已分配 {usedCapacity} / {trunk.max_concurrent_calls}</td>
-          <td>已分配 {usedCpm} / {trunk.calls_per_minute}</td>
-          <td>{trunk.admin_status}</td>
-          <td>{trunk.apply_state === 'applied' ? `已发布 r${trunk.applied_config_revision}` : trunk.apply_state === 'failed' ? `失败：${trunk.apply_error || '未知'}` : '待发布'}</td>
-          <td>{trunk.register ? trunk.registration_state : '不适用'}</td>
-          <td>{trunk.health_state}</td>
-          <td><div className="card-actions"><button className="action" onClick={() => { setForm(formFromTrunk(trunk)); setEditing(trunk); }}>编辑</button>{trunk.admin_status !== 'enabled' && <button className="action" onClick={() => void changeStatus(trunk, 'enabled')}>启用</button>}{trunk.admin_status === 'enabled' && <button className="action" onClick={() => void changeStatus(trunk, 'draining')}>排空</button>}{trunk.admin_status !== 'disabled' && <button className="action" onClick={() => void changeStatus(trunk, 'disabled')}>停用</button>}</div></td>
+          <td><div className="trunk-name">{trunk.display_name}</div><div className="trunk-code mono" title={trunk.code}>{trunk.code}</div></td>
+          <td><div className="trunk-host mono" title={`${trunk.host}:${trunk.port}`}>{trunk.host}<span>:{trunk.port}</span></div><span className="transport-badge">{trunk.transport.toUpperCase()}</span></td>
+          <td><span className="prefix-badge mono">{trunk.destination_prefix}</span></td>
+          <td><div className="trunk-quota">已分配 {usedCapacity} / {trunk.max_concurrent_calls}</div></td>
+          <td><div className="trunk-quota">已分配 {usedCpm} / {trunk.calls_per_minute}</div></td>
+          <td><span className={`trunk-status ${trunk.admin_status}`}><i />{ADMIN_STATUS_LABELS[trunk.admin_status] || trunk.admin_status}</span></td>
+          <td>{trunk.apply_state === 'applied' ? <span className="release-state success"><i />已发布 <strong>r{trunk.applied_config_revision}</strong></span> : trunk.apply_state === 'failed' ? <div><span className="release-state failed"><i />发布失败</span><small className="trunk-error">{trunk.apply_error || '未知错误'}</small></div> : <span className="release-state pending"><i />待发布</span>}</td>
+          <td>{trunk.register ? <span className={`registration-state ${trunk.registration_state}`}>{REGISTRATION_LABELS[trunk.registration_state] || trunk.registration_state}</span> : <span className="null-value">不适用</span>}</td>
+          <td><span className={`trunk-health ${trunk.health_state}`}><i />{HEALTH_LABELS[trunk.health_state] || trunk.health_state}</span></td>
+          <td><div className="card-actions trunk-actions"><button className="action trunk-edit-action" onClick={() => { setForm(formFromTrunk(trunk)); setEditing(trunk); }}>编辑</button>{trunk.admin_status !== 'enabled' && <button className="action" onClick={() => void changeStatus(trunk, 'enabled')}>启用</button>}{trunk.admin_status === 'enabled' && <button className="action" onClick={() => void changeStatus(trunk, 'draining')}>排空</button>}{trunk.admin_status !== 'disabled' && <button className="action trunk-disable-action" onClick={() => void changeStatus(trunk, 'disabled')}>停用</button>}</div></td>
         </tr>;
       })}</tbody></table></div>}
-      <div className="tenant-action-card"><div className="tenant-action-head"><h3>登记物理线路</h3></div><form onSubmit={event => void submit(event)}>
-        <div className="tenant-form-grid three"><TrunkFields form={form} editing={false} onChange={patch => setForm(current => ({ ...current, ...patch }))} /></div>
-        <div className="tenant-form-footer"><button className="button primary" disabled={submitting}>{submitting ? '提交中…' : '登记线路'}</button></div>
-      </form></div>
     </section>
+    <section className="panel trunk-create-panel"><div className="trunk-create-heading"><span className="trunk-create-icon"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3v18M5 7l7-4 7 4-7 4-7-4ZM5 17l7-4 7 4-7 4-7-4Z" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg></span><div><h3>登记物理线路</h3><p>接入新的运营商线路，并设置可分配的物理容量。</p></div><span className="trunk-code-note">Code 自动生成</span></div><form className="trunk-create-form" onSubmit={event => void submit(event)}>
+      <div className="tenant-form-grid three"><TrunkFields form={form} editing={false} onChange={patch => setForm(current => ({ ...current, ...patch }))} /></div>
+      <div className="tenant-form-footer"><span className="description">保存后可在 Tenant 详情中分配线路额度。</span><button className="button primary" disabled={submitting}>{submitting ? '提交中…' : '登记线路'}</button></div>
+    </form></section>
     {editing && <Modal titleId="edit-trunk-title" title={`编辑线路 ${editing.code}`} onClose={() => setEditing(null)} onSubmit={submitEdit}>
       <p className="modal-description">密码{editing.password_configured ? `已配置（${editing.password_set_at || '未知时间'}），留空则不修改` : '未配置'}。配置变更会自动下发 FreeSWITCH，无需重启。</p>
       <div className="tenant-form-grid two"><TrunkFields form={form} editing onChange={patch => setForm(current => ({ ...current, ...patch }))} /></div>

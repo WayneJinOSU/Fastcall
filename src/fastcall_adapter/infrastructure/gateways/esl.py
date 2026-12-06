@@ -227,6 +227,19 @@ class FreeSwitchESL:
         job_uuid = reply.split(":", 1)[1].strip() if ":" in reply else None
         return {"uuid": origination_uuid, "job_uuid": job_uuid}
 
+    async def record_call(self, channel_uuid, call_id):
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", channel_uuid or ""):
+            raise ESLError("Invalid channel UUID for call recording")
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", call_id or ""):
+            raise ESLError("Invalid Call ID for call recording")
+        path = f"/var/log/freeswitch/fastcall-{call_id}.wav"
+        response = await self.commands.command(
+            f"api uuid_record {channel_uuid} start {path}"
+        )
+        if not response.get("Reply-Text", "").startswith("+OK"):
+            raise ESLError("Unable to start FreeSWITCH call recording")
+        return path
+
     async def start_media(self, channel_uuid, call_id, claim_generation):
         if not self.media_token or any(char.isspace() for char in self.media_token):
             raise ESLError("A valid FreeSWITCH media token is required")

@@ -26,6 +26,22 @@ class FreeSwitchESLTests(unittest.TestCase):
             asyncio.run(gateway.originate("call_1", "origin_1", "+12025550101", "task_1", "contact_1"))
         self.assertEqual(commands.calls, [])
 
+    def test_record_call_writes_wav_to_freeswitch_log_volume(self):
+        gateway = FreeSwitchESL(
+            "localhost", 8021, "secret", "carrier", "ws://adapter/media"
+        )
+        commands = FakeCommands()
+        gateway.commands = commands
+        channel_uuid = "origin_4c7e95e8c60c43b39546c53fca029004"
+
+        path = asyncio.run(gateway.record_call(channel_uuid, "call_1"))
+
+        self.assertEqual(path, "/var/log/freeswitch/fastcall-call_1.wav")
+        self.assertEqual(
+            commands.calls,
+            [f"api uuid_record {channel_uuid} start {path}"],
+        )
+
     def test_media_uses_bearer_header_without_url_token(self):
         gateway = FreeSwitchESL(
             "localhost", 8021, "secret", "carrier",

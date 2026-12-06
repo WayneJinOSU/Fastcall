@@ -51,14 +51,14 @@ describe('AppShell', () => {
 
   it('shows only current tenant management to tenant admins', () => {
     const tenants = [{ tenant_id: 'tenant-a', code: 'a', name: 'Tenant A', status: 'active' }];
-    render(<MemoryRouter initialEntries={['/tasks']}><AppShell actorId="admin" role="admin" tenants={tenants} activeTenantId="tenant-a" onLogout={vi.fn()}><div>内容</div></AppShell></MemoryRouter>);
+    const { container } = render(<MemoryRouter initialEntries={['/tasks']}><AppShell actorId="admin" role="admin" tenants={tenants} activeTenantId="tenant-a" onLogout={vi.fn()}><div>内容</div></AppShell></MemoryRouter>);
     const nav = within(screen.getByLabelText('主导航'));
     expect(nav.getByRole('link', { name: 'Tenant 设置' })).toBeInTheDocument();
     expect(nav.queryByRole('link', { name: 'Tenant' })).not.toBeInTheDocument();
     expect(nav.queryByRole('link', { name: '全局账号' })).not.toBeInTheDocument();
     expect(nav.queryByRole('link', { name: 'SIP 线路' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '当前团队' })).not.toBeInTheDocument();
-    expect(screen.getByText('Tenant A')).toBeInTheDocument();
+    expect(within(container.querySelector('header')!).getByText('Tenant A')).toBeInTheDocument();
   });
 
   it('uses tenant management breadcrumbs instead of outbound task breadcrumbs', () => {
@@ -74,5 +74,43 @@ describe('AppShell', () => {
     render(<MemoryRouter initialEntries={['/apps']}><AppShell actorId="admin" onLogout={onLogout}><div>内容</div></AppShell></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: '退出登录' }));
     expect(onLogout).toHaveBeenCalledOnce();
+  });
+
+  it('opens command navigation with a keyboard shortcut and follows the selected result', () => {
+    render(<MemoryRouter initialEntries={['/tasks']}><AppShell actorId="admin" onLogout={vi.fn()}><div>内容</div></AppShell></MemoryRouter>);
+    fireEvent.keyDown(document, { key: 'k', metaKey: true });
+    const input = screen.getByLabelText('搜索页面或操作');
+    expect(input).toHaveFocus();
+    fireEvent.change(input, { target: { value: 'Robot' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(screen.queryByRole('dialog', { name: '快速导航' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Robot 应用' })).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('closes command navigation with Escape and restores trigger focus', () => {
+    render(<MemoryRouter initialEntries={['/tasks']}><AppShell actorId="admin" onLogout={vi.fn()}><div>内容</div></AppShell></MemoryRouter>);
+    const trigger = screen.getByRole('button', { name: '快速导航，Command K' });
+    fireEvent.click(trigger);
+    fireEvent.change(screen.getByLabelText('搜索页面或操作'), { target: { value: '不存在的页面' } });
+    expect(screen.getByText('没有匹配的结果')).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+
+  it('opens and dismisses the mobile navigation drawer', () => {
+    const { container } = render(<MemoryRouter initialEntries={['/tasks']}><AppShell actorId="admin" onLogout={vi.fn()}><div>内容</div></AppShell></MemoryRouter>);
+    const trigger = screen.getByRole('button', { name: '打开导航' });
+    fireEvent.click(trigger);
+    expect(container.querySelector('.sidebar')).toHaveClass('mobile-open');
+    expect(screen.getByRole('button', { name: '收起导航' })).toHaveFocus();
+    expect(container.querySelector('main')).toHaveAttribute('aria-hidden', 'true');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(container.querySelector('.sidebar')).not.toHaveClass('mobile-open');
+    expect(container.querySelector('main')).not.toHaveAttribute('aria-hidden');
+    expect(trigger).toHaveFocus();
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('button', { name: '关闭导航' }));
+    expect(container.querySelector('.sidebar')).not.toHaveClass('mobile-open');
   });
 });

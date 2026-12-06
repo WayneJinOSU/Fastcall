@@ -29,6 +29,25 @@ def _media_url():
     return os.getenv("FASTCALL_MEDIA_WS_URL", "ws://127.0.0.1:8767/internal/media")
 
 
+async def _handle_event_result(
+    event_name, result, dispatcher, media, media_tasks, media_done,
+    gateway=None, channel_uuid=None,
+):
+    call_id = result.get("call_id")
+    if not call_id:
+        return
+    if event_name in {"CHANNEL_DESTROY", "CHANNEL_HANGUP_COMPLETE"}:
+        await dispatcher.discard_context(call_id)
+    if event_name == "CHANNEL_ANSWER":
+        try:
+            await gateway.record_call(channel_uuid, call_id)
+        except Exception as error:
+            logger.warning("Call recording failed for %s: %s", call_id, type(error).__name__)
+        task = asyncio.create_task(media.run_call(call_id))
+        media_tasks.add(task)
+        task.add_done_callback(media_done)
+
+
 async def run_adapter():
     logging.basicConfig(level=os.getenv("FASTCALL_LOG_LEVEL", "INFO"))
     settings = Settings.from_env()
@@ -100,12 +119,10 @@ async def run_adapter():
                 raw_hangup_cause=event.get("Hangup-Cause"),
                 raw_sip_status=event.get("variable_sip_term_status"),
             )
-            if event["Event-Name"] in {"CHANNEL_DESTROY", "CHANNEL_HANGUP_COMPLETE"}:
-                await dispatcher.discard_context(result["call_id"])
-            if event["Event-Name"] == "CHANNEL_ANSWER":
-                task = asyncio.create_task(media.run_call(result["call_id"]))
-                media_tasks.add(task)
-                task.add_done_callback(media_done)
+            await _handle_event_result(
+                event["Event-Name"], result, dispatcher, media, media_tasks, media_done,
+                gateway=gateway, channel_uuid=event.get("Unique-ID"),
+            )
         except Exception:
             logger.exception("FreeSWITCH event processing failed")
         finally:

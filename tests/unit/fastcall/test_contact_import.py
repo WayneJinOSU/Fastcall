@@ -4,6 +4,7 @@ from fastcall.application.contact_import import (
     parse_contact_file,
     validate_contact_rows,
 )
+from fastcall.domain.phone_numbers import normalize_e164
 from fastcall_core.domain.errors import RobotConfigError
 
 
@@ -62,6 +63,24 @@ class ContactImportTests(unittest.TestCase):
         self.assertEqual(by_row[2], "VARIABLE_TYPE_INVALID")
         self.assertEqual(by_row[3], "PHONE_INVALID")
         self.assertEqual(by_row[4], "VARIABLE_VALIDATION_FAILED")
+
+    def test_international_digits_without_plus_are_accepted(self):
+        self.assertEqual(normalize_e164("19093900003", "1"), "+19093900003")
+        self.assertEqual(normalize_e164("8613800138000", "86"), "+8613800138000")
+
+        rows = parse(
+            "phone,customer_contact_id,user_name,remaining_amount\n"
+            "19093900003,GD001,王先生,1000\n"
+        )
+        preview = validate_contact_rows(rows, VARIABLES, "1")
+        self.assertEqual(preview.errors, [])
+        self.assertEqual(preview.contacts[0]["phone"], "+19093900003")
+
+    def test_national_number_with_ambiguous_country_code_is_still_rejected(self):
+        with self.assertRaises(RobotConfigError):
+            normalize_e164("9093900003", "1")
+        with self.assertRaises(RobotConfigError):
+            normalize_e164("19999999999", "1")
 
     def test_duplicate_phone_and_customer_id_detection(self):
         rows = parse(

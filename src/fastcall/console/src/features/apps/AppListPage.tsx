@@ -122,9 +122,9 @@ export default function AppListPage() {
   }
 
   return (
-    <div className="page">
+    <div className="page apps-page">
       <section className="heading">
-        <div><h1>Robot 应用</h1></div>
+        <div><div className="page-eyebrow">VOICE INTELLIGENCE</div><h1>Robot 应用</h1><p>构建、发布并管理你的智能语音机器人。</p></div>
         <div className="heading-actions">
           <input className="search-input" type="search" aria-label="搜索应用" placeholder="搜索名称或 app_code" value={search} onChange={event => setSearch(event.target.value)} />
           <Select ariaLabel="状态筛选" value={status} onChange={setStatus} options={[{ value: 'all', label: '全部状态' }, { value: 'enabled', label: '已启用' }, { value: 'disabled', label: '已停用' }, { value: 'unpublished', label: '未发布' }]} />
@@ -144,7 +144,7 @@ export default function AppListPage() {
         {loading ? <div className="empty-state">正在加载应用…</div> : filtered.length === 0 ? <div className="empty-state">暂无匹配的应用</div> : (
           <div className="app-grid">
             {filtered.map(app => (
-              <article className="app-card" key={app.app_id}>
+              <article className={`app-card ${app.enabled ? 'enabled' : 'disabled'} ${app.current_release ? '' : 'unpublished'}`} key={app.app_id}>
                 <div className="card-heading"><span className="app-icon">{app.name.slice(0, 1).toUpperCase()}</span><div className="app-title"><div className="app-name">{app.name}</div><div className="app-code">{app.app_code}</div></div><span className={`release-badge ${app.current_release ? 'published' : ''}`}>{app.current_release ? '已发布' : '未发布'}</span></div>
                 <div className="facts">
                   <div><div className="fact-label">Release</div><div className="fact-value">{app.current_release ? shortId(app.current_release.robot_app_version_id) : '暂无 Release'}</div></div>
@@ -152,7 +152,7 @@ export default function AppListPage() {
                   <div><div className="fact-label">应用额度</div><div className="fact-value">{app.quota.max_concurrent_calls === null ? '未设置' : `${app.quota.max_concurrent_calls} 路 / ${app.quota.calls_per_minute} 次每分钟`}</div></div>
                   <div className="fact-time"><div className="fact-label">更新时间</div><div className="fact-value">{formatTime(app.updated_at)}</div></div>
                 </div>
-                <div className="card-footer"><div className="card-actions"><button className="action primary-link" onClick={() => navigate(`/apps/${app.app_id}/edit`)}>编辑配置</button><button className="action" aria-label={`额度管理 ${app.name}`} disabled={submitting} onClick={() => openQuota(app)}>额度</button><button className="action" aria-label={`复制应用 ${app.name}`} disabled={submitting} onClick={() => void duplicate(app)}>复制</button></div><span className="revision">草稿 r{app.draft_revision}</span></div>
+                <div className="card-footer"><div className="card-actions"><button className="action primary-link" onClick={() => navigate(`/apps/${app.app_id}/edit`)}>编辑配置<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m9 5 7 7-7 7" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg></button><button className="action" aria-label={`额度管理 ${app.name}`} disabled={submitting} onClick={() => openQuota(app)}>额度</button><button className="action" aria-label={`复制应用 ${app.name}`} disabled={submitting} onClick={() => void duplicate(app)}>复制</button></div><span className="revision">草稿 r{app.draft_revision}</span></div>
               </article>
             ))}
           </div>

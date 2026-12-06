@@ -186,6 +186,8 @@ send_silence_when_idle=-1
 
 FreeSWITCH 负责 SIP codec 转码；模块与 Agent 内部处理其他采样率。Adapter 按字节流重组 320B 帧，不依赖 WebSocket 消息边界。
 
+接听后 Adapter 通过 `uuid_record` 将通话 WAV 保存为 `/var/log/freeswitch/fastcall-{call_id}.wav`，使用现有 `freeswitch-logs` 卷持久化；镜像安装并加载 `mod_sndfile`，通道结束时由 FreeSWITCH 自动停止录音。录音启动失败仅记录 warning，不阻断 Agent 或通话。当前不提供 Console 播放、下载或录音生命周期管理。
+
 ### 9.3 挂断与清理
 
 - Agent `{"action":"hangup","data":{"code":480}}` 映射为实际 `freeswitch_uuid` 的 `uuid_kill`。

@@ -53,6 +53,10 @@ describe('AgentReportsPage', () => {
     fireEvent.click(await screen.findByRole('button', { name: '技术指标 ⌄' }));
     expect(screen.getByText('P50')).toBeInTheDocument();
     expect(screen.getAllByText('300 ms').length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByText('2026-11-14'));
+    expect(screen.queryByText('P50')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('2026-11-14'));
+    expect(screen.getByText('P50')).toBeInTheDocument();
     vi.mocked(getAgentSummary).mockRejectedValueOnce(new Error('analysis failed'));
     fireEvent.click(screen.getByLabelText('Robot'));
     fireEvent.click(screen.getByRole('option', { name: 'legacy-robot' }));

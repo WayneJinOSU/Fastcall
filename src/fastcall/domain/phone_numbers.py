@@ -1,3 +1,5 @@
+import re
+
 import phonenumbers
 
 from fastcall_core.domain.errors import RobotConfigError
@@ -11,6 +13,13 @@ def normalize_e164(value, default_country_code):
         if value.startswith("+"):
             parsed = phonenumbers.parse(value, None)
         else:
+            country_code = str(int(default_country_code))
+            if re.fullmatch(r"[0-9]+", value) and value.startswith(country_code):
+                international = phonenumbers.parse(f"+{value}", None)
+                if phonenumbers.is_valid_number(international):
+                    return phonenumbers.format_number(
+                        international, phonenumbers.PhoneNumberFormat.E164
+                    )
             regions = phonenumbers.region_codes_for_country_code(int(default_country_code))
             if len(regions) != 1:
                 raise RobotConfigError(
