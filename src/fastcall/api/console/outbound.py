@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
+from fastapi.responses import JSONResponse
 from pydantic import Field
 
 import datetime
@@ -12,6 +13,7 @@ from fastcall.api.console.auth import (
 )
 from fastcall.api.dependencies import get_secret_codec, get_uow
 from fastcall.api.requests import RequestModel
+from fastcall.application.call_transcripts import CallTranscriptUseCase
 from fastcall.application.contact_import import parse_contact_file, validate_contact_rows
 from fastcall.application.outbound_queries import OutboundQueryUseCase
 from fastcall.application.outbound_tasks import OutboundTasksUseCase
@@ -284,6 +286,33 @@ async def cancel_task(
         task_id, data.expected_state_version, data.hangup_active
     )
     return OutboundQueryUseCase(uow, session.scope).get_console_task(task["task_id"])
+
+
+@router.get("/calls")
+def browse_calls(
+    call_id: str | None = Query(None, max_length=128),
+    task_id: str | None = Query(None, max_length=40),
+    status: str | None = Query(None, max_length=32),
+    result_code: str | None = Query(None, max_length=64),
+    start_at: str | None = None,
+    end_at: str | None = None,
+    cursor: str | None = None,
+    limit: int = Query(50, ge=1, le=200),
+    uow=Depends(get_uow), session=Depends(console_session),
+):
+    return OutboundQueryUseCase(uow, session.scope).browse_calls(
+        call_id, task_id, status, result_code, start_at, end_at, cursor, limit
+    )
+
+
+@router.get("/calls/{call_id}/transcripts")
+async def get_call_transcripts(
+    call_id: str, request: Request, uow=Depends(get_uow), session=Depends(console_session)
+):
+    result = await CallTranscriptUseCase(
+        uow, request.app.state.agent_report_client, session.scope
+    ).execute(call_id, session.actor, session.role)
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/calls/{call_id}")

@@ -116,6 +116,10 @@ _SQLITE_DDL = [
         call_uuid TEXT,
         language TEXT,
         messages_json TEXT NOT NULL,
+        organization_id TEXT,
+        tenant_id TEXT,
+        claim_generation INTEGER,
+        call_source TEXT,
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
     )
     """,
@@ -242,6 +246,57 @@ def _migrate_sqlite_call_record(conn):
         "CREATE INDEX IF NOT EXISTS idx_call_record_source_start "
         "ON call_record(call_source, task_start_time, id)"
     ))
+    transcript_columns = _sqlite_table_columns(conn, "call_transcript")
+    if not transcript_columns:
+        return
+    for column, column_type in (
+        ("organization_id", "TEXT"), ("tenant_id", "TEXT"),
+        ("claim_generation", "INTEGER"), ("call_source", "TEXT"),
+    ):
+        if column not in transcript_columns:
+            conn.execute(text(f"ALTER TABLE call_transcript ADD COLUMN {column} {column_type}"))
+    conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS idx_call_transcript_scope "
+        "ON call_transcript(organization_id, tenant_id, call_uuid)"
+    ))
+
+
+def _backfill_sqlite_transcript_scope(conn):
+    rows = conn.execute(text("""
+        SELECT
+            call_uuid,
+            MAX(organization_id) AS organization_id,
+            MAX(tenant_id) AS tenant_id,
+            CASE
+                WHEN COUNT(DISTINCT claim_generation) = 1
+                 AND COUNT(*) = COUNT(claim_generation)
+                THEN MAX(claim_generation)
+                ELSE NULL
+            END AS claim_generation
+        FROM call_record
+        WHERE attribution_status = 'attributed'
+          AND call_source = 'fastcall_outbound'
+          AND organization_id IS NOT NULL
+          AND tenant_id IS NOT NULL
+        GROUP BY call_uuid
+        HAVING COUNT(DISTINCT organization_id || CHAR(31) || tenant_id) = 1
+    """)).fetchall()
+    for row in rows:
+        conn.execute(text("""
+            UPDATE call_transcript
+            SET organization_id = :organization_id,
+                tenant_id = :tenant_id,
+                claim_generation = :claim_generation,
+                call_source = 'fastcall_outbound'
+            WHERE call_uuid = :call_uuid
+              AND organization_id IS NULL
+              AND tenant_id IS NULL
+        """), {
+            "call_uuid": row.call_uuid,
+            "organization_id": row.organization_id,
+            "tenant_id": row.tenant_id,
+            "claim_generation": row.claim_generation,
+        })
 
 
 def _init_sqlite_schema():
@@ -251,6 +306,7 @@ def _init_sqlite_schema():
         _migrate_sqlite_call_record(conn)
         copied_records = _copy_process_record_rows(conn)
         copied_transcripts = _copy_context_log_rows(conn)
+        _backfill_sqlite_transcript_scope(conn)
         if _asr_shadow_compare_enabled():
             conn.execute(text(_ASR_SHADOW_COMPARE_DDL))
     if copied_records or copied_transcripts:

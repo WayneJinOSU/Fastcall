@@ -1,10 +1,10 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import CallDetailPage from './CallDetailPage';
-import { getCall } from './api';
+import { getCall, getTranscriptHistory } from './api';
 import { getAgentRecord, listAgentRecords } from '../../api/agentRecords';
 
-vi.mock('./api', () => ({ getCall: vi.fn() }));
+vi.mock('./api', () => ({ getCall: vi.fn(), getTranscriptHistory: vi.fn() }));
 vi.mock('../../api/agentRecords', () => ({ listAgentRecords: vi.fn(), getAgentRecord: vi.fn() }));
 
 const call = {
@@ -52,6 +52,10 @@ describe('CallDetailPage', () => {
     vi.mocked(getCall).mockResolvedValue(call as any);
     vi.mocked(listAgentRecords).mockResolvedValue({ items: [record] as any, summary: {} as any, next_cursor: null });
     vi.mocked(getAgentRecord).mockResolvedValue(detail as any);
+    vi.mocked(getTranscriptHistory).mockResolvedValue({
+      call_uuid: 'call_1', messages: [], transcript_count: 0,
+      message_count: 0, truncated: false,
+    });
   });
 
   it('loads all record sources and falls back from an invalid record', async () => {
@@ -75,6 +79,15 @@ describe('CallDetailPage', () => {
     await waitFor(() => expect(getAgentRecord).toHaveBeenLastCalledWith(7, expect.any(AbortSignal)));
     fireEvent.click(screen.getByRole('button', { name: '测试前进' }));
     await waitFor(() => expect(getAgentRecord).toHaveBeenLastCalledWith(8, expect.any(AbortSignal)));
+  });
+
+  it('uses a validated list return path and rejects external URLs', async () => {
+    renderPage('/calls/call_1?from=calls&return_to=%2Fcalls%3Fstatus%3Dfailed');
+    expect(await screen.findByRole('link', { name: /返回通话记录/ })).toHaveAttribute(
+      'href', '/calls?status=failed',
+    );
+    renderPage('/calls/call_1?from=calls&return_to=https%3A%2F%2Fevil.example');
+    expect(screen.getAllByRole('link', { name: /返回通话记录/ }).at(-1)).toHaveAttribute('href', '/calls');
   });
 
   it('keeps telephony facts visible when Agent is unavailable', async () => {

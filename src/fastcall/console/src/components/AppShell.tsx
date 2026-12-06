@@ -19,7 +19,8 @@ function breadcrumb(pathname: string): { label: string; to?: string }[] {
   if (pathname.startsWith('/reports/agent')) return [{ label: '技术观测' }, { label: '通话技术分析' }];
   if (pathname.startsWith('/apps/')) return [{ label: 'Robot 应用', to: '/apps' }, { label: '编辑配置' }];
   if (pathname === '/apps') return [{ label: '机器人配置' }, { label: 'Robot 应用' }];
-  if (pathname.startsWith('/calls/')) return [{ label: '外呼任务', to: '/tasks' }, { label: 'Call 详情' }];
+  if (pathname === '/calls') return [{ label: '外呼运营' }, { label: '通话记录' }];
+  if (pathname.startsWith('/calls/')) return [{ label: '通话记录', to: '/calls' }, { label: 'Call 详情' }];
   if (pathname.startsWith('/tasks/')) return [{ label: '外呼任务', to: '/tasks' }, { label: '任务详情' }];
   return [{ label: '外呼运营' }, { label: '外呼任务', to: '/tasks' }];
 }
@@ -42,7 +43,7 @@ export default function AppShell({
     <aside className="sidebar" aria-label="主导航">
       <Link to="/tasks" className="brand"><span className="brand-mark">F</span><span><span className="brand-name">Fastcall</span><span className="brand-subtitle">Console</span></span></Link>
       <nav className="nav">
-        <div className="nav-section"><div className="nav-label">外呼运营</div><NavLink className={navClass} to="/tasks"><Icon name="tasks" />外呼任务</NavLink></div>
+        <div className="nav-section"><div className="nav-label">外呼运营</div><NavLink className={navClass} to="/tasks"><Icon name="tasks" />外呼任务</NavLink><NavLink className={navClass} to="/calls"><Icon name="reports" />通话记录</NavLink></div>
         <div className="nav-section"><div className="nav-label">技术观测</div><NavLink className={navClass} to="/reports/agent"><Icon name="reports" />通话技术分析</NavLink></div>
         <div className="nav-section"><div className="nav-label">机器人配置</div><NavLink className={navClass} to="/apps"><Icon name="apps" />Robot 应用</NavLink></div>
         {(role === 'owner' || role === 'admin') && <div className="nav-section"><div className="nav-label">Tenant 管理</div><NavLink className={navClass} to={`/tenants/${activeTenantId}`}><Icon name="apps" />Tenant 设置</NavLink><NavLink className={navClass} to="/callbacks"><Icon name="reports" />回调设置</NavLink></div>}

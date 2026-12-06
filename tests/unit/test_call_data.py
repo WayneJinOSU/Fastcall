@@ -51,18 +51,24 @@ class CallDataPersistenceTests(unittest.TestCase):
                     call_uuid="call-1",
                     language="es",
                     messages=[{"role": "user", "content": "hola"}],
+                    organization_id="org-a", tenant_id="tenant-a",
+                    claim_generation=2, call_source="fastcall_outbound",
                 )
 
             sql, params = execute.call_args.args
             with engine.begin() as conn:
                 conn.execute(sql, params)
                 row = conn.execute(text(
-                    "SELECT call_uuid, language, messages_json FROM call_transcript"
+                    "SELECT call_uuid, language, messages_json, organization_id, tenant_id, claim_generation, call_source FROM call_transcript"
                 )).one()
 
             self.assertEqual(row.call_uuid, "call-1")
             self.assertEqual(row.language, "es")
             self.assertEqual(json.loads(row.messages_json)[0]["content"], "hola")
+            self.assertEqual(row.organization_id, "org-a")
+            self.assertEqual(row.tenant_id, "tenant-a")
+            self.assertEqual(row.claim_generation, 2)
+            self.assertEqual(row.call_source, "fastcall_outbound")
 
     def test_analysis_result_is_saved_as_generic_json(self):
         with tempfile.TemporaryDirectory(dir=DATA_DIR) as directory:

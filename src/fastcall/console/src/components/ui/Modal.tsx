@@ -1,13 +1,14 @@
 import { FormEvent, ReactNode, useEffect, useRef } from 'react';
 
 export default function Modal({
-  titleId, title, children, onClose, onSubmit,
+  titleId, title, children, onClose, onSubmit, variant = 'center',
 }: {
   titleId: string;
   title: string;
   children: ReactNode;
   onClose: () => void;
   onSubmit?: (event: FormEvent) => void;
+  variant?: 'center' | 'drawer';
 }) {
   const containerRef = useRef<HTMLElement | null>(null);
   const closeRef = useRef(onClose);
@@ -50,10 +51,10 @@ export default function Modal({
     <div className="modal-head"><h2 id={titleId}>{title}</h2><button type="button" className="icon-close" aria-label="关闭" onClick={onClose}>×</button></div>
     {children}
   </>;
-  return <div className="modal-overlay" role="presentation" onMouseDown={event => {
+  return <div className={`modal-overlay${variant === 'drawer' ? ' drawer-overlay' : ''}`} role="presentation" onMouseDown={event => {
     if (event.target === event.currentTarget) onClose();
   }}>
-    {onSubmit ? <form ref={node => { containerRef.current = node; }} className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId} onSubmit={onSubmit}>{content}</form>
-      : <div ref={node => { containerRef.current = node; }} className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId}>{content}</div>}
+    {onSubmit ? <form ref={node => { containerRef.current = node; }} className={`modal${variant === 'drawer' ? ' drawer' : ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId} onSubmit={onSubmit}>{content}</form>
+      : <div ref={node => { containerRef.current = node; }} className={`modal${variant === 'drawer' ? ' drawer' : ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId}>{content}</div>}
   </div>;
 }

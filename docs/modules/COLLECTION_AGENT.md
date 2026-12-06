@@ -54,6 +54,7 @@ src/collection_agents/
 | `GET /internal/v1/call-records/daily` | 固定 Asia/Shanghai 自然日的指标聚合；内部 Bearer 认证、只读 |
 | `GET /internal/v1/call-records/facets` | 实际记录中的 Robot 和 Bot 模式；内部 Bearer 认证、只读 |
 | `GET /internal/v1/call-records/{record_id}` | 单条技术记录；内部 Bearer 认证、只读，按归属 scope 过滤 |
+| `GET /internal/v1/call-transcripts` | 按 call_uuid + 明确 org/Tenant 读取并合并一段历史对话；内部 Bearer、只读、归属校验 |
 | `GET /internal/v1/unassigned-call-records` | 仅供 Fast-Call owner 核查 unassigned/legacy_unassigned，不进入普通 Tenant 报表 |
 | `GET /`、`POST /` | 服务信息与 TwiML 响应 |
 
@@ -111,12 +112,12 @@ WebSocket 音频 → Telephony Serializer → VAD/轮次与中断
 Agent 自有主要表：
 
 - `call_record`：技术指标、模型、时长和成本；`call_source` 区分正式外呼、语音测试和普通 WebSocket，并保留历史 `mock_call` 记录的读取兼容，`claim_generation` 保留 Agent 代际，`technical_config.pricing` 保存价格版本、USD 币种和估算标记。`organization_id/tenant_id/robot_app_id/attribution_status` 形成报表隔离边界；attributed 必须归属完整，普通新无归属记录为 unassigned，升级前历史记录为 legacy_unassigned。Console 语音测试不写该表，测试 transcript、日志和事件仍可独立保留；历史 Mock 记录继续从正式 summary/daily BI 排除，普通 WebSocket 不得因来源未知而误删指标。
-- `call_transcript`：完整对话消息。
+- `call_transcript`：完整对话消息，含可空 `organization_id/tenant_id/claim_generation/call_source`；新记录写入归属，历史只在无歧义时回填，不猜 Gen。Console 按 Call 将多条底层记录合并为一段对话，不向用户暴露对话段或 Gen 选择。
 - `call_analysis`：Agent 原有业务分析结构。
 
 三张表通过 `call_uuid` 关联，但 `call_uuid` 不保证唯一；报表详情使用 `record_id`，统一 Call 页读取该 Call 的全部来源记录。Fast-Call 使用独立的 `outbound_call_analysis.business_result`，不得复用或改写 Agent 旧 `call_analysis` 的结构。
 
-当前 MySQL 结构以 `deploy/mysql/agent_current_schema.sql` 为准。前 Tenant 旧库需在停写窗口备份并显式执行 `deploy/mysql/agent_tenant_upgrade.sql`，再用 `scripts/backfill_agent_tenancy.py` 先 dry-run、后按可靠 Call 关系回填；脚本只处理归属完整为空的 legacy_unassigned 记录，不覆盖已归属或新 unassigned 记录。MySQL CHECK 拒绝归属不完整的 attributed 记录，也拒绝给 unassigned/legacy_unassigned 写入部分归属。SQLite 启动时显式检查并补充列与索引。历史 NULL 来源在报表中归为未分类，`console-test-%` 归为语音测试，不能给 `call_uuid` 直接增加唯一约束。
+当前 MySQL 结构以 `deploy/mysql/agent_current_schema.sql` 为准。前 Tenant 旧库需在停写窗口备份并显式执行 `deploy/mysql/agent_tenant_upgrade.sql`；transcript 归属升级使用 `deploy/mysql/agent_transcript_scope_upgrade.sql`，只回填归属唯一无歧义的历史记录。再用 `scripts/backfill_agent_tenancy.py` 先 dry-run、后按可靠 Call 关系回填；脚本只处理归属完整为空的 legacy_unassigned 记录，不覆盖已归属或新 unassigned 记录。MySQL CHECK 拒绝归属不完整的 attributed 记录，也拒绝给 unassigned/legacy_unassigned 写入部分归属。SQLite 启动时显式检查并补充列与索引。历史 NULL 来源在报表中归为未分类，`console-test-%` 归为语音测试，不能给 `call_uuid` 直接增加唯一约束。
 
 BI 按固定 Asia/Shanghai 自然日聚合，日界线由 `zoneinfo` 转为 UTC `[start,end)`。每日总量使用一次条件聚合；TTFB 每日独立采样最近最多 1000 条记录并计算平均/P50/P80/P95，禁止平均每通或每日分位数。语音信箱占比按非空 `call_uuid` 的逻辑 Call 去重，平均轮次只使用轮次非空记录；无分母时返回 NULL。
 

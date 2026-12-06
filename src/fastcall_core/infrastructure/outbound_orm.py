@@ -120,6 +120,7 @@ class OutboundCallModel(Base):
         Index("ix_call_tenant_trunk_status", "tenant_id", "trunk_id", "status", "created_at"),
         Index("ix_call_trunk_status", "trunk_id", "status", "created_at"),
         Index("ix_call_tenant_status", "tenant_id", "status", "created_at"),
+        Index("ix_call_tenant_created_id", "tenant_id", "created_at", "id"),
     )
 
     id = Column(String(40), primary_key=True)

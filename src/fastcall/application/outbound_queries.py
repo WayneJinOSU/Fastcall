@@ -2,7 +2,7 @@ import base64
 import datetime
 import json
 
-from fastcall_core.application.dto import isoformat
+from fastcall_core.application.dto import isoformat, utcnow
 from fastcall_core.application.views import call_view, contact_view
 from fastcall_core.domain.errors import RobotConfigError
 from fastcall_core.domain.tenancy import DEFAULT_TENANT_SCOPE
@@ -13,14 +13,23 @@ def _cursor(filters, after):
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
-def _decode_cursor(cursor, filters):
+def _read_cursor(cursor):
     if not cursor:
         return None
     try:
         raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
         value = json.loads(raw)
+        if not isinstance(value, dict) or not isinstance(value.get("filters"), dict):
+            raise ValueError("Cursor must contain filters")
+        return value
     except (ValueError, UnicodeDecodeError) as error:
         raise RobotConfigError("INVALID_CURSOR", "Cursor is invalid") from error
+
+
+def _decode_cursor(cursor, filters):
+    value = _read_cursor(cursor)
+    if value is None:
+        return None
     if value.get("filters") != filters:
         raise RobotConfigError("INVALID_CURSOR", "Cursor filters do not match the request")
     return value.get("after")
@@ -230,6 +239,74 @@ class OutboundQueryUseCase:
             "items": [console_call_view(item) for item in page],
             "next_cursor": next_cursor,
         }
+
+    def browse_calls(
+        self, call_id, task_id, status, result_code, start_at, end_at, cursor, limit
+    ):
+        now = utcnow()
+        cursor_data = _read_cursor(cursor) if cursor else None
+        call_id = (call_id or "").strip() or None
+        if call_id:
+            start_at = None
+            end_at = None
+        elif not start_at and not end_at:
+            if cursor_data:
+                start_at = cursor_data["filters"].get("start_at") or None
+                end_at = cursor_data["filters"].get("end_at") or None
+            else:
+                start_at = now - datetime.timedelta(days=7)
+                end_at = now
+        start_at = self._time_boundary(start_at, "start_at")
+        end_at = self._time_boundary(end_at, "end_at")
+        if start_at and end_at and start_at >= end_at:
+            raise RobotConfigError("INVALID_TIME_RANGE", "start_at must be before end_at")
+        filters = {
+            "tenant_id": self.tenant_id or "", "call_id": call_id or "",
+            "task_id": task_id or "", "status": status or "",
+            "result_code": result_code or "",
+            "start_at": f"{start_at.isoformat()}Z" if start_at else "",
+            "end_at": f"{end_at.isoformat()}Z" if end_at else "",
+        }
+        after = _decode_cursor(cursor, filters)
+        if after:
+            after = [datetime.datetime.fromisoformat(after[0]), after[1]]
+        records = self.uow.queries.browse_calls(
+            call_id=call_id, task_id=task_id, status=status, result_code=result_code,
+            start_at=start_at, end_at=end_at, after=after,
+            limit=limit, tenant_id=self.tenant_id,
+        )
+        page = records[:limit]
+        summaries = self.uow.queries.task_summaries(
+            [item.task_id for item in page], self.tenant_id
+        )
+        items = []
+        for item in page:
+            values = console_call_view(item)
+            values.update(summaries.get(item.task_id, {}))
+            items.append(values)
+        next_cursor = None
+        if len(records) > limit and page:
+            last = page[-1]
+            next_cursor = _cursor(filters, [last.created_at.isoformat(), last.id])
+        return {"items": items, "next_cursor": next_cursor}
+
+    @staticmethod
+    def _time_boundary(value, field):
+        if not value:
+            return None
+        if isinstance(value, datetime.datetime):
+            return value
+        try:
+            parsed = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except (TypeError, ValueError) as error:
+            raise RobotConfigError(
+                "INVALID_TIME_RANGE", f"{field} must be an ISO datetime"
+            ) from error
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            raise RobotConfigError(
+                "INVALID_TIME_RANGE", f"{field} must include a timezone"
+            )
+        return parsed.astimezone(datetime.timezone.utc).replace(tzinfo=None)
 
     def get_contact(self, contact_id):
         contact = self.uow.contacts.get(contact_id, self.tenant_id)

@@ -21,6 +21,23 @@ from collection_agents.infra.env import mode
 from collection_agents.storage.call_data import save_call_analysis, save_call_transcript
 
 
+def _transcript_scope(call_data):
+    if not isinstance(call_data, dict) or not isinstance(call_data.get("data"), dict):
+        return {}
+    data = call_data["data"]
+    organization_id = data.get("organization_id") or data.get("organizationId")
+    tenant_id = data.get("tenant_id") or data.get("tenantId")
+    generation = data.get("claimGeneration") or data.get("claim_generation")
+    return {
+        "organization_id": organization_id,
+        "tenant_id": tenant_id,
+        "claim_generation": generation,
+        "call_source": data.get("callSource") or data.get("call_source") or (
+            "fastcall_outbound" if organization_id and tenant_id and generation else None
+        ),
+    }
+
+
 def _extract_note_request_data(call_data):
     if not isinstance(call_data, dict):
         return {}, {}
@@ -259,6 +276,7 @@ async def save_conversation(
                 call_uuid=call_uuid or "",
                 messages=context_messages_with_ts,
                 language=transcript_meta.get("language") or transcript_meta.get("locale") or "",
+                **_transcript_scope(call_data),
             )
         except Exception as exc:
             logging.exception("Failed to save call_transcript: %s", exc)

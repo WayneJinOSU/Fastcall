@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 
 from fastapi.testclient import TestClient
@@ -6,10 +7,14 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from fastcall.api.console.auth import hash_password
+from fastcall.application.call_transcripts import CallTranscriptUseCase
 from fastcall.application.console_users import seed_console_owner
+from fastcall.application.outbound_queries import OutboundQueryUseCase
 from fastcall_core.application.dto import utcnow
 from fastcall_core.domain.errors import RobotConfigError
-from fastcall_core.infrastructure.orm import Base
+from fastcall_core.domain.tenancy import TenantScope
+from fastcall_core.infrastructure.orm import Base, RobotConfigAuditLogModel
+from fastcall_core.infrastructure.outbound_orm import OutboundCallModel
 from fastcall.infrastructure.security import PhoneHmac, SecretCodec
 from fastcall.infrastructure.unit_of_work import SqlAlchemyUnitOfWork
 from fastcall.main import create_app
@@ -22,6 +27,15 @@ class FakeAgentReportClient:
         self.filters = None
         self.scope = None
         self.error = None
+        self.transcript_calls = []
+
+    async def list_transcript_messages(self, call_uuid, scope=None):
+        self.transcript_calls.append((call_uuid, scope))
+        return {
+            "call_uuid": call_uuid,
+            "messages": [{"role": "user", "content": "你好", "timestamp": 1}],
+            "message_count": 1, "transcript_count": 1, "truncated": False,
+        }
 
     async def list_records(self, filters, scope=None):
         self.filters = filters
@@ -148,6 +162,119 @@ class ConsoleOutboundApiTests(unittest.TestCase):
         uow.calls.reserve(contact.id, "call_1", "origin_1", utcnow(), utcnow())
         uow.commit()
         uow.close()
+
+    def test_global_call_history_exact_search_filters_and_tenant_scope(self):
+        task = self._create_task()
+        self._import_contact(task["task_id"])
+        started = self.client.post(
+            f"/openapi/v1/outbound-tasks/{task['task_id']}/start",
+            headers=self.open, json={"expected_state_version": 1},
+        )
+        self.assertEqual(started.status_code, 200, started.text)
+        self._reserve_call(task["task_id"])
+        exact = self.client.get("/console/api/v1/calls?call_id=call_1")
+        self.assertEqual(exact.status_code, 200, exact.text)
+        self.assertEqual(len(exact.json()["items"]), 1)
+        self.assertEqual(exact.json()["items"][0]["call_id"], "call_1")
+        self.assertEqual(exact.json()["items"][0]["task_name"], "Campaign")
+        self.assertNotIn("failure_message", exact.text)
+        missing = self.client.get("/console/api/v1/calls?call_id=call_missing")
+        self.assertEqual(missing.json()["items"], [])
+        failed = self.client.get("/console/api/v1/calls?status=failed")
+        self.assertEqual(failed.status_code, 200, failed.text)
+        self.assertEqual(failed.json()["items"], [])
+        invalid = self.client.get("/console/api/v1/calls?start_at=not-a-date")
+        self.assertEqual(invalid.status_code, 422, invalid.text)
+        from fastcall_core.domain.tenancy import TenantScope
+        other = OutboundQueryUseCase(
+            SqlAlchemyUnitOfWork(self.sessions()), TenantScope("org_default", "tenant_other")
+        ).browse_calls("call_1", None, None, None, None, None, None, 50)
+        self.assertEqual(other["items"], [])
+
+    def test_default_time_window_cursor_reuses_boundaries_and_sorts_by_id(self):
+        task = self._create_task()
+        self._import_contact(task["task_id"])
+        self.client.post(
+            f"/openapi/v1/outbound-tasks/{task['task_id']}/start",
+            headers=self.open, json={"expected_state_version": 1},
+        )
+        self._reserve_call(task["task_id"])
+        uow = SqlAlchemyUnitOfWork(self.sessions())
+        base = uow.session.get(OutboundCallModel, "call_1")
+        values = {
+            column.name: getattr(base, column.name)
+            for column in OutboundCallModel.__table__.columns
+        }
+        for index in range(50):
+            values.update({
+                "id": f"call_history_{index:03d}",
+                "origination_uuid": f"origin_history_{index:03d}",
+                "call_no": index + 2,
+            })
+            uow.session.add(OutboundCallModel(**values))
+        uow.commit()
+        uow.close()
+        first = self.client.get("/console/api/v1/calls")
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(len(first.json()["items"]), 50)
+        self.assertEqual(first.json()["items"][0]["call_id"], "call_history_049")
+        cursor = first.json()["next_cursor"]
+        self.assertTrue(cursor)
+        second = self.client.get(f"/console/api/v1/calls?cursor={cursor}")
+        self.assertEqual(second.status_code, 200, second.text)
+        self.assertEqual(len(second.json()["items"]), 1)
+        ids = {
+            item["call_id"] for item in first.json()["items"] + second.json()["items"]
+        }
+        self.assertEqual(len(ids), 51)
+
+    def test_transcript_bff_enforces_scope_role_and_metadata_audit(self):
+        task = self._create_task()
+        self._import_contact(task["task_id"])
+        self.client.post(
+            f"/openapi/v1/outbound-tasks/{task['task_id']}/start",
+            headers=self.open, json={"expected_state_version": 1},
+        )
+        self._reserve_call(task["task_id"])
+        response = self.client.get("/console/api/v1/calls/call_1/transcripts")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(response.json()["messages"][0]["content"], "你好")
+        self.assertEqual(self.agent.transcript_calls[0][0], "call_1")
+        with self.sessions() as session:
+            audit = session.query(RobotConfigAuditLogModel).filter_by(
+                action="call.transcript.read"
+            ).one()
+            self.assertNotIn("你好", audit.detail_json.__str__())
+        viewer_uow = SqlAlchemyUnitOfWork(self.sessions())
+        with self.assertRaises(RobotConfigError) as viewer:
+            asyncio.run(CallTranscriptUseCase(
+                viewer_uow, self.agent, TenantScope("org_default", "tenant_default")
+            ).execute("call_1", "viewer", "viewer"))
+        self.assertEqual(viewer.exception.code, "CONSOLE_FORBIDDEN")
+        viewer_uow.close()
+        other_uow = SqlAlchemyUnitOfWork(self.sessions())
+        with self.assertRaises(RobotConfigError) as other:
+            asyncio.run(CallTranscriptUseCase(
+                other_uow, self.agent, TenantScope("org_default", "tenant_other")
+            ).execute("call_1", "admin", "admin"))
+        self.assertEqual(other.exception.code, "OUTBOUND_CALL_NOT_FOUND")
+        other_uow.close()
+        other_viewer_uow = SqlAlchemyUnitOfWork(self.sessions())
+        with self.assertRaises(RobotConfigError) as other_viewer:
+            asyncio.run(CallTranscriptUseCase(
+                other_viewer_uow, self.agent, TenantScope("org_default", "tenant_other")
+            ).execute("call_1", "viewer", "viewer"))
+        self.assertEqual(other_viewer.exception.code, "OUTBOUND_CALL_NOT_FOUND")
+        other_viewer_uow.close()
+        no_role_uow = SqlAlchemyUnitOfWork(self.sessions())
+        with self.assertRaises(RobotConfigError) as no_role:
+            asyncio.run(CallTranscriptUseCase(
+                no_role_uow, self.agent, TenantScope("org_default", "tenant_default")
+            ).execute("call_1", "unknown", None))
+        self.assertEqual(no_role.exception.code, "CONSOLE_FORBIDDEN")
+        no_role_uow.close()
+        self.assertEqual(len(self.agent.transcript_calls), 1)
 
     def test_console_import_preview_and_create_with_import(self):
         content = "phone,customer_contact_id,user_name\n+12025550101,c1,Alice\n+12025550102,,Bob\n".encode()

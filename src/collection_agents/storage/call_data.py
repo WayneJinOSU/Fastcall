@@ -24,20 +24,30 @@ def save_call_transcript(
     messages,
     language: str = "",
     created_at: datetime.datetime | None = None,
+    organization_id: str | None = None,
+    tenant_id: str | None = None,
+    claim_generation: int | None = None,
+    call_source: str | None = None,
 ) -> None:
     """Persist the conversation independently from call metrics."""
     MysqlClient.execute(
         text("""
             INSERT INTO call_transcript
-                (call_uuid, language, messages_json, created_at)
+                (call_uuid, language, messages_json, created_at,
+                 organization_id, tenant_id, claim_generation, call_source)
             VALUES
-                (:call_uuid, :language, :messages_json, :created_at)
+                (:call_uuid, :language, :messages_json, :created_at,
+                 :organization_id, :tenant_id, :claim_generation, :call_source)
         """),
         {
             "call_uuid": call_uuid or "",
             "language": language or "",
             "messages_json": _json_text(messages or []),
             "created_at": created_at or _utcnow(),
+            "organization_id": organization_id or None,
+            "tenant_id": tenant_id or None,
+            "claim_generation": claim_generation,
+            "call_source": call_source or None,
         },
     )
 

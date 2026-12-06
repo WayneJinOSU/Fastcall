@@ -60,8 +60,13 @@ CREATE TABLE IF NOT EXISTS call_transcript (
     call_uuid VARCHAR(128),
     language VARCHAR(32),
     messages_json LONGTEXT NOT NULL,
+    organization_id VARCHAR(40),
+    tenant_id VARCHAR(40),
+    claim_generation BIGINT,
+    call_source VARCHAR(64),
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    INDEX idx_call_transcript_call_uuid (call_uuid)
+    INDEX idx_call_transcript_call_uuid (call_uuid),
+    INDEX idx_call_transcript_scope (tenant_id, organization_id, call_uuid)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS call_analysis (

@@ -1,4 +1,5 @@
 import datetime
+import json
 import unittest
 from unittest.mock import patch
 
@@ -9,7 +10,9 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from collection_agents.server.report_routes import router
-from collection_agents.storage.db import _SQLITE_DDL, _migrate_sqlite_call_record
+from collection_agents.storage.db import (
+    _SQLITE_DDL, _backfill_sqlite_transcript_scope, _migrate_sqlite_call_record,
+)
 from collection_agents.storage.reports import CallReportRepository
 
 
@@ -143,6 +146,140 @@ class CallReportRepositoryTests(unittest.TestCase):
         self.assertEqual(detail["technical_config"]["asr"], {"provider": "deepgram"})
         self.assertNotIn("secret", str(detail))
         self.assertIsNone(self.client.get_record(999))
+
+    def test_transcript_history_is_scoped_normalized_and_merged(self):
+        with self.engine.begin() as conn:
+            conn.execute(text("""
+                INSERT INTO call_record (
+                    id, call_uuid, call_source, claim_generation, organization_id,
+                    tenant_id, attribution_status
+                ) VALUES (
+                    100, 'history-1', 'fastcall_outbound', 1,
+                    'org-a', 'tenant-a', 'attributed'
+                )
+            """))
+            conn.execute(text("""
+                INSERT INTO call_transcript (
+                    call_uuid, language, messages_json, organization_id, tenant_id,
+                    claim_generation, call_source
+                ) VALUES
+                    ('history-1', 'zh', :first, 'org-a', 'tenant-a', 1, 'fastcall_outbound'),
+                    ('history-1', 'zh', :second, 'org-a', 'tenant-a', 2, 'fastcall_outbound'),
+                    ('history-1', 'zh', :other, 'org-a', 'tenant-b', 1, 'fastcall_outbound'),
+                    ('history-1', 'zh', :generic, 'org-a', 'tenant-a', 1, 'generic_ws')
+            """), {
+                "first": '[{"role":"system","content":"prompt"},{"role":"user","content":"你好","timestamp":1}]',
+                "second": '[{"role":"assistant","content":[{"type":"text","text":"您好"},{"type":"text","text":"您好"}]}]',
+                "other": '[{"role":"user","content":"其他租户"}]',
+                "generic": '[{"role":"user","content":"其他来源"}]',
+            })
+        result = CallReportRepository("org-a", "tenant-a").list_transcript_messages("history-1")
+        self.assertEqual([item["role"] for item in result["messages"]], ["user", "assistant"])
+        self.assertEqual(result["messages"][1]["content"], "您好\n您好")
+        self.assertEqual(result["transcript_count"], 2)
+        self.assertFalse(result["truncated"])
+        self.assertNotIn("其他租户", str(result))
+        self.assertNotIn("其他来源", str(result))
+        other = CallReportRepository("org-a", "tenant-b").list_transcript_messages("history-1")
+        self.assertEqual(other["messages"], [])
+        with self.assertRaises(ValueError):
+            CallReportRepository().list_transcript_messages("history-1")
+
+    def test_sqlite_transcript_backfill_is_unambiguous_and_idempotent(self):
+        with self.engine.begin() as conn:
+            conn.execute(text("""
+                INSERT INTO call_record (
+                    id, call_uuid, call_source, claim_generation, robot_app_id,
+                    organization_id, tenant_id, attribution_status
+                ) VALUES
+                    (200, 'sqlite-unique', 'fastcall_outbound', 1, 'app',
+                     'org-a', 'tenant-a', 'attributed'),
+                    (201, 'sqlite-unique', 'fastcall_outbound', 1, 'app',
+                     'org-a', 'tenant-a', 'attributed'),
+                    (202, 'sqlite-conflict', 'fastcall_outbound', 1, 'app',
+                     'org-a', 'tenant-a', 'attributed'),
+                    (203, 'sqlite-conflict', 'fastcall_outbound', 2, 'app',
+                     'org-a', 'tenant-b', 'attributed')
+            """))
+            conn.execute(text("""
+                INSERT INTO call_transcript (call_uuid, messages_json)
+                VALUES ('sqlite-unique', '[]'), ('sqlite-conflict', '[]')
+            """))
+            _backfill_sqlite_transcript_scope(conn)
+            _backfill_sqlite_transcript_scope(conn)
+            rows = conn.execute(text("""
+                SELECT call_uuid, organization_id, tenant_id, claim_generation, call_source
+                FROM call_transcript WHERE call_uuid LIKE 'sqlite-%'
+                ORDER BY call_uuid
+            """)).fetchall()
+        self.assertEqual(
+            (rows[0].organization_id, rows[0].tenant_id, rows[0].claim_generation),
+            (None, None, None),
+        )
+        self.assertEqual(
+            (rows[1].organization_id, rows[1].tenant_id, rows[1].claim_generation),
+            ('org-a', 'tenant-a', 1),
+        )
+        self.assertEqual(rows[1].call_source, 'fastcall_outbound')
+
+    def test_transcript_response_limit_uses_serialized_json_bytes(self):
+        with self.engine.begin() as conn:
+            conn.execute(text("""
+                INSERT INTO call_record (
+                    id, call_uuid, call_source, claim_generation, robot_app_id,
+                    organization_id, tenant_id, attribution_status
+                ) VALUES (
+                    300, 'large-json', 'fastcall_outbound', 1, 'app',
+                    'org-a', 'tenant-a', 'attributed'
+                )
+            """))
+            conn.execute(text("""
+                INSERT INTO call_transcript (
+                    call_uuid, messages_json, organization_id, tenant_id, call_source
+                ) VALUES (
+                    'large-json', :messages, 'org-a', 'tenant-a', 'fastcall_outbound'
+                )
+            """), {"messages": json.dumps([{
+                "role": "user", "content": '"' * 1200000,
+            }])})
+        result = CallReportRepository("org-a", "tenant-a").list_transcript_messages("large-json")
+        self.assertTrue(result["truncated"])
+        self.assertEqual(result["messages"], [])
+        serialized = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+        self.assertLessEqual(len(serialized.encode("utf-8")), 2 * 1024 * 1024)
+
+    def test_transcript_message_and_row_limits_are_explicit(self):
+        with self.engine.begin() as conn:
+            conn.execute(text("""
+                INSERT INTO call_record (
+                    id, call_uuid, call_source, claim_generation, robot_app_id,
+                    organization_id, tenant_id, attribution_status
+                ) VALUES (
+                    301, 'limited-json', 'fastcall_outbound', 1, 'app',
+                    'org-a', 'tenant-a', 'attributed'
+                )
+            """))
+            conn.execute(text("""
+                INSERT INTO call_transcript (
+                    call_uuid, messages_json, organization_id, tenant_id, call_source
+                ) VALUES
+                    ('limited-json', :first, 'org-a', 'tenant-a', 'fastcall_outbound'),
+                    ('limited-json', :second, 'org-a', 'tenant-a', 'fastcall_outbound')
+            """), {
+                "first": json.dumps([
+                    {"role": "user", "content": "一"},
+                    {"role": "user", "content": "二"},
+                    {"role": "user", "content": "三"},
+                ]),
+                "second": json.dumps([{"role": "assistant", "content": "四"}]),
+            })
+        with patch("collection_agents.storage.reports._TRANSCRIPT_MESSAGE_LIMIT", 2), patch(
+            "collection_agents.storage.reports._TRANSCRIPT_ROW_LIMIT", 1
+        ):
+            result = CallReportRepository("org-a", "tenant-a").list_transcript_messages("limited-json")
+        self.assertEqual(result["message_count"], 2)
+        self.assertEqual(result["transcript_count"], 1)
+        self.assertTrue(result["truncated"])
 
     def test_tenant_scope_covers_lists_aggregates_facets_detail_and_cursor(self):
         with self.engine.begin() as conn:

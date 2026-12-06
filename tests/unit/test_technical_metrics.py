@@ -119,7 +119,10 @@ class TechnicalMetricsTests(unittest.TestCase):
                 }
                 self.assertEqual(
                     columns,
-                    {"id", "call_uuid", "language", "messages_json", "created_at"},
+                    {
+                        "id", "call_uuid", "language", "messages_json", "created_at",
+                        "organization_id", "tenant_id", "claim_generation", "call_source",
+                    },
                 )
 
     def test_collector_inserts_into_new_sqlite_schema(self):

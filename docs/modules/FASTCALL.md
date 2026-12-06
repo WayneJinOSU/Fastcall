@@ -190,7 +190,7 @@ POST   /webhook-deliveries/{id}/reset    # 仅 failed，沿用原 event_id/paylo
 
 控制面启动要求 MySQL PyMySQL URL、七种互不相同的 API/内部 token，以及 Console actor、密码哈希和至少 32 字符 session secret。还必须提供 `FASTCALL_ENCRYPTION_KEYS_JSON`、`FASTCALL_ENCRYPTION_ACTIVE_VERSION`、`FASTCALL_HMAC_KEYS_JSON`、`FASTCALL_HMAC_ACTIVE_VERSION`。仅配置外呼 Open API 凭据不足以启动完整控制面。
 
-Fast-Call 当前 schema 由 `deploy/mysql/fastcall_current_schema.sql` 提供，包含 Organization/Tenant/membership、credential、Webhook endpoint/secret/delivery、Trunk 接入参数/secret/grant/health、App 可选共享额度、归属与 route failover 字段。开发库升级脚本：`fastcall_provider_upgrade.sql`（供应商管理）、`fastcall_callback_upgrade.sql`（回调管理）、`fastcall_app_quota_upgrade.sql`（App 共享额度）、`fastcall_app_only_quota_upgrade.sql`（Task `quota_mode`、旧额度 nullable 与 CHECK）。
+Fast-Call 当前 schema 由 `deploy/mysql/fastcall_current_schema.sql` 提供，包含 Organization/Tenant/membership、credential、Webhook endpoint/secret/delivery、Trunk 接入参数/secret/grant/health、App 可选共享额度、归属与 route failover 字段。开发库升级脚本：`fastcall_provider_upgrade.sql`（供应商管理）、`fastcall_callback_upgrade.sql`（回调管理）、`fastcall_app_quota_upgrade.sql`（App 共享额度）、`fastcall_app_only_quota_upgrade.sql`（Task `quota_mode`、旧额度 nullable 与 CHECK）、`fastcall_call_history_upgrade.sql`（Tenant 通话历史索引）。
 
 应用-only 上线先执行 DDL，再部署 Adapter，最后部署 Fastcall API/Scheduler；全部组件支持 `quota_mode` 前不得创建 `app` 模式 Task。存在非终态 `app` 模式 Task 时禁止回滚到不识别该模式的旧二进制，避免旧版本把 NULL 当作 Task 数值或重新叠加任务容量。旧模式 Task 在新组件上继续保持原语义。全新数据库直接导入该文件；启动时检查实际必需表和关键字段，不依赖 Alembic 或版本表。前 Tenant 旧库必须备份后显式执行 `deploy/mysql/fastcall_tenant_upgrade.sql`，不做启动时自动迁移；业务测试仍必须使用独立数据库。
 
@@ -253,7 +253,7 @@ Console 新建 Task 不再填写并发或 CPM，只创建应用-only Task；未�
 
 主要同源接口覆盖 login/logout/session、capabilities、应用列表、草稿、启停、Validate、Publish、版本、Diff 和 Rollback；不向浏览器提供 Resolve 路由。
 
-Console 现已增加任务列表/详情、联系人、Call、启动/暂停/恢复/取消，以及 Agent 记录读取、全局汇总、按天聚合和 facet 的同源 BFF。任务与 Call 使用显式脱敏 DTO；Agent 数据由 `AgentReportClient` 通过 `COLLECTION_AGENT_HTTP_URL` 和 Agent 内部 Bearer 凭据读取，浏览器不接触内部 Token 或 Agent 数据库。主 Call 与 Agent 记录在页面独立加载，Agent 404、超时和不可用分别映射，不掩盖电话事实。
+Console 现已增加任务列表/详情、联系人、Call、启动/暂停/恢复/取消，以及 Agent 记录读取、全局汇总、按天聚合和 facet 的同源 BFF。任务与 Call 使用显式脱敏 DTO；Agent 数据由 `AgentReportClient` 通过 `COLLECTION_AGENT_HTTP_URL` 和 Agent 内部 Bearer 凭据读取，浏览器不接触内部 Token 或 Agent 数据库。主 Call、Agent 记录与历史对话在页面独立加载，Agent 404、超时和不可用分别映射，不掩盖电话事实。原始 transcript 仅 owner/admin/operator 可读，viewer 返回明确 403；成功读取只审计 Call ID、actor、记录数和截断状态，不写正文，响应 `Cache-Control: no-store`。
 
 ### 10.2 浏览器认证
 
@@ -326,7 +326,7 @@ Robot 版本和配置审计只追加，不允许 UPDATE/DELETE；数据库 Trigg
 
 ## 13. Console 前端技术规范与目录规划
 
-本节记录已经评审并实施的第一批 Console 能力及其目标结构。任务、Call、Agent 技术报表和任务控制已经实现；任务创建、名单导入、异常 Call、Webhook 和 transcript 属于后续范围。所有实现保持第 10 节的同源 BFF、认证和静态托管契约，不增加前端 Deployment。
+本节记录已经评审并实施的 Console 能力及其目标结构。任务、Call、Agent 技术报表、任务控制、任务创建、名单导入和 transcript 查看均已实现；所有实现保持第 10 节的同源 BFF、认证和静态托管契约，不增加前端 Deployment。
 
 ### 13.1 技术边界
 
@@ -345,7 +345,8 @@ SPA base 保持 `/console/`：
 |---|---|---|
 | `/tasks` | 外呼任务列表 | 默认首页；状态、Robot、搜索和分页可恢复 |
 | `/tasks/:taskId` | 任务详情 | 联系人、Call 记录、回调投递（failed 可重投）、只读任务配置和状态操作 |
-| `/calls/:callId?record=:recordId&from=:source` | 统一 Call 详情 | 主 Call 与 Agent 记录独立加载；`record` 可选，`from=tasks|reports` 只用于导航上下文 |
+| `/calls` | 通话记录列表 | Call ID/时间/状态、任务/结束结果五维搜索；行内右侧抽屉快速查看 |
+| `/calls/:callId?record=:recordId&from=:source` | 统一 Call 详情 | 主 Call、Agent 记录与 transcript 独立加载；`record` 可选，`from=tasks|reports|calls` 与受校验 return_to 用于导航 |
 | `/reports/agent` | 通话技术分析 | 当前 Tenant 汇总、垂直趋势图和每日报表；不含记录明细或 Call 搜索 |
 | `/tenants` | Tenant 列表 | owner 创建、停用、恢复和进入 Tenant；普通账号无切换入口 |
 | `/tenants/:tenantId` | Tenant 详情 | 成员、API 凭据、线路额度三个页签；owner 不计入普通成员 |
@@ -462,7 +463,9 @@ GET  /console/api/v1/outbound-tasks/{task_id}
 GET  /console/api/v1/outbound-tasks/{task_id}/contacts
 GET  /console/api/v1/outbound-tasks/{task_id}/calls
 POST /console/api/v1/outbound-tasks/{task_id}/start|pause|resume|cancel
+GET  /console/api/v1/calls                         # 全局通话历史与五维搜索
 GET  /console/api/v1/calls/{call_id}
+GET  /console/api/v1/calls/{call_id}/transcripts   # 归属校验、角色限制、no-store
 GET  /console/api/v1/agent-call-records
 GET  /console/api/v1/agent-call-records/summary
 GET  /console/api/v1/agent-call-records/daily
@@ -527,7 +530,7 @@ npm run build
 4. 已实现：任务启动、暂停、恢复和取消；状态变更同时刷新联系人和 Call 子表。
 5. 已实现：全局通话技术分析、日期时间日历、七张垂直趋势图、合并 TTFB 分布和每日报表；测试通话不写技术指标。
 6. 已实现（2026-12）：任务创建与名单导入；SIP 供应商管理页；回调设置页与任务投递页签；顶栏租户切换器（统一自定义 Select 组件）、初始密码/Token 一次性 Modal。
-7. 后续：异常 Call 与 transcript 查看、回调 payload 脱敏查看抽屉。
+7. 已实现：全局通话记录、五维搜索、右侧快速详情抽屉、单段历史对话与折叠技术详情；后续为回调 payload 脱敏查看抽屉。
 
 ## 14. 历史 Mock 数据兼容
 

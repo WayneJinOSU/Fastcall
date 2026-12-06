@@ -89,7 +89,7 @@ class MySQLIntegrationTests(unittest.TestCase):
                 connection.execute(text(f"DROP TRIGGER IF EXISTS {table}_no_update"))
                 connection.execute(text(f"DROP TRIGGER IF EXISTS {table}_no_delete"))
             for table in (
-                "call_record", "scheduler_state", "outbound_call_analysis", "call_analysis",
+                "call_transcript", "call_record", "scheduler_state", "outbound_call_analysis", "call_analysis",
                 "sip_trunk_health", "tenant_trunk_grant", "sip_trunk_secret", "sip_trunk",
                 "webhook_delivery", "call_blacklist", "call_event",
                 "outbound_call", "task_contact", "outbound_task",
@@ -992,6 +992,40 @@ class MySQLIntegrationTests(unittest.TestCase):
                     SELECT organization_id, tenant_id FROM {table}
                 """)).first()
                 self.assertEqual(row, ("org_default", "tenant_default"))
+
+    def test_agent_transcript_scope_upgrade_backfills_only_unambiguous_history(self):
+        self._execute_sql_file("deploy/mysql/agent_current_schema.sql")
+        with self.engine.begin() as connection:
+            connection.execute(text("""
+                ALTER TABLE call_transcript
+                DROP INDEX idx_call_transcript_scope,
+                DROP COLUMN organization_id, DROP COLUMN tenant_id,
+                DROP COLUMN claim_generation, DROP COLUMN call_source
+            """))
+            connection.execute(text("""
+                INSERT INTO call_record (
+                    id, call_uuid, call_source, claim_generation, robot_app_id,
+                    organization_id, tenant_id, attribution_status
+                ) VALUES
+                    (1, 'history-mysql', 'fastcall_outbound', 1, 'app_1',
+                     'org_default', 'tenant_default', 'attributed'),
+                    (2, 'history-mysql', 'fastcall_outbound', 2, 'app_1',
+                     'org_default', 'tenant_default', 'attributed')
+            """))
+            connection.execute(text("""
+                INSERT INTO call_transcript (call_uuid, language, messages_json)
+                VALUES ('history-mysql', 'zh', '[{"role":"user","content":"你好"}]')
+            """))
+        self._execute_sql_file("deploy/mysql/agent_transcript_scope_upgrade.sql")
+        with self.engine.begin() as connection:
+            row = connection.execute(text("""
+                SELECT organization_id, tenant_id, claim_generation, call_source
+                FROM call_transcript WHERE call_uuid = 'history-mysql'
+            """)).one()
+        self.assertEqual(row.organization_id, "org_default")
+        self.assertEqual(row.tenant_id, "tenant_default")
+        self.assertIsNone(row.claim_generation)
+        self.assertEqual(row.call_source, "fastcall_outbound")
 
     def test_outbound_task_and_encrypted_contacts_on_mysql(self):
         report = self.apps.validate(self.app["app_id"], 1, self.validator)

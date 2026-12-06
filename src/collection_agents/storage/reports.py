@@ -14,6 +14,9 @@ from collection_agents.storage.db import MysqlClient
 _LATENCY_SAMPLE_LIMIT = 5000
 _DAILY_LATENCY_SAMPLE_LIMIT = 1000
 _MAX_DAILY_DAYS = 92
+_TRANSCRIPT_ROW_LIMIT = 50
+_TRANSCRIPT_MESSAGE_LIMIT = 2000
+_TRANSCRIPT_RESPONSE_BYTES = 2 * 1024 * 1024
 _REPORT_TIMEZONE = ZoneInfo("Asia/Shanghai")
 _SOURCE_EXPRESSION = """
     CASE
@@ -183,6 +186,44 @@ def _safe_technical_config(value):
     }
 
 
+def _message_text(value):
+    if isinstance(value, str):
+        return value
+    if not isinstance(value, list):
+        return ""
+    parts = []
+    for item in value:
+        if isinstance(item, str):
+            parts.append(item)
+        elif isinstance(item, dict) and isinstance(item.get("text"), str):
+            parts.append(item["text"])
+    return "\n".join(part for part in parts if part)
+
+
+def _transcript_messages(value):
+    messages = _json_value(value, [])
+    if not isinstance(messages, list):
+        return []
+    result = []
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") not in {"user", "assistant"}:
+            continue
+        content = _message_text(message.get("content"))
+        if not content:
+            continue
+        timestamp = message.get("timestamp")
+        result.append({
+            "role": message["role"],
+            "content": content,
+            "timestamp": (
+                timestamp
+                if isinstance(timestamp, (int, float)) and not isinstance(timestamp, bool)
+                else None
+            ),
+        })
+    return result
+
+
 class CallReportRepository:
     def __init__(
         self, organization_id=None, tenant_id=None, robot_app_id=None,
@@ -260,6 +301,72 @@ class CallReportRepository:
             "items": [self._list_item(row) for row in page],
             "summary": self._summary(where, params),
             "next_cursor": next_cursor,
+        }
+
+    def list_transcript_messages(self, call_uuid):
+        if not self.organization_id or not self.tenant_id:
+            raise ValueError("Transcript scope is required")
+        rows = MysqlClient.get_many(text("""
+            SELECT t.id, t.messages_json
+            FROM call_transcript AS t
+            WHERE t.call_uuid = :call_uuid
+              AND t.organization_id = :scope_organization_id
+              AND t.tenant_id = :scope_tenant_id
+              AND t.call_source = 'fastcall_outbound'
+              AND EXISTS (
+                  SELECT 1 FROM call_record AS r
+                  WHERE r.call_uuid = t.call_uuid
+                    AND r.organization_id = :scope_organization_id
+                    AND r.tenant_id = :scope_tenant_id
+                    AND r.attribution_status = 'attributed'
+                    AND r.call_source = 'fastcall_outbound'
+                    AND r.claim_generation IS NOT NULL
+              )
+            ORDER BY t.created_at ASC, t.id ASC
+            LIMIT :limit
+        """), {
+            "call_uuid": call_uuid,
+            "scope_organization_id": self.organization_id,
+            "scope_tenant_id": self.tenant_id,
+            "limit": _TRANSCRIPT_ROW_LIMIT + 1,
+        })
+        messages = []
+        response_bytes = 0
+        truncated = len(rows) > _TRANSCRIPT_ROW_LIMIT
+        limit_reached = False
+        processed_rows = 0
+        for row in rows[:_TRANSCRIPT_ROW_LIMIT]:
+            processed_rows += 1
+            for message in _transcript_messages(row.get("messages_json")):
+                if len(messages) >= _TRANSCRIPT_MESSAGE_LIMIT:
+                    truncated = True
+                    limit_reached = True
+                    break
+                envelope_bytes = len(json.dumps({
+                    "call_uuid": call_uuid,
+                    "messages": [],
+                    "transcript_count": processed_rows,
+                    "message_count": len(messages) + 1,
+                    "truncated": truncated,
+                }, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) - 2
+                message_bytes = len(json.dumps(
+                    message, ensure_ascii=False, separators=(",", ":")
+                ).encode("utf-8"))
+                comma_bytes = 1 if messages else 0
+                if envelope_bytes + response_bytes + message_bytes + comma_bytes > _TRANSCRIPT_RESPONSE_BYTES:
+                    truncated = True
+                    limit_reached = True
+                    break
+                messages.append(message)
+                response_bytes += message_bytes + comma_bytes
+            if limit_reached:
+                break
+        return {
+            "call_uuid": call_uuid,
+            "messages": messages,
+            "transcript_count": processed_rows,
+            "message_count": len(messages),
+            "truncated": truncated,
         }
 
     def get_record(self, record_id):

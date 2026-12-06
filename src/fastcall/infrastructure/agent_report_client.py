@@ -32,6 +32,12 @@ class AgentReportClient:
     async def list_unassigned(self, filters):
         return await self._get("/internal/v1/unassigned-call-records", params=filters)
 
+    async def list_transcript_messages(self, call_uuid, scope=DEFAULT_TENANT_SCOPE):
+        return await self._get(
+            "/internal/v1/call-transcripts",
+            params=self._scoped({"call_uuid": call_uuid}, scope),
+        )
+
     async def get_record(self, record_id, scope=DEFAULT_TENANT_SCOPE):
         return await self._get(
             f"/internal/v1/call-records/{record_id}", params=self._scoped({}, scope)

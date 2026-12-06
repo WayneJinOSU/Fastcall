@@ -106,6 +106,17 @@ def list_unassigned_call_records(
     )
 
 
+@router.get("/call-transcripts")
+def list_call_transcript_messages(
+    call_uuid: str = Query(..., min_length=1, max_length=128),
+    organization_id: str = Query(..., min_length=1, max_length=40),
+    tenant_id: str = Query(..., min_length=1, max_length=40),
+    _=Depends(_authorize),
+):
+    repository = CallReportRepository(organization_id, tenant_id)
+    return repository.list_transcript_messages(call_uuid)
+
+
 @router.get("/call-records/{record_id}")
 def get_call_record(
     record_id: int, _=Depends(_authorize), repository=Depends(report_repository)

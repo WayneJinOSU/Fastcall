@@ -319,6 +319,7 @@ CREATE TABLE IF NOT EXISTS `outbound_call` (
   KEY `ix_call_tenant_trunk_status` (`tenant_id`,`trunk_id`,`status`,`created_at`),
   KEY `ix_call_trunk_status` (`trunk_id`,`status`,`created_at`),
   KEY `ix_call_tenant_status` (`tenant_id`,`status`,`created_at`),
+  KEY `ix_call_tenant_created_id` (`tenant_id`,`created_at`,`id`),
   CONSTRAINT `outbound_call_ibfk_1` FOREIGN KEY (`task_id`) REFERENCES `outbound_task` (`id`),
   CONSTRAINT `outbound_call_ibfk_2` FOREIGN KEY (`contact_id`) REFERENCES `task_contact` (`id`),
   CONSTRAINT `outbound_call_ibfk_3` FOREIGN KEY (`robot_version_id`) REFERENCES `robot_app_version` (`id`)

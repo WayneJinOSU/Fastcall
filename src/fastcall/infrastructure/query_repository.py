@@ -173,6 +173,59 @@ class SqlAlchemyOutboundQueryRepository:
         ).scalars().all()
         return [_to_record(OutboundCallRecord, model) for model in models]
 
+    def browse_calls(
+        self, *, call_id=None, task_id=None, status=None, result_code=None,
+        start_at=None, end_at=None, after=None, limit=50, tenant_id=None,
+    ):
+        statement = select(OutboundCallModel).join(
+            OutboundTaskModel,
+            OutboundCallModel.task_id == OutboundTaskModel.id,
+        ).where(OutboundTaskModel.origin == "outbound")
+        if tenant_id is not None:
+            statement = statement.where(
+                OutboundCallModel.tenant_id == tenant_id,
+                OutboundTaskModel.tenant_id == tenant_id,
+            )
+        if call_id:
+            statement = statement.where(OutboundCallModel.id == call_id.strip())
+        if task_id:
+            statement = statement.where(OutboundCallModel.task_id == task_id)
+        if status:
+            statement = statement.where(OutboundCallModel.status == status)
+        if result_code:
+            statement = statement.where(OutboundCallModel.result_code == result_code)
+        if start_at:
+            statement = statement.where(OutboundCallModel.created_at >= start_at)
+        if end_at:
+            statement = statement.where(OutboundCallModel.created_at < end_at)
+        if after:
+            created_at, row_id = after
+            statement = statement.where(or_(
+                OutboundCallModel.created_at < created_at,
+                (OutboundCallModel.created_at == created_at) & (OutboundCallModel.id < row_id),
+            ))
+        models = self.session.execute(
+            statement.order_by(
+                OutboundCallModel.created_at.desc(), OutboundCallModel.id.desc()
+            ).limit(limit + 1)
+        ).scalars().all()
+        return [_to_record(OutboundCallRecord, model) for model in models]
+
+    def task_summaries(self, task_ids, tenant_id=None):
+        ids = list(set(task_ids))
+        if not ids:
+            return {}
+        statement = select(
+            OutboundTaskModel.id, OutboundTaskModel.name, OutboundTaskModel.customer_task_id
+        ).where(OutboundTaskModel.id.in_(ids))
+        if tenant_id is not None:
+            statement = statement.where(OutboundTaskModel.tenant_id == tenant_id)
+        rows = self.session.execute(statement).all()
+        return {
+            task_id: {"task_name": name, "customer_task_id": customer_task_id}
+            for task_id, name, customer_task_id in rows
+        }
+
     def call_history_for_contacts(self, contact_ids, tenant_id=None):
         if not contact_ids:
             return {}
