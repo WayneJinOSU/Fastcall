@@ -10,6 +10,7 @@ def _contact_event_payload(result):
     task = result["task"]
     contact = result["contact"]
     call = result["call"]
+    history = result["call_history"]
     return {
         "task_id": task.id,
         "customer_task_id": task.customer_task_id,
@@ -17,10 +18,10 @@ def _contact_event_payload(result):
         "customer_contact_id": contact.customer_contact_id,
         "status": contact.status,
         "result_code": contact.final_result_code,
-        "call_count": result["call_history"]["call_count"],
-        "last_call_id": result["call_history"]["last_call_id"],
+        "call_count": history["call_count"],
+        "last_call_id": history["last_call_id"],
         "result_revision": contact.result_revision,
-        "call_id": call.id,
+        "call_id": call.id if call is not None else history["last_call_id"],
         "finished_at": isoformat(contact.finished_at),
     }
 
@@ -64,6 +65,38 @@ class CompleteTaskUseCase:
         if commit:
             self.uow.commit()
         return task
+
+
+class FailContactUseCase:
+    def __init__(self, uow, clock=utcnow):
+        self.uow = uow
+        self.clock = clock
+
+    def execute(self, contact_id, result_code, failure_code, now=None, commit=True):
+        now = now or self.clock()
+        result = self.uow.results.fail_contact(
+            contact_id, result_code, failure_code, now,
+        )
+        task = result["task"]
+        contact = result["contact"]
+        revision = contact.result_revision
+        history = result["call_history"]
+        enqueue_event(
+            self.uow, task, event_type="contact.completed",
+            event_id=f"contact.completed:{contact.id}:{revision}",
+            aggregate_type="contact", aggregate_id=contact.id,
+            aggregate_revision=revision,
+            contact_id=contact.id, call_id=history["last_call_id"],
+            payload=_contact_event_payload(result), now=now,
+        )
+        completed = CompleteTaskUseCase(self.uow, self.clock).execute(
+            task.id, now=now, commit=False
+        )
+        if completed is not None:
+            result["task"] = completed
+        if commit:
+            self.uow.commit()
+        return result
 
 
 class FinalizeCallUseCase:

@@ -6,8 +6,13 @@ import logging
 
 from fastcall_core.application.dto import new_id, utcnow
 from fastcall_core.application.reservations import ReleaseUnauthorizedReservationUseCase
-from fastcall_core.application.call_results import CompleteTaskUseCase, FinalizeCallUseCase
+from fastcall_core.application.call_results import (
+    CompleteTaskUseCase,
+    FailContactUseCase,
+    FinalizeCallUseCase,
+)
 from fastcall_core.application.outbound_ports import CallEventRecord
+from fastcall_core.domain.errors import RobotConfigError
 from fastcall.application.task_control import CancelTaskUseCase
 
 
@@ -212,7 +217,20 @@ class DialScheduler:
                     uow.commit()
                     continue
                 contact = contacts[0]
-                phone = self._phone(contact)
+                try:
+                    phone = self._phone(contact)
+                except RobotConfigError as error:
+                    if error.code != "DECRYPTION_FAILED":
+                        raise
+                    FailContactUseCase(uow, self.clock).execute(
+                        contact.id, error.code, error.code, now=now, commit=False,
+                    )
+                    uow.commit()
+                    logger.warning(
+                        "Contact marked failed after decryption error task_id=%s contact_id=%s",
+                        task.id, contact.id,
+                    )
+                    continue
                 call_id = new_id("call")
                 reservation = uow.scheduling.reserve_dialable(
                     contact.id,

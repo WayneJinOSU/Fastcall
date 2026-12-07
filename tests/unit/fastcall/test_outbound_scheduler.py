@@ -170,6 +170,68 @@ class SchedulerTests(unittest.TestCase):
 
         asyncio.run(scenario())
 
+    def test_decryption_failure_marks_contact_failed_and_dispatches_next_contact(self):
+        self.uow.session.get(TaskContactModel, "contact_1").phone_ciphertext = b"demo"
+        second = contact_record()
+        second.id = "contact_2"
+        second.customer_contact_id = "customer_2"
+        second.import_seq = 2
+        second.phone_hmac = "b" * 64
+        second.phone_ciphertext = self.codec.encrypt("+15550000002")
+        second.variables_ciphertext = self.codec.encrypt("{}")
+        self.uow.contacts.add(second)
+        self.uow.commit()
+
+        async def scenario():
+            dispatcher = FakeDispatcher()
+            scheduler = self._scheduler(dispatcher)
+            self.assertEqual(await scheduler.scan_once(), [])
+            contact = self.uow.contacts.get("contact_1")
+            self.assertEqual(contact.status, "failed")
+            self.assertEqual(contact.final_result_code, "DECRYPTION_FAILED")
+            self.assertEqual(contact.last_error_code, "DECRYPTION_FAILED")
+            self.assertEqual(contact.result_revision, 1)
+            self.assertEqual(self.uow.tasks.get("task_1").status, "running")
+
+            created = await scheduler.scan_once()
+            self.assertEqual(len(created), 1)
+            self.assertEqual(dispatcher.calls, created)
+            self.assertEqual(self.uow.calls.get(created[0]).contact_id, "contact_2")
+
+        asyncio.run(scenario())
+
+    def test_decryption_failure_completes_task_and_emits_contact_result(self):
+        self.uow.session.get(TaskContactModel, "contact_1").phone_ciphertext = b"demo"
+        self.uow.session.add(WebhookEndpointModel(
+            id="ep_1", tenant_id="tenant_default", url="https://example.test/callback",
+            status="active", created_at=NOW, updated_at=NOW,
+        ))
+        self.uow.commit()
+
+        async def scenario():
+            dispatcher = FakeDispatcher()
+            scheduler = self._scheduler(dispatcher)
+            self.assertEqual(await scheduler.scan_once(), [])
+            self.assertEqual(dispatcher.calls, [])
+            contact = self.uow.contacts.get("contact_1")
+            self.assertEqual(contact.status, "failed")
+            self.assertEqual(contact.finished_at, NOW)
+            self.assertEqual(self.uow.tasks.get("task_1").status, "completed")
+            self.assertEqual(self.uow.session.query(OutboundCallModel).count(), 0)
+            deliveries = self.uow.session.query(WebhookDeliveryModel).all()
+            self.assertEqual({item.event_type for item in deliveries}, {
+                "contact.completed", "task.completed",
+            })
+            completed = next(item for item in deliveries if item.event_type == "contact.completed")
+            self.assertEqual(completed.payload_json["result_code"], "DECRYPTION_FAILED")
+            self.assertEqual(completed.payload_json["call_count"], 0)
+            self.assertIsNone(completed.payload_json["call_id"])
+
+            self.assertEqual(await scheduler.scan_once(), [])
+            self.assertEqual(self.uow.session.query(WebhookDeliveryModel).count(), 2)
+
+        asyncio.run(scenario())
+
     def test_auto_route_selects_matching_healthy_trunk_and_fixes_snapshot(self):
         self._add_route("b")
         self._add_route("a")

@@ -120,6 +120,7 @@ Task 额度模式为 `task/app`：存量任务及显式提交 `max_concurrent_ca
 
 `DialScheduler.scan_once` 每轮按固定顺序执行：恢复过期预留 → 完成扫描 → deadline 处理 → 看门狗 → 正常派发。
 
+- **联系人解密隔离**：单条联系人出现 `DECRYPTION_FAILED` 时，不创建 Call；在同一事务中写入 `failed/DECRYPTION_FAILED`、结果版本和首次终态 `contact.completed`，随后继续其他任务，下一轮可选择同任务的下一联系人。没有其他待处理联系人时同时完成任务；密钥不可用、数据库故障等其他异常仍向上抛出，不伪装为联系人业务失败。
 - **完成扫描**：`SqlAlchemySchedulerRepository.list_completable_tasks` 用 `NOT EXISTS（未完成联系人）` 选出 running 候选任务，幂等调用 `CompleteTaskUseCase`，进入 completed 并产生 `task.completed` webhook。完成判定不再依赖"必须有通话收尾事件"。
 - **deadline（drain + grace）**：`scheduled_end_at` 到期后 `reserve_dialable` 停止新拨号、重试不再产生；在途通话自然结束后由完成扫描收尾。超过 `deadline + 600s` 宽限仍未结束时，调用 `CancelTaskUseCase` 强制终止，`reason=TASK_DEADLINE_EXCEEDED`（写入 `task.cancelled` webhook payload），挂断只写 `call.hangup_requested` 持久化队列，扫描循环不做网络调用。running 与 paused 任务均纳入到期检查。
 - **在途看门狗（两阶段）**：`list_stale_active_calls` 按阶段计时——dialing/ringing 用 `dialing_at/ringing_at`（默认 300s）、answered 用 `answered_at`（600s）、talking 用 `conversation_started_at`（3600s），不统一使用 `created_at`，避免误杀正常通话。超时先写**版本化**挂断事件 `call.hangup_requested:watchdog:{call_id}:{state_version}`（带 `observed_status` 与 `expected_state_version`)；超过 `timeout + 120s` 且**当前版本**的挂断事件已存在时，才允许 `FinalizeCallUseCase` 强制 `failed/WATCHDOG_TIMEOUT`。每批最多 50 条；`checking` 归 Adapter 独占，`unknown` 不自动关闭。

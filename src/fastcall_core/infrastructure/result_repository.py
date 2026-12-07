@@ -143,6 +143,48 @@ class SqlAlchemyCallResultRepository:
             "contact_first_terminal": first_terminal,
         }
 
+    def fail_contact(self, contact_id, result_code, failure_code, now):
+        existing = self.aggregate.contacts.get(contact_id)
+        if existing is None:
+            raise RobotConfigError("TASK_CONTACT_NOT_FOUND", "Task contact not found")
+        task = self.aggregate.tasks.get_for_update(existing.task_id)
+        contact = self.aggregate.contacts.get_for_update(contact_id)
+        if task is None or contact is None:
+            raise RobotConfigError("TASK_CONTACT_NOT_FOUND", "Task contact not found")
+        if contact.active_call_id is not None:
+            raise RobotConfigError("CONTACT_HAS_ACTIVE_CALL", "Contact has an active Call")
+        validate_contact_transition(contact.status, ContactStatus.FAILED)
+        contact_values = {
+            "status": ContactStatus.FAILED.value,
+            "active_call_id": None,
+            "next_call_at": None,
+            "final_result_code": result_code,
+            "last_error_code": failure_code,
+            "result_revision": contact.result_revision + 1,
+            "finished_at": contact.finished_at or now,
+            "updated_at": now,
+        }
+        if contact.status == ContactStatus.PENDING_FAILOVER.value:
+            contact_values["pending_failover_from_call_id"] = None
+        _compare_and_set(
+            self.session,
+            TaskContactModel,
+            contact.id,
+            contact.state_version,
+            contact_values,
+            (
+                TaskContactModel.status == contact.status,
+                TaskContactModel.active_call_id.is_(None),
+            ),
+        )
+        self.session.flush()
+        return {
+            "task": self.aggregate.tasks.get(task.id),
+            "contact": self.aggregate.contacts.get(contact.id),
+            "call": None,
+            "call_history": self.call_history(contact.id),
+        }
+
     def call_history(self, contact_id):
         count = self.session.execute(
             select(func.count(OutboundCallModel.id)).where(

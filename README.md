@@ -40,9 +40,9 @@
 |---|---|
 | ![全局账号](docs/images/console-user-transfer.png) | ![回调投递](docs/images/console-task-webhooks.png) |
 
-| 一次性密钥弹窗 | 线路编辑（高级选项） |
+| 快捷命令面板 | 线路编辑（高级选项） |
 |---|---|
-| ![密钥弹窗](docs/images/console-callback-secret.png) | ![线路编辑](docs/images/console-trunk-edit.png) |
+| ![快捷命令面板](docs/images/console-command.png) | ![线路编辑](docs/images/console-trunk-edit.png) |
 
 ## 解决什么问题
 
