@@ -52,6 +52,10 @@ class AdapterHealthTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             settings(sip_enabled=False).validate()
 
+    def test_negative_echo_cancellation_tail_is_invalid(self):
+        with self.assertRaisesRegex(RuntimeError, "ECHO_CANCEL_TAIL_SAMPLES"):
+            settings(freeswitch_echo_cancel_tail_samples=-1).validate()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -68,6 +68,7 @@ async def run_adapter():
         dial_mode=settings.freeswitch_dial_mode,
         media_token=settings.media_token,
         production=settings.app_env == "prod",
+        echo_cancel_tail_samples=settings.freeswitch_echo_cancel_tail_samples,
     )
     dispatcher = DispatchService(
         uow_factory, gateway, codec, hmac_keys,

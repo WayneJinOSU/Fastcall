@@ -186,6 +186,8 @@ send_silence_when_idle=-1
 6. ready ACK 后先发送 `answer`，再发送预缓冲和实时 PCM。
 7. 向模块发送二进制音频前发送 `{"type":"rawAudio","data":{"sampleRate":8000}}`。
 
+媒体启动在 `uuid_audio_stream` 前执行 `uuid_preprocess {channel_uuid} r_echo_cancel={tail}`，由 FreeSWITCH SpeexDSP 清洗电话到 Agent 的 read 音频，并以 write 音频为参考。`FREESWITCH_ECHO_CANCEL_TAIL_SAMPLES` 默认 `1600`（8kHz 下 200ms），设为 `0` 可关闭；初始化失败会终止本次媒体启动，不静默回退到未消回声状态。该处理逐帧占用 FreeSWITCH CPU，不新增 Adapter PCM 队列或 Pipecat 缓冲；不同手机、运营商下的回声抑制、双人同时讲话和并发 CPU 开销仍需真实 PSTN 验收。
+
 FreeSWITCH 负责 SIP codec 转码；模块与 Agent 内部处理其他采样率。Adapter 按字节流重组 320B 帧，不依赖 WebSocket 消息边界。
 
 接听后 Adapter 通过 `uuid_record` 将通话 WAV 保存为 `/var/log/freeswitch/fastcall-{call_id}.wav`，使用现有 `freeswitch-logs` 卷持久化；镜像安装并加载 `mod_sndfile`，通道结束时由 FreeSWITCH 自动停止录音。通道标识沿用实际 `origination_uuid`（可为 `origin_<32位hex>`），不得按 RFC UUID 外形误拒绝。录音启动失败仅记录 warning，不阻断 Agent 或通话。当前不提供 Console 播放、下载或录音生命周期管理。

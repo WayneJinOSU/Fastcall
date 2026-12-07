@@ -91,7 +91,7 @@ class ESLConnection:
 class FreeSwitchESL:
     def __init__(
         self, host, port, password, gateway, media_ws_url, dial_mode="gateway",
-        media_token="", sip_register=True, production=False,
+        media_token="", sip_register=True, production=False, echo_cancel_tail_samples=1600,
     ):
         self.commands = ESLConnection(host, port, password)
         self.gateway = gateway
@@ -100,6 +100,7 @@ class FreeSwitchESL:
         self.media_token = media_token
         self.sip_register = sip_register
         self.production = production
+        self.echo_cancel_tail_samples = echo_cancel_tail_samples
 
     async def health_check(self, capability=None):
         response = await self.commands.command("api status")
@@ -251,6 +252,13 @@ class FreeSwitchESL:
         )
         if not header_response.get("Reply-Text", "").startswith("+OK"):
             raise ESLError("Unable to set FreeSWITCH media authentication")
+        if self.echo_cancel_tail_samples > 0:
+            echo_response = await self.commands.command(
+                f"api uuid_preprocess {channel_uuid} "
+                f"r_echo_cancel={self.echo_cancel_tail_samples}"
+            )
+            if not echo_response.get("Reply-Text", "").startswith("+OK"):
+                raise ESLError("Unable to enable FreeSWITCH echo cancellation")
         metadata = json.dumps({
             "call_id": call_id,
             "claim_generation": claim_generation,

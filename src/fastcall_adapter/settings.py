@@ -28,6 +28,7 @@ class Settings:
     agent_token: str = ""
     media_token: str = ""
     freeswitch_dial_mode: str = "gateway"
+    freeswitch_echo_cancel_tail_samples: int = 1600
     sip_enabled: bool = True
 
     @classmethod
@@ -49,6 +50,9 @@ class Settings:
             agent_token=os.getenv("FASTCALL_AGENT_TOKEN", "").strip(),
             media_token=os.getenv("FASTCALL_MEDIA_TOKEN", "").strip(),
             freeswitch_dial_mode=os.getenv("FREESWITCH_DIAL_MODE", "gateway").strip(),
+            freeswitch_echo_cancel_tail_samples=int(
+                os.getenv("FREESWITCH_ECHO_CANCEL_TAIL_SAMPLES", "1600")
+            ),
             sip_enabled=_env_bool("FASTCALL_SIP_ENABLED", True),
         )
 
@@ -64,6 +68,8 @@ class Settings:
             raise RuntimeError("All Fast-Call Adapter API tokens must be different")
         if not self.sip_enabled:
             raise RuntimeError("SIP must be enabled")
+        if self.freeswitch_echo_cancel_tail_samples < 0:
+            raise RuntimeError("FREESWITCH_ECHO_CANCEL_TAIL_SAMPLES must be non-negative")
         if self.app_env == "prod" and self.freeswitch_dial_mode != "gateway":
             raise RuntimeError("FREESWITCH_DIAL_MODE must be gateway when APP_ENV=prod")
 

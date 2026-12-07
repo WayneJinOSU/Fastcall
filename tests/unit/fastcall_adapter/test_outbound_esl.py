@@ -51,13 +51,52 @@ class FreeSwitchESLTests(unittest.TestCase):
         commands = FakeCommands()
         gateway.commands = commands
         asyncio.run(gateway.start_media("channel-1", "call-1", 1))
-        self.assertEqual(len(commands.calls), 2)
+        self.assertEqual(len(commands.calls), 3)
         self.assertIn(
             'STREAM_EXTRA_HEADERS {"Authorization":"Bearer media-secret"}',
             commands.calls[0],
         )
-        self.assertIn("/internal/media/call-1 ", commands.calls[1])
-        self.assertNotIn("token=", commands.calls[1])
+        self.assertEqual(
+            "api uuid_preprocess channel-1 r_echo_cancel=1600",
+            commands.calls[1],
+        )
+        self.assertIn("/internal/media/call-1 ", commands.calls[2])
+        self.assertNotIn("token=", commands.calls[2])
+
+    def test_media_echo_cancellation_can_be_disabled(self):
+        gateway = FreeSwitchESL(
+            "localhost", 8021, "secret", "carrier", "ws://adapter/internal/media",
+            media_token="media-secret", echo_cancel_tail_samples=0,
+        )
+        commands = FakeCommands()
+        gateway.commands = commands
+
+        asyncio.run(gateway.start_media("channel-1", "call-1", 1))
+
+        self.assertEqual(len(commands.calls), 2)
+        self.assertNotIn("uuid_preprocess", commands.calls[0])
+        self.assertNotIn("uuid_preprocess", commands.calls[1])
+
+    def test_media_fails_when_echo_cancellation_cannot_start(self):
+        gateway = FreeSwitchESL(
+            "localhost", 8021, "secret", "carrier", "ws://adapter/internal/media",
+            media_token="media-secret",
+        )
+        commands = FakeCommands()
+
+        async def command(value):
+            commands.calls.append(value)
+            if "uuid_preprocess" in value:
+                return {"Reply-Text": "-ERR unsupported"}
+            return {"Reply-Text": "+OK"}
+
+        commands.command = command
+        gateway.commands = commands
+
+        with self.assertRaisesRegex(ESLError, "Unable to enable FreeSWITCH echo cancellation"):
+            asyncio.run(gateway.start_media("channel-1", "call-1", 1))
+        self.assertEqual(len(commands.calls), 2)
+        self.assertNotIn("uuid_audio_stream", commands.calls[-1])
 
     def test_api_response_body_is_normalized(self):
         connection = ESLConnection("localhost", 8021, "secret")
