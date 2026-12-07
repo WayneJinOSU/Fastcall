@@ -52,6 +52,13 @@ describe('CallListPage', () => {
     expect(screen.getByRole('link', { name: 'call_1' })).toBeInTheDocument();
   });
 
+  it('keeps the full long call id available as a tooltip', async () => {
+    const longCallId = 'call_ae3e4b52129449b182ca08e81398a71';
+    vi.mocked(listCalls).mockResolvedValue({ items: [{ ...call, call_id: longCallId }] as any, next_cursor: null });
+    render(<MemoryRouter initialEntries={['/calls']}><CallListPage /></MemoryRouter>);
+    expect(await screen.findByRole('link', { name: longCallId })).toHaveAttribute('title', longCallId);
+  });
+
   it('uses server-side task search and submits the selected task', async () => {
     vi.mocked(listTasks).mockResolvedValue({ items: [{
       task_id: 'task_1', customer_task_id: 'customer-1', name: '账务提醒',
