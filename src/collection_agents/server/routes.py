@@ -16,7 +16,8 @@ import os
 import traceback
 
 from fastapi import FastAPI, WebSocket
-from starlette.responses import HTMLResponse
+from sqlalchemy import text
+from starlette.responses import HTMLResponse, JSONResponse
 
 from collection_agents.bots.copilot import run_copilot_bot
 from collection_agents.bots.realtime import run_realtime_bot
@@ -26,6 +27,7 @@ from collection_agents.infra.paths import PROJECT_ROOT
 from collection_agents.server.report_routes import router as report_router
 from collection_agents.session_lifecycle import SessionLifecycle
 from collection_agents.session_registry import SessionSlotError, SessionSlotRegistry
+from collection_agents.storage.db import DBClient
 
 _TWIML_PATH = PROJECT_ROOT / "templates" / "streams.xml"
 
@@ -93,6 +95,23 @@ def register_routes(app: FastAPI):
 
     @app.get("/state/up")
     async def state_up():
+        return {"code": 200, "data": {}, "msg": "success"}
+
+    @app.get("/state/ready")
+    async def state_ready():
+        try:
+            result = await asyncio.wait_for(
+                asyncio.to_thread(DBClient.get_one, text("SELECT 1 AS alive")),
+                timeout=2,
+            )
+            if not result or result.get("alive") != 1:
+                raise RuntimeError("Database readiness check returned an invalid result")
+        except Exception as exc:
+            logging.warning("Database readiness check failed: %s", type(exc).__name__)
+            return JSONResponse(
+                status_code=503,
+                content={"code": 503, "data": {}, "msg": "database unavailable"},
+            )
         return {"code": 200, "data": {}, "msg": "success"}
 
     @app.websocket("/ws-v2")

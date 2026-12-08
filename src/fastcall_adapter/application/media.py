@@ -40,8 +40,6 @@ class AdapterMediaRuntime:
         self.clock = clock
         self._pending = {}
         self._ready_futures = {}
-        self._recovery_attempts = {}
-        self._recovery_tasks = set()
         self._starting = set()
         self._lock = asyncio.Lock()
 
@@ -70,27 +68,34 @@ class AdapterMediaRuntime:
         action = event.get("event", "").removeprefix("session.")
         if action not in ("attached", "ready", "failed", "completed"):
             return
-        uow = self.uow_factory()
-        try:
-            occurred = datetime.datetime.fromisoformat(event["occurred_at"].replace("Z", "+00:00"))
-            occurred = occurred.astimezone(datetime.timezone.utc).replace(tzinfo=None)
-            AgentSessionUseCase(uow, self.secret_codec, self.clock).handle(
-                call_id, action, event["claim_generation"], event["agent_version"],
-                occurred, event["event_id"], event.get("detail"),
+        occurred = datetime.datetime.fromisoformat(event["occurred_at"].replace("Z", "+00:00"))
+        occurred = occurred.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+        if action == "failed":
+            result = await self.fail_session(
+                call_id, event["claim_generation"], event["agent_version"], occurred,
+                event["event_id"], event.get("detail"),
             )
-            pending = self._pending.get(call_id)
-            await pending.agent_ws.send(json.dumps({
-                "event": "ack", "event_id": event["event_id"]
-            }))
-            if action == "ready":
-                pending.ready_received = True
-                self._recovery_attempts.pop(call_id, None)
-                if pending.bridge is not None:
-                    await pending.bridge.mark_ready()
-            if action in ("failed", "completed"):
-                await self._hangup(call_id, 480)
-        finally:
-            uow.close()
+        else:
+            uow = self.uow_factory()
+            try:
+                result = AgentSessionUseCase(uow, self.secret_codec, self.clock).handle(
+                    call_id, action, event["claim_generation"], event["agent_version"],
+                    occurred, event["event_id"], event.get("detail"),
+                )
+            finally:
+                uow.close()
+        pending = self._pending.get(call_id)
+        await pending.agent_ws.send(json.dumps({
+            "event": "ack", "event_id": event["event_id"]
+        }))
+        if result["ack"] in ("terminal_duplicate", "failure_pending"):
+            return
+        if action == "ready":
+            pending.ready_received = True
+            if pending.bridge is not None:
+                await pending.bridge.mark_ready()
+        if action == "completed":
+            await self._hangup(call_id, 480)
 
     async def _hangup(self, call_id, code):
         uow = self.uow_factory()
@@ -101,27 +106,69 @@ class AdapterMediaRuntime:
         finally:
             uow.close()
 
-    async def run_call(self, call_id, recover=False):
+    async def fail_session(
+        self, call_id, generation, agent_version, occurred_at, event_id, detail=None
+    ):
+        uow = self.uow_factory()
+        try:
+            result = AgentSessionUseCase(uow, self.secret_codec, self.clock).prepare_failed(
+                call_id, generation, agent_version, occurred_at, event_id, detail
+            )
+        finally:
+            uow.close()
+        if result["ack"] != "prepared":
+            return result
+        await self._stop_and_finalize(
+            call_id, generation, "AI_PROVIDER_FAILED",
+            (detail or {}).get("message"), "AGENT_SESSION_FAILED",
+        )
+        return {"event_id": event_id, "ack": "processed"}
+
+    async def ensure_call_channel_stopped(self, call_id):
+        uow = self.uow_factory()
+        try:
+            call = uow.calls.get(call_id)
+            channel_uuid = call.freeswitch_uuid if call else None
+        finally:
+            uow.close()
+        if not channel_uuid:
+            return
+        if not await self.gateway.channel_exists(channel_uuid):
+            return
+        await self.gateway.kill_channel(channel_uuid, "NORMAL_CLEARING")
+        deadline = asyncio.get_running_loop().time() + 5
+        while await self.gateway.channel_exists(channel_uuid):
+            if asyncio.get_running_loop().time() >= deadline:
+                raise RuntimeError("FreeSWITCH channel is still active after hangup")
+            await asyncio.sleep(0.1)
+
+    async def run_call(self, call_id):
         async with self._lock:
             if call_id in self._starting or call_id in self._pending:
                 return
             self._starting.add(call_id)
+        claim_uow = self.uow_factory()
         try:
-            claim_uow = self.uow_factory()
-            try:
-                claim = AgentSessionUseCase(claim_uow, self.secret_codec, self.clock).claim(
-                    call_id, recover=recover
-                )
-            finally:
-                claim_uow.close()
-            generation = claim["claim_generation"]
+            claim = AgentSessionUseCase(claim_uow, self.secret_codec, self.clock).claim(call_id)
+        except Exception:
+            claim_uow.close()
+            async with self._lock:
+                self._starting.discard(call_id)
+            raise
+        else:
+            claim_uow.close()
+        generation = claim["claim_generation"]
+        try:
             agent_ws = await websockets.connect(
                 self.agent_ws_url,
                 additional_headers={"Authorization": f"Bearer {self.agent_token}"},
             )
-        except Exception:
-            async with self._lock:
-                self._starting.discard(call_id)
+        except Exception as error:
+            try:
+                await self._fail_call(call_id, generation, "MEDIA_CONNECTION_TIMEOUT", str(error))
+            finally:
+                async with self._lock:
+                    self._starting.discard(call_id)
             raise
         pending = _PendingMedia(generation, agent_ws)
         future = asyncio.get_running_loop().create_future()
@@ -151,13 +198,6 @@ class AdapterMediaRuntime:
             if active:
                 raise RuntimeError("Media bridge closed before the Call reached a terminal state")
         except websockets.exceptions.ConnectionClosed:
-            uow = self.uow_factory()
-            try:
-                call = uow.calls.get(call_id)
-                if call and call.session_ready_at is None:
-                    return
-            finally:
-                uow.close()
             await self._fail_call(call_id, generation, "AI_PROVIDER_FAILED", "Agent disconnected")
         except Exception as error:
             result_code = (
@@ -184,7 +224,10 @@ class AdapterMediaRuntime:
                 self._ready_futures.pop(call_id, None)
                 self._starting.discard(call_id)
 
-    async def _fail_call(self, call_id, generation, result_code, message):
+    async def _stop_and_finalize(
+        self, call_id, generation, result_code, message, termination_reason
+    ):
+        await self.ensure_call_channel_stopped(call_id)
         uow = self.uow_factory()
         try:
             call = uow.calls.get(call_id)
@@ -192,32 +235,65 @@ class AdapterMediaRuntime:
                 FinalizeCallUseCase(uow, self.clock).execute(
                     call_id, "failed", result_code, "failed",
                     generation=generation, failure_code=result_code,
-                    failure_message=message, termination_reason="ADAPTER_MEDIA_FAILED",
-                    session_failed=True,
+                    failure_message=message, termination_reason=termination_reason,
+                    session_failed=True, allow_retry=True,
                 )
-            if call and call.freeswitch_uuid:
-                await self.gateway.kill_channel(call.freeswitch_uuid, "NORMAL_CLEARING")
         finally:
             uow.close()
 
-    async def recover_sessions(self, max_attempts=3):
+    async def _fail_call(self, call_id, generation, result_code, message):
         uow = self.uow_factory()
         try:
-            calls = uow.dispatch.list_recoverable_sessions()
+            call = uow.calls.get(call_id)
+            if not call or call.status in ("succeeded", "failed", "cancelled", "unknown"):
+                return
+            uow.sessions.mark_failure_pending(
+                call_id, generation, result_code, message, "ADAPTER_MEDIA_FAILED"
+            )
+            uow.commit()
+        except Exception:
+            uow.rollback()
+            raise
+        finally:
+            uow.close()
+        await self._stop_and_finalize(
+            call_id, generation, result_code, message, "ADAPTER_MEDIA_FAILED"
+        )
+
+    async def fail_unready_sessions(self, current_boot_id):
+        uow = self.uow_factory()
+        try:
+            calls = uow.dispatch.list_unready_sessions(current_boot_id)
+        finally:
+            uow.close()
+        for call in calls:
+            try:
+                await self._fail_call(
+                    call.id, call.claim_generation, "AI_PROVIDER_FAILED",
+                    "Adapter restarted before the Agent Session became ready",
+                )
+            except Exception as error:
+                logger.error(
+                    "Unready Session cleanup failed call_id=%s error=%s",
+                    call.id, type(error).__name__,
+                )
+
+    async def reconcile_pending_failures(self):
+        uow = self.uow_factory()
+        try:
+            calls = uow.dispatch.list_pending_media_failures()
         finally:
             uow.close()
         for call in calls:
             if call.id in self._pending or call.id in self._starting:
                 continue
-            attempts = self._recovery_attempts.get(call.id, 0)
-            if attempts >= max_attempts:
-                await self._fail_call(
-                    call.id, call.claim_generation, "AI_PROVIDER_FAILED",
-                    "Agent pre-ready recovery attempts exhausted",
+            try:
+                await self._stop_and_finalize(
+                    call.id, call.claim_generation, call.failure_code,
+                    call.failure_message, call.termination_reason,
                 )
-                self._recovery_attempts.pop(call.id, None)
-                continue
-            self._recovery_attempts[call.id] = attempts + 1
-            task = asyncio.create_task(self.run_call(call.id, recover=True))
-            self._recovery_tasks.add(task)
-            task.add_done_callback(self._recovery_tasks.discard)
+            except Exception as error:
+                logger.error(
+                    "Pending media failure reconciliation failed call_id=%s error=%s",
+                    call.id, type(error).__name__,
+                )

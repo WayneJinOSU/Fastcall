@@ -8,11 +8,26 @@ WORKDIR /app
 COPY requirements.txt README.md ./
 
 # Install dependencies using pip
-RUN pip install --no-cache-dir --upgrade pip setuptools wheel && \
-    pip install --no-cache-dir -r requirements.txt
+ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+RUN pip install --no-cache-dir --index-url "${PIP_INDEX_URL}" --upgrade pip setuptools wheel && \
+    pip install --no-cache-dir --index-url "${PIP_INDEX_URL}" -r requirements.txt
 
 # Preinstall NLTK sentence tokenizer data required by the TTS text aggregator
-RUN python -m nltk.downloader punkt_tab
+RUN python - <<'PY'
+import time
+import nltk
+
+for attempt in range(1, 4):
+    try:
+        if nltk.download("punkt_tab", quiet=True, raise_on_error=True):
+            break
+    except Exception as exc:
+        print(f"NLTK download attempt {attempt} failed: {type(exc).__name__}")
+    if attempt < 3:
+        time.sleep(attempt * 2)
+else:
+    raise RuntimeError("Unable to download NLTK punkt_tab after 3 attempts")
+PY
 
 # Copy only the Agent runtime and its resources into the container
 COPY main.py ./main.py

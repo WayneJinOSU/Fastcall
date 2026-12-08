@@ -78,12 +78,14 @@ src/fastcall_core/
 
 ### 4.2 Agent Session
 
-`AgentSessionUseCase` 负责 Claim、recover、attached、ready、failed 和 completed：
+`AgentSessionUseCase` 负责一次性 Claim、attached、ready、failed 和 completed：
 
-- Claim 校验当前 Call、活动关系、代际、失败历史和固定配置哈希。
+- Claim 校验当前 Call、活动关系、失败历史和固定配置哈希；已有非零代际时拒绝第二次 Claim。
 - attached/ready 持久化后才返回 ACK。
+- 新 Call 的 `claim_generation` 固定为 1，不提供 pre-ready recover；历史记录仍保留原代际用于读取和幂等。
 - ready 前失败可收敛 Call；ready 后仅当前代际可改变状态。
-- 电话已先终态时，Agent completed 仍可保存分析并幂等 ACK，不重复转换。
+- `prepare_failed` 先校验 canonical event、当前代际和活动关系，记录事件并持久化技术失败待停止意图；通道停止后由 Adapter 完成终态。失败待停止期间的 attached/ready/completed 不得覆盖该失败。
+- 电话已先终态时，迟到的 attached/ready/failed 只记录并幂等 ACK，不触碰 Contact 或新 Call；Agent completed 仍可保存分析并幂等 ACK，不重复转换。
 
 精确版本读取通过 `pinned_versions` DAO 完成；Robot 管理和发布 DAO 留在 Fast-Call。
 
@@ -198,7 +200,7 @@ reserved → dialing → ringing → answered → talking
 - `task_id/contact_id/call_id` 是内部主键；`customer_task_id/customer_contact_id` 是客户幂等标识。
 - `call_id` 同时用于 dispatch、Agent `callUUID`、Session registry 和 FreeSWITCH `fastcall_call_id`。
 - `origination_uuid` 用于关联早到事件，`freeswitch_uuid` 用于实际媒体和挂断；正常相同但分别保存校验。
-- `adapter_boot_id` 区分 Adapter 启动实例，`claim_generation` 区分同一 Call 的 Agent 代际。
+- `adapter_boot_id` 区分 Adapter 启动实例并清理此前 boot 的未 ready Session；新 Call 的 `claim_generation` 固定为 1，历史值仅用于兼容旧记录和事件。
 - `bgapi` Job-UUID 只用于诊断，不作为业务或通道标识。
 - `call_count` 按 `dial_requested_at IS NOT NULL` 的 Call 数派生；`last_call_id` 取最大 `call_no`，不重复持久化。
 
@@ -214,12 +216,12 @@ reserved → dialing → ringing → answered → talking
 | `ORIGINATE_RESULT_UNKNOWN` | 进入 checking |
 | `CONFIRMED_NOT_DIALED` | 失败，不自动重试 |
 | `CALL_CHECK_TIMEOUT` | `unknown` |
-| `AGENT_READY_TIMEOUT` | 失败，不自动重试 |
-| `MEDIA_CONNECTION_TIMEOUT` | 失败，不自动重试 |
-| `MEDIA_BACKPRESSURE_OVERFLOW` | 失败，不自动重试 |
-| `AI_PROVIDER_FAILED` | 失败，不自动重试 |
+| `AGENT_READY_TIMEOUT` | 终结旧 Call；可按任务配置用新 Call 重试 |
+| `MEDIA_CONNECTION_TIMEOUT` | 终结旧 Call；可按任务配置用新 Call 重试 |
+| `MEDIA_BACKPRESSURE_OVERFLOW` | 终结旧 Call；可按任务配置用新 Call 重试 |
+| `AI_PROVIDER_FAILED` | 终结旧 Call；可按任务配置用新 Call 重试 |
 
-重试使用新 Call，历史不覆盖。`max_retries` 不含首次呼叫，间隔数必须等于重试次数；仅当前结果属于 `retry_on` 且额度未用完时消耗额度。等待容量、健康预检、未授权系统退避、`unknown`、已接听后失败、禁呼、空号和人工修订不占自动重试额度。
+重试使用新 Call 和新 `call_no`，历史不覆盖。`max_retries` 不含首次呼叫，间隔数必须等于重试次数；仅当前结果属于 `retry_on` 且额度未用完时消耗额度。等待容量、健康预检、未授权系统退避、`unknown`、禁呼、空号和人工修订不占自动重试额度；已接听后的 Agent/媒体技术失败只有显式配置对应 `retry_on` 才占额度重试，且旧通道未确认停止前不得释放重试。
 
 ## 9. 数据模型、事件与安全契约
 

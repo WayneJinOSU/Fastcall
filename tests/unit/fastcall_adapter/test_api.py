@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import AsyncMock
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -51,6 +52,29 @@ class AdapterApiTests(unittest.TestCase):
         self.assertEqual(self.client.post(
             event_path, headers={"Authorization": "Bearer adapter-token"}, json=payload,
         ).status_code, 401)
+
+    def test_http_session_failure_uses_media_runtime(self):
+        self.client.app.state.media_runtime = type("Media", (), {
+            "fail_session": AsyncMock(return_value={
+                "event_id": "agent:missing:1:failed", "ack": "processed",
+            }),
+        })()
+        response = self.client.post(
+            "/internal/v1/calls/missing/session-events/failed",
+            headers={"Authorization": "Bearer agent-token"},
+            json={
+                "event_id": "agent:missing:1:failed", "claim_generation": 1,
+                "agent_version": "test", "occurred_at": "2026-01-01T00:00:00Z",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.client.app.state.media_runtime.fail_session.assert_awaited_once()
+
+    def test_session_recovery_route_is_not_registered(self):
+        self.assertEqual(self.client.post(
+            "/internal/v1/calls/call-1/session-claims:recover",
+            headers={"Authorization": "Bearer adapter-token"},
+        ).status_code, 404)
 
     def test_mock_websocket_routes_are_not_registered(self):
         paths = {route.path for route in self.client.app.routes}

@@ -1,5 +1,5 @@
 import os
 from dotenv import load_dotenv
-load_dotenv(override=True)
+load_dotenv()
 
 mode = os.environ.get("APP_ENV", "prod")

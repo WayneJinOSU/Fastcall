@@ -69,7 +69,7 @@ from collection_agents.processors.common.silence import SilenceDetector
 from collection_agents.metrics.collector import CallMetricsCollector, CallMetricsObserver
 from collection_agents.notes.call_notes import persist_call_artifacts
 
-load_dotenv(override=True)
+load_dotenv()
 
 NO_RESPONSE_TIMEOUT_SEC_FLOOR = 24
 NO_RESPONSE_MAX_COUNT_CEILING = 1

@@ -194,7 +194,7 @@ def _build_realtime_session_properties(
 
 print(f"pipecat version: {__version__}")
 
-load_dotenv(override=True)
+load_dotenv()
 
 
 

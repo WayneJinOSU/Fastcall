@@ -431,24 +431,6 @@ def create_stt_service(asr_config, robot_code="", robot_name="", grammar=None):
     return builder(asr_config, robot_code, robot_name, grammar)
 
 
-def resolve_deepgram_shadow_config(asr_config, robot_code):
-    """Build the opt-in Deepgram shadow configuration for a Vosk call."""
-    from collection_agents.services.stt_local import _DEEPGRAM_AVAILABLE
-
-    if not asr_config.get("deepgram_shadow", False) or not _DEEPGRAM_AVAILABLE:
-        return None
-    api_key = os.environ.get("DEEPGRAM_API_KEY")
-    if not api_key:
-        return None
-    locale = asr_config.get("locale", "zh-CN")
-    return {
-        "api_key": api_key,
-        "language": _deepgram_stt_language(locale=locale),
-        "model": asr_config.get("model") or "nova-2",
-        "sample_rate": 8000,
-    }
-
-
 _CARTESIA_LOCALE_MAP = {"fil": "tl"}
 
 

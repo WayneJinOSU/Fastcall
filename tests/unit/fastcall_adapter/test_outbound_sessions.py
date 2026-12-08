@@ -15,6 +15,7 @@ from fastcall_core.infrastructure.outbound_orm import (
     WebhookEndpointModel,
     CallAnalysisModel,
     OutboundCallModel,
+    OutboundTaskModel,
     WebhookDeliveryModel,
 )
 from fastcall_adapter.infrastructure.uow import SqlAlchemyAdapterUnitOfWork
@@ -72,14 +73,15 @@ class AgentSessionTests(unittest.TestCase):
             f"agent:call_1:{generation}:{action}", detail,
         )
 
-    def test_repeated_claim_and_attach_do_not_advance_generation(self):
+    def test_second_claim_is_rejected_and_attach_event_is_idempotent(self):
         first = self.use_case.claim("call_1")
-        second = self.use_case.claim("call_1")
         self.assertEqual(first["claim_generation"], 1)
-        self.assertEqual(second["claim_generation"], 1)
         self.assertEqual(first["start_payload"]["data"]["callee"], "+15550000001")
         self.assertEqual(first["start_payload"]["data"]["variables"], {"user_name": "Alice"})
         self.assertEqual(first["start_payload"]["data"]["config"], valid_config())
+        with self.assertRaises(Exception) as caught:
+            self.use_case.claim("call_1")
+        self.assertEqual(caught.exception.code, "SESSION_ALREADY_CLAIMED")
         self.assertEqual(self._event("attached")["ack"], "processed")
         self.assertEqual(self._event("attached")["ack"], "duplicate")
         self.assertEqual(self.uow.calls.get("call_1").session_state, "attached")
@@ -88,16 +90,12 @@ class AgentSessionTests(unittest.TestCase):
         self.assertEqual(call.status, "talking")
         self.assertIsNotNone(call.session_ready_at)
         with self.assertRaises(Exception):
-            self.use_case.claim("call_1", recover=True)
+            self.use_case.claim("call_1")
 
-    def test_pre_ready_recovery_rejects_stale_ready_and_failed_blocks_recovery(self):
+    def test_pre_ready_failure_is_terminal_and_late_events_are_absorbed(self):
         self.use_case.claim("call_1")
         self._event("attached")
-        recovered = self.use_case.claim("call_1", recover=True)
-        self.assertEqual(recovered["claim_generation"], 2)
-        with self.assertRaises(Exception):
-            self._event("ready", generation=1)
-        self._event("failed", generation=1, detail={"message": "provider unavailable"})
+        self._event("failed", detail={"message": "provider unavailable"})
         call = self.uow.calls.get("call_1")
         contact = self.uow.contacts.get("contact_1")
         self.assertEqual(call.status, "failed")
@@ -107,23 +105,33 @@ class AgentSessionTests(unittest.TestCase):
         self.assertEqual(contact.result_revision, 1)
         self.assertEqual(self.uow.session.query(WebhookDeliveryModel).count(), 2)
         with self.assertRaises(Exception):
-            self.use_case.claim("call_1", recover=True)
+            self.use_case.claim("call_1")
         self.assertEqual(self._event(
-            "failed", generation=1, detail={"message": "provider unavailable"}
+            "failed", detail={"message": "provider unavailable"}
         )["ack"], "duplicate")
+        self.assertEqual(self._event("ready")["ack"], "terminal_duplicate")
+        self.assertEqual(self.uow.calls.get("call_1").status, "failed")
 
-    def test_ready_rejects_old_generation_and_post_ready_failed_requires_current(self):
+    def test_post_ready_failed_requires_current_generation(self):
         self.use_case.claim("call_1")
         self._event("attached")
-        self.use_case.claim("call_1", recover=True)
+        self._event("ready")
         with self.assertRaises(Exception):
-            self._event("ready", generation=1)
-        self._event("attached", generation=2)
-        self._event("ready", generation=2)
-        with self.assertRaises(Exception):
-            self._event("failed", generation=1)
-        self._event("failed", generation=2)
+            self._event("failed", generation=2)
+        self._event("failed")
         self.assertEqual(self.uow.calls.get("call_1").result_code, "AI_PROVIDER_FAILED")
+
+    def test_completion_cannot_overwrite_pending_failure(self):
+        self.use_case.claim("call_1")
+        self._event("attached")
+        self._event("ready")
+        self.use_case.prepare_failed(
+            "call_1", 1, "agent-test", NOW, "agent:call_1:1:failed", {},
+        )
+        result = self._event("completed")
+        self.assertEqual(result["ack"], "failure_pending")
+        self.assertEqual(self.uow.calls.get("call_1").status, "talking")
+        self.assertEqual(self.uow.calls.get("call_1").failure_code, "AI_PROVIDER_FAILED")
 
     def test_voicemail_completion_is_success_and_not_human(self):
         self.use_case.claim("call_1")
@@ -158,16 +166,147 @@ class AgentSessionTests(unittest.TestCase):
             self.uow.session.query(CallAnalysisModel).one().business_result, "PROMISED"
         )
 
-    def test_pre_ready_recovery_uses_new_generation(self):
+    def test_previous_boot_unready_session_is_failed_not_recovered(self):
         async def scenario():
             self.use_case.claim("call_1")
             runtime = AdapterMediaRuntime(lambda: self.uow, self.codec, None, "ws://unused", "token")
             with patch.object(runtime, "run_call", new_callable=AsyncMock) as run_call:
-                await runtime.recover_sessions()
-                await asyncio.sleep(0)
-                run_call.assert_called_once_with("call_1", recover=True)
+                await runtime.fail_unready_sessions("current-boot")
+                run_call.assert_not_called()
+            self.assertEqual(self.uow.calls.get("call_1").status, "failed")
+            self.assertEqual(self.uow.contacts.get("contact_1").active_call_id, None)
 
         asyncio.run(scenario())
+
+    def test_connect_failure_finalizes_call_and_uses_retry_policy(self):
+        async def scenario():
+            self.uow.session.get(OutboundTaskModel, "task_1").retry_policy_json = {
+                "max_retries": 1, "retry_intervals_sec": [60],
+                "retry_on": ["MEDIA_CONNECTION_TIMEOUT"],
+            }
+            self.uow.commit()
+            runtime = AdapterMediaRuntime(lambda: self.uow, self.codec, None, "ws://unused", "token")
+            with patch(
+                "fastcall_adapter.application.media.websockets.connect",
+                new_callable=AsyncMock, side_effect=ConnectionError("unavailable"),
+            ):
+                with self.assertRaises(ConnectionError):
+                    await runtime.run_call("call_1")
+            self.assertEqual(self.uow.calls.get("call_1").status, "failed")
+            self.assertEqual(self.uow.calls.get("call_1").claim_generation, 1)
+            contact = self.uow.contacts.get("contact_1")
+            self.assertEqual(contact.status, "waiting_retry")
+            self.assertEqual(contact.retry_count, 1)
+            self.assertEqual(self._event("ready")["ack"], "terminal_duplicate")
+
+        asyncio.run(scenario())
+
+    def test_duplicate_run_call_does_not_kill_existing_session(self):
+        async def scenario():
+            self.use_case.claim("call_1")
+            runtime = AdapterMediaRuntime(lambda: self.uow, self.codec, None, "ws://unused", "token")
+            with patch(
+                "fastcall_adapter.application.media.websockets.connect",
+                new_callable=AsyncMock,
+            ) as connect:
+                with self.assertRaises(Exception) as caught:
+                    await runtime.run_call("call_1")
+            self.assertEqual(caught.exception.code, "SESSION_ALREADY_CLAIMED")
+            connect.assert_not_called()
+            self.assertEqual(self.uow.calls.get("call_1").status, "answered")
+
+        asyncio.run(scenario())
+
+    def test_pre_ready_disconnect_finalizes_instead_of_recovering(self):
+        async def scenario():
+            import websockets
+
+            agent_ws = AsyncMock()
+            agent_ws.recv.side_effect = websockets.exceptions.ConnectionClosedOK(None, None)
+            runtime = AdapterMediaRuntime(lambda: self.uow, self.codec, None, "ws://unused", "token")
+            with patch(
+                "fastcall_adapter.application.media.websockets.connect",
+                new_callable=AsyncMock, return_value=agent_ws,
+            ):
+                await runtime.run_call("call_1")
+            self.assertEqual(self.uow.calls.get("call_1").status, "failed")
+            self.assertEqual(self.uow.calls.get("call_1").claim_generation, 1)
+
+        asyncio.run(scenario())
+
+    def test_retry_is_not_released_while_old_channel_is_active(self):
+        async def scenario():
+            self.use_case.claim("call_1")
+            self.uow.session.get(OutboundTaskModel, "task_1").retry_policy_json = {
+                "max_retries": 1, "retry_intervals_sec": [60],
+                "retry_on": ["AI_PROVIDER_FAILED"],
+            }
+            call = self.uow.session.get(OutboundCallModel, "call_1")
+            call.freeswitch_uuid = "fs-channel-1"
+            self.uow.commit()
+            gateway = AsyncMock()
+            gateway.channel_exists.return_value = True
+            gateway.kill_channel.side_effect = RuntimeError("ESL unavailable")
+            runtime = AdapterMediaRuntime(lambda: self.uow, self.codec, gateway, "ws://unused", "token")
+            with self.assertRaisesRegex(RuntimeError, "ESL unavailable"):
+                await runtime._fail_call("call_1", 1, "AI_PROVIDER_FAILED", "failed")
+            self.assertEqual(self.uow.calls.get("call_1").status, "answered")
+            self.assertEqual(self.uow.calls.get("call_1").failure_code, "AI_PROVIDER_FAILED")
+            self.assertEqual(self.uow.contacts.get("contact_1").status, "calling")
+            self.assertEqual(self.uow.contacts.get("contact_1").retry_count, 0)
+            gateway.kill_channel.side_effect = None
+            gateway.channel_exists.return_value = False
+            await runtime.reconcile_pending_failures()
+            self.assertEqual(self.uow.calls.get("call_1").status, "failed")
+            self.assertEqual(self.uow.contacts.get("contact_1").status, "waiting_retry")
+            self.assertEqual(self.uow.contacts.get("contact_1").retry_count, 1)
+
+        asyncio.run(scenario())
+
+    def test_invalid_failure_event_does_not_stop_healthy_channel(self):
+        async def scenario():
+            self.use_case.claim("call_1")
+            gateway = AsyncMock()
+            runtime = AdapterMediaRuntime(lambda: self.uow, self.codec, gateway, "ws://unused", "token")
+            with self.assertRaises(Exception) as caught:
+                await runtime.fail_session(
+                    "call_1", 2, "agent-test", NOW, "agent:call_1:2:failed", {},
+                )
+            self.assertEqual(caught.exception.code, "STALE_CLAIM_GENERATION")
+            gateway.channel_exists.assert_not_called()
+            gateway.kill_channel.assert_not_called()
+            self.assertEqual(self.uow.calls.get("call_1").status, "answered")
+
+        asyncio.run(scenario())
+
+    def test_hangup_events_preserve_pending_failure_and_wait_for_destroy(self):
+        self.use_case.claim("call_1")
+        self.uow.session.get(OutboundTaskModel, "task_1").retry_policy_json = {
+            "max_retries": 1, "retry_intervals_sec": [60],
+            "retry_on": ["AI_PROVIDER_FAILED"],
+        }
+        self.uow.sessions.mark_failure_pending(
+            "call_1", 1, "AI_PROVIDER_FAILED", "provider failed", "ADAPTER_MEDIA_FAILED",
+        )
+        self.uow.commit()
+        common = {
+            "instance_id": "fs-1", "stream_epoch": "boot-1", "channel_uuid": "origin_1",
+            "origination_uuid": "origin_1", "fastcall_call_id": "call_1", "occurred_at": NOW,
+            "raw_hangup_cause": "NORMAL_CLEARING",
+        }
+        FreeSwitchEventService(self.uow, clock=lambda: NOW).handle(
+            **common, event_type="CHANNEL_HANGUP_COMPLETE", event_sequence=1,
+        )
+        self.assertEqual(self.uow.calls.get("call_1").status, "answered")
+        self.assertEqual(self.uow.contacts.get("contact_1").status, "calling")
+        self.assertEqual(self.uow.contacts.get("contact_1").retry_count, 0)
+        FreeSwitchEventService(self.uow, clock=lambda: NOW).handle(
+            **common, event_type="CHANNEL_DESTROY", event_sequence=2,
+        )
+        call = self.uow.calls.get("call_1")
+        self.assertEqual(call.status, "failed")
+        self.assertEqual(call.result_code, "AI_PROVIDER_FAILED")
+        self.assertEqual(self.uow.contacts.get("contact_1").status, "waiting_retry")
 
 
 class SessionRegistryTests(unittest.TestCase):

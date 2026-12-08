@@ -1,6 +1,6 @@
 import datetime
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 
 from fastcall_adapter.api.dependencies import (
     adapter_auth,
@@ -25,28 +25,29 @@ def claim_session(call_id: str, uow=Depends(get_uow), codec=Depends(get_secret_c
     return _use_case(uow, codec).claim(call_id)
 
 
-@router.post("/calls/{call_id}/session-claims:recover")
-def recover_session(call_id: str, uow=Depends(get_uow), codec=Depends(get_secret_codec), _=Depends(adapter_auth)):
-    return _use_case(uow, codec).claim(call_id, recover=True)
-
-
 @router.post("/calls/{call_id}/session-events/{action}")
-def session_event(
+async def session_event(
     call_id: str,
     action: str,
-    request: AgentSessionEventRequest,
+    payload: AgentSessionEventRequest,
+    request: Request,
     uow=Depends(get_uow),
     _=Depends(agent_auth),
 ):
-    occurred_at = request.occurred_at.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+    occurred_at = payload.occurred_at.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+    if action == "failed":
+        return await request.app.state.media_runtime.fail_session(
+            call_id, payload.claim_generation, payload.agent_version, occurred_at,
+            payload.event_id, payload.detail,
+        )
     return _use_case(uow, None).handle(
         call_id,
         action,
-        request.claim_generation,
-        request.agent_version,
+        payload.claim_generation,
+        payload.agent_version,
         occurred_at,
-        request.event_id,
-        request.detail,
+        payload.event_id,
+        payload.detail,
     )
 
 

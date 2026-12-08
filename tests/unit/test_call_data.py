@@ -13,7 +13,7 @@ from collection_agents.storage.call_data import (
     save_call_analysis,
     save_call_transcript,
 )
-from collection_agents.storage.db import _SQLITE_DDL
+from tests.unit.agent_test_schema import TEST_SCHEMA_DDL
 
 
 class CallDataPersistenceTests(unittest.TestCase):
@@ -43,7 +43,7 @@ class CallDataPersistenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=DATA_DIR) as directory:
             engine = create_engine(f"sqlite:///{Path(directory) / 'transcript.db'}")
             with engine.begin() as conn:
-                for ddl in _SQLITE_DDL:
+                for ddl in TEST_SCHEMA_DDL:
                     conn.execute(text(ddl))
 
             with patch("collection_agents.storage.call_data.MysqlClient.execute") as execute:
@@ -74,7 +74,7 @@ class CallDataPersistenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=DATA_DIR) as directory:
             engine = create_engine(f"sqlite:///{Path(directory) / 'analysis.db'}")
             with engine.begin() as conn:
-                for ddl in _SQLITE_DDL:
+                for ddl in TEST_SCHEMA_DDL:
                     conn.execute(text(ddl))
 
             result = {
@@ -104,7 +104,7 @@ class CallDataPersistenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=DATA_DIR) as directory:
             engine = create_engine(f"sqlite:///{Path(directory) / 'latest.db'}")
             with engine.begin() as conn:
-                for ddl in _SQLITE_DDL:
+                for ddl in TEST_SCHEMA_DDL:
                     conn.execute(text(ddl))
                 conn.execute(text("""
                     INSERT INTO call_analysis
@@ -132,7 +132,6 @@ class CallDataPersistenceTests(unittest.TestCase):
 
             self.assertEqual(row["status"], "success")
             self.assertEqual(json.loads(row["result_json"]), {"remark": "new"})
-
 
 if __name__ == "__main__":
     unittest.main()

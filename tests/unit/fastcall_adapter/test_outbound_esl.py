@@ -106,6 +106,12 @@ class FreeSwitchESLTests(unittest.TestCase):
         response = asyncio.run(connection.command("api uuid_exists channel-1"))
         self.assertEqual(response["Reply-Text"], "true")
 
+    def test_channel_exists_rejects_unknown_esl_response(self):
+        gateway = FreeSwitchESL("localhost", 8021, "secret", "carrier", "ws://adapter/media")
+        gateway.commands.command = AsyncMock(return_value={"Reply-Text": "-ERR Operation Failed"})
+        with self.assertRaisesRegex(ESLError, "verify FreeSWITCH channel state"):
+            asyncio.run(gateway.channel_exists("channel-1"))
+
     def test_stop_media_is_idempotent_when_channel_has_ended(self):
         gateway = FreeSwitchESL("localhost", 8021, "secret", "carrier", "ws://adapter/media")
         gateway.commands.command = AsyncMock(return_value={"Reply-Text": "-ERR Operation Failed"})

@@ -69,6 +69,28 @@ class RetryPolicyTests(unittest.TestCase):
         self.assertIsNone(policy.next_retry_at("NO_ANSWER", 2, now))
         self.assertIsNone(policy.next_retry_at("USER_BUSY", 0, now))
 
+    def test_technical_agent_failures_are_retryable_but_unknown_outcomes_are_not(self):
+        for result_code in (
+            "AGENT_READY_TIMEOUT", "MEDIA_CONNECTION_TIMEOUT",
+            "MEDIA_BACKPRESSURE_OVERFLOW", "AI_PROVIDER_FAILED",
+        ):
+            with self.subTest(result_code=result_code):
+                policy = RetryPolicy.from_dict({
+                    "max_retries": 1, "retry_intervals_sec": [60],
+                    "retry_on": [result_code],
+                })
+                self.assertIsNotNone(policy.next_retry_at(
+                    result_code, 0, datetime.datetime(2026, 1, 1)
+                ))
+        for result_code in (
+            "ORIGINATE_RESULT_UNKNOWN", "CONFIRMED_NOT_DIALED", "CALL_CHECK_TIMEOUT",
+        ):
+            with self.subTest(result_code=result_code), self.assertRaises(RobotConfigError):
+                RetryPolicy.from_dict({
+                    "max_retries": 1, "retry_intervals_sec": [60],
+                    "retry_on": [result_code],
+                })
+
     def test_zero_retries_requires_no_intervals(self):
         policy = RetryPolicy.from_dict({
             "max_retries": 0,

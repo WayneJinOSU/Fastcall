@@ -23,6 +23,10 @@ DEFAULT_RETRYABLE_RESULTS = frozenset({
     TelephonyResult.NO_ANSWER.value,
     TelephonyResult.USER_BUSY.value,
     TelephonyResult.TEMPORARY_NETWORK_FAILURE.value,
+    TelephonyResult.AGENT_READY_TIMEOUT.value,
+    TelephonyResult.MEDIA_CONNECTION_TIMEOUT.value,
+    TelephonyResult.MEDIA_BACKPRESSURE_OVERFLOW.value,
+    TelephonyResult.AI_PROVIDER_FAILED.value,
 })
 
 SUCCESS_RESULTS = frozenset({

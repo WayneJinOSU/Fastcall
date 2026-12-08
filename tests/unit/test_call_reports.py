@@ -10,9 +10,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from collection_agents.server.report_routes import router
-from collection_agents.storage.db import (
-    _SQLITE_DDL, _backfill_sqlite_transcript_scope, _migrate_sqlite_call_record,
-)
+from tests.unit.agent_test_schema import TEST_SCHEMA_DDL
 from collection_agents.storage.reports import CallReportRepository
 
 
@@ -27,9 +25,8 @@ class CallReportRepositoryTests(unittest.TestCase):
         )
         self.sessions = sessionmaker(self.engine)
         with self.engine.begin() as conn:
-            for ddl in _SQLITE_DDL:
+            for ddl in TEST_SCHEMA_DDL:
                 conn.execute(text(ddl))
-            _migrate_sqlite_call_record(conn)
         self.rows = [
             (1, "call-1", "fastcall_outbound", 1, START, 10, 0.1, "[100, 200]"),
             (2, "call-1", "fastcall_outbound", 2, START + HOUR, 20, 0.2, "[300, -5, null]"),
@@ -185,43 +182,6 @@ class CallReportRepositoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             CallReportRepository().list_transcript_messages("history-1")
 
-    def test_sqlite_transcript_backfill_is_unambiguous_and_idempotent(self):
-        with self.engine.begin() as conn:
-            conn.execute(text("""
-                INSERT INTO call_record (
-                    id, call_uuid, call_source, claim_generation, robot_app_id,
-                    organization_id, tenant_id, attribution_status
-                ) VALUES
-                    (200, 'sqlite-unique', 'fastcall_outbound', 1, 'app',
-                     'org-a', 'tenant-a', 'attributed'),
-                    (201, 'sqlite-unique', 'fastcall_outbound', 1, 'app',
-                     'org-a', 'tenant-a', 'attributed'),
-                    (202, 'sqlite-conflict', 'fastcall_outbound', 1, 'app',
-                     'org-a', 'tenant-a', 'attributed'),
-                    (203, 'sqlite-conflict', 'fastcall_outbound', 2, 'app',
-                     'org-a', 'tenant-b', 'attributed')
-            """))
-            conn.execute(text("""
-                INSERT INTO call_transcript (call_uuid, messages_json)
-                VALUES ('sqlite-unique', '[]'), ('sqlite-conflict', '[]')
-            """))
-            _backfill_sqlite_transcript_scope(conn)
-            _backfill_sqlite_transcript_scope(conn)
-            rows = conn.execute(text("""
-                SELECT call_uuid, organization_id, tenant_id, claim_generation, call_source
-                FROM call_transcript WHERE call_uuid LIKE 'sqlite-%'
-                ORDER BY call_uuid
-            """)).fetchall()
-        self.assertEqual(
-            (rows[0].organization_id, rows[0].tenant_id, rows[0].claim_generation),
-            (None, None, None),
-        )
-        self.assertEqual(
-            (rows[1].organization_id, rows[1].tenant_id, rows[1].claim_generation),
-            ('org-a', 'tenant-a', 1),
-        )
-        self.assertEqual(rows[1].call_source, 'fastcall_outbound')
-
     def test_transcript_response_limit_uses_serialized_json_bytes(self):
         with self.engine.begin() as conn:
             conn.execute(text("""
@@ -320,18 +280,6 @@ class CallReportRepositoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             tenant_b.list_records(cursor=listed["next_cursor"])
         self.assertEqual([item["record_id"] for item in tenant_b.list_records()["items"]], [11])
-
-    def test_existing_sqlite_table_is_upgraded(self):
-        engine = create_engine("sqlite://")
-        with engine.begin() as conn:
-            conn.execute(text(
-                "CREATE TABLE call_record (id INTEGER PRIMARY KEY, call_uuid TEXT, task_start_time INTEGER)"
-            ))
-            _migrate_sqlite_call_record(conn)
-            columns = {row[1] for row in conn.execute(text("PRAGMA table_info(call_record)"))}
-            self.assertIn("call_source", columns)
-            self.assertIn("claim_generation", columns)
-        engine.dispose()
 
 
 class CallReportRouteTests(unittest.TestCase):

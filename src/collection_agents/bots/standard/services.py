@@ -24,12 +24,7 @@ from collection_agents.services.providers import (
     create_stt_service,
     create_tts_service,
     resolve_bot_llm_runtime,
-    resolve_deepgram_shadow_config,
     resolve_stt_provider,
-)
-from collection_agents.services.stt_local import (
-    DeepgramShadowDecoder,
-    VoskFinalCollector,
 )
 
 
@@ -43,9 +38,6 @@ async def create_call_services(call_ctx, session_context, session, call_data):
     robot_version_id = call_ctx["robot_version_id"]
     call_uuid = call_ctx["call_uuid"]
 
-    shadow_config = None
-    shadow_decoder = None
-    vosk_final_collector = None
     try:
         asr_config = config_manager.get_asr_config()
         tts_config = config_manager.get_tts_config()
@@ -88,18 +80,6 @@ async def create_call_services(call_ctx, session_context, session, call_data):
             robot_name,
             grammar=CONFIRMATION_GRAMMAR if stt_provider == "vosk" else None,
         )
-        if stt_provider == "vosk":
-            shadow_config = resolve_deepgram_shadow_config(asr_config, robot_code)
-            if shadow_config:
-                shadow_decoder = DeepgramShadowDecoder(**shadow_config)
-                vosk_final_collector = VoskFinalCollector()
-                logging.info(
-                    "[ShadowSTT] armed for Vosk call: deepgram model=%s language=%s",
-                    shadow_config.get("model"),
-                    shadow_config.get("language"),
-                )
-            else:
-                logging.info("[ShadowSTT] not available (no API key/SDK), skipping")
         session_context["confirmation_grammar_active"] = stt_provider == "vosk"
         session_context["last_transcription_at"] = 0.0
 
@@ -209,11 +189,6 @@ async def create_call_services(call_ctx, session_context, session, call_data):
         logging.info(f"🎵 TTS服务父类: {[cls.__name__ for cls in type(tts_service).__mro__[1:3]]}")
 
     except Exception:
-        if shadow_decoder is not None:
-            try:
-                await shadow_decoder.stop()
-            except Exception:
-                pass
         raise
 
     return {
@@ -225,9 +200,6 @@ async def create_call_services(call_ctx, session_context, session, call_data):
         "tts_service": tts_service,
         "llm_service": llm_service,
         "metrics_collector": metrics_collector,
-        "shadow_config": shadow_config,
-        "shadow_decoder": shadow_decoder,
-        "vosk_final_collector": vosk_final_collector,
         "voicemail_mode": voicemail_mode,
         "fixed_voicemail_text": fixed_voicemail_text,
         "fixed_voicemail_cache_enabled": fixed_voicemail_cache_enabled,

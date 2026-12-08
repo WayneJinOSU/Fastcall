@@ -7,7 +7,7 @@ from sentry_sdk.integrations.fastapi import FastApiIntegration
 from sentry_sdk.integrations.logging import LoggingIntegration
 
 
-load_dotenv(override=True)
+load_dotenv()
 
 _SENTRY_INITIALIZED = False
 _KNOWN_WEBSOCKET_NOISE_PATTERNS = (

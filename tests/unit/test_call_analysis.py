@@ -7,7 +7,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from collection_agents.metrics.collector import CallMetricsCollector
-from collection_agents.storage.db import _SQLITE_DDL, _migrate_sqlite_call_record
+from tests.unit.agent_test_schema import TEST_SCHEMA_DDL
 from collection_agents.storage.reports import CallReportRepository, latency_stats
 
 
@@ -18,9 +18,8 @@ class CallAnalysisTests(unittest.TestCase):
         )
         self.sessions = sessionmaker(self.engine)
         with self.engine.begin() as conn:
-            for ddl in _SQLITE_DDL:
+            for ddl in TEST_SCHEMA_DDL:
                 conn.execute(text(ddl))
-            _migrate_sqlite_call_record(conn)
         rows = [
             (1, "call-a", 1, "2026-11-14T02:00:00Z", 10, 2, 0.1, "[100,200,300,400]"),
             (2, "call-a", 0, "2026-11-14T03:00:00Z", 20, 4, 0.2, "[500]"),

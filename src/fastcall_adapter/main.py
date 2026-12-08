@@ -90,6 +90,7 @@ async def run_adapter():
         dispatcher=dispatcher,
     )
     dispatcher.recover_unacknowledged()
+    await media.fail_unready_sessions(dispatcher.adapter_boot_id)
     media_tasks = set()
 
     def media_done(task):
@@ -138,7 +139,8 @@ async def run_adapter():
                 checks = CallCheckUseCase(uow, gateway)
                 await checks.restore_answered_channels()
                 checks.expire_checks()
-                await media.recover_sessions()
+                await media.fail_unready_sessions(dispatcher.adapter_boot_id)
+                await media.reconcile_pending_failures()
                 await hangups.run_once()
             except Exception as error:
                 uow.rollback()

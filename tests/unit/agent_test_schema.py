@@ -1,0 +1,77 @@
+TEST_SCHEMA_DDL = (
+    """
+    CREATE TABLE call_record (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        call_uuid TEXT,
+        call_source TEXT,
+        claim_generation INTEGER,
+        organization_id TEXT,
+        tenant_id TEXT,
+        robot_app_id TEXT,
+        attribution_status TEXT NOT NULL DEFAULT 'unassigned',
+        bot_mode TEXT,
+        robot_code TEXT,
+        robot_version_id TEXT,
+        task_duration_sec REAL,
+        task_start_time INTEGER,
+        task_end_time INTEGER,
+        is_voicemail TEXT,
+        technical_config TEXT,
+        asr_cost REAL,
+        llm_cost REAL,
+        tts_cost REAL,
+        total_cost REAL,
+        asr_model_name TEXT,
+        asr_param_config TEXT,
+        asr_ttfb_list TEXT,
+        asr_total_transcribed_chars REAL,
+        asr_total_audio_duration REAL,
+        asr_reconnect_count INTEGER,
+        asr_connection_requests INTEGER,
+        llm_model_name TEXT,
+        llm_retry_count INTEGER,
+        llm_dialogue_turns INTEGER,
+        llm_ttfb_list TEXT,
+        llm_total_generated_chars INTEGER,
+        llm_prompt_tokens INTEGER,
+        llm_completion_tokens INTEGER,
+        llm_cache_read_tokens INTEGER,
+        tts_model_name TEXT,
+        tts_param_config TEXT,
+        tts_ttfb_list TEXT,
+        tts_total_output_duration REAL,
+        tts_total_chars INTEGER,
+        tts_reconnect_count INTEGER,
+        tts_connection_requests INTEGER,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+    """,
+    """
+    CREATE TABLE call_transcript (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        call_uuid TEXT,
+        language TEXT,
+        messages_json TEXT NOT NULL,
+        organization_id TEXT,
+        tenant_id TEXT,
+        claim_generation INTEGER,
+        call_source TEXT,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+    """,
+    """
+    CREATE TABLE call_analysis (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        call_uuid TEXT,
+        analysis_type TEXT NOT NULL,
+        status TEXT NOT NULL,
+        schema_version TEXT,
+        analyzer_version TEXT,
+        model_name TEXT,
+        result_json TEXT,
+        error_message TEXT,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+    """,
+)

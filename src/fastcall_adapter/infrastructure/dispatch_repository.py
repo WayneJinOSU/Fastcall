@@ -1,6 +1,6 @@
 import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from fastcall_core.domain.calling_windows import is_within_calling_window
 from fastcall_core.domain.calls import CallStatus, DialPhase
@@ -234,7 +234,7 @@ class SqlAlchemyDispatchRepository:
         self.session.flush()
         return self.aggregate.calls.get(call_id)
 
-    def list_recoverable_sessions(self):
+    def list_unready_sessions(self, current_boot_id):
         models = self.session.execute(
             select(OutboundCallModel)
             .join(OutboundTaskModel, OutboundTaskModel.id == OutboundCallModel.task_id)
@@ -242,7 +242,23 @@ class SqlAlchemyDispatchRepository:
                 OutboundCallModel.status == CallStatus.ANSWERED.value,
                 OutboundCallModel.session_ready_at.is_(None),
                 OutboundCallModel.session_state.in_(["claimed", "attached"]),
+                or_(
+                    OutboundCallModel.adapter_boot_id.is_(None),
+                    OutboundCallModel.adapter_boot_id != current_boot_id,
+                ),
                 OutboundTaskModel.origin != "mock_call",
+            )
+        ).scalars().all()
+        return [self.aggregate.calls.get(model.id) for model in models]
+
+    def list_pending_media_failures(self):
+        models = self.session.execute(
+            select(OutboundCallModel).where(
+                OutboundCallModel.status.in_([CallStatus.ANSWERED.value, CallStatus.TALKING.value]),
+                OutboundCallModel.termination_reason.in_([
+                    "AGENT_SESSION_FAILED", "ADAPTER_MEDIA_FAILED",
+                ]),
+                OutboundCallModel.failure_code.is_not(None),
             )
         ).scalars().all()
         return [self.aggregate.calls.get(model.id) for model in models]

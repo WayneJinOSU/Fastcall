@@ -198,6 +198,8 @@ HTTPS 地址为 `https://fastcall.internal:8443/console/`。本机使用前需�
 |---|---|
 | `deploy/compose.yaml` | Compose 服务、镜像、网络、端口、健康检查和持久卷；通常不需要修改 |
 | `deploy/compose.env.example` | 最小部署配置模板，只包含占位值，可提交到仓库 |
+| `deploy/collection-agent-compose.yaml` | Agent-only Compose；使用预构建镜像和外部 MySQL，不启动其他 Fast-Call 服务 |
+| `deploy/collection-agent-deploy.yaml` | Agent 多副本 Kubernetes Deployment、ClusterIP Service 和 PDB 模板 |
 | `deploy/.env.compose` | 实际部署配置和启动器生成的凭据；由模板复制而来，已被 Git 忽略 |
 | `deploy/mysql/fastcall_current_schema.sql` | Fast-Call 当前 MySQL 数据库结构 |
 | `deploy/mysql/agent_current_schema.sql` | Collection Agent 当前 MySQL 数据库结构 |

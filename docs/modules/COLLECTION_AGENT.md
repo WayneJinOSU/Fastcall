@@ -48,7 +48,8 @@ src/collection_agents/
 |---|---|
 | `WS /ws-v2` | 标准/实时电话 Bot；Fast-Call 也使用该入口 |
 | `WS /ws-ai-copilot` | Copilot 事件驱动交互 |
-| `GET /state/up` | 健康检查 |
+| `GET /state/up` | 存活检查；只检查进程，不依赖外部服务 |
+| `GET /state/ready` | 就绪检查；2 秒内完成 MySQL `SELECT 1`，失败返回 503 |
 | `GET /internal/v1/call-records` | 统一 Call 的 Agent 记录列表；内部 Bearer 认证、只读 |
 | `GET /internal/v1/call-records/summary` | 全局区间汇总；内部 Bearer 认证、只读 |
 | `GET /internal/v1/call-records/daily` | 固定 Asia/Shanghai 自然日的指标聚合；内部 Bearer 认证、只读 |
@@ -77,7 +78,7 @@ Fast-Call 使用的 start payload 包含 `callUUID`、`claimGeneration`、`calle
 2. Fast-Call 持久化 attached 并返回 ACK。
 3. Agent 收到 ACK 后才初始化 Provider 和 Pipeline。
 4. ready 后发送 `session.ready` 并等待 ACK。
-5. pre-ready 本地失败先发送 `session.failed`；ACK 后才关闭或允许 Adapter recover。
+5. pre-ready 本地失败先发送 `session.failed`；ACK 后才关闭。Adapter 终结当前 Call，不做 Session recovery；符合任务 RetryPolicy 时由 Scheduler 创建新 Call 重播。
 6. ready 后断线由 Adapter 判定失败并挂断，不做对话恢复。
 
 事件使用稳定 ID：
@@ -106,6 +107,7 @@ WebSocket 音频 → Telephony Serializer → VAD/轮次与中断
 - Handler 不反向依赖 Bot 装配。
 - 语音信箱检测与留言播放分离，业务结果不改变 Fast-Call 的电话技术结果。
 - Agent 的原有落库独立执行，不依赖 Fast-Call WebSocket 存活。
+- 保留 Vosk 本地 ASR；不提供 Deepgram shadow 对比，也不再保存 `asr_shadow_compare` 数据。
 
 ## 6. 数据边界
 
@@ -117,7 +119,7 @@ Agent 自有主要表：
 
 三张表通过 `call_uuid` 关联，但 `call_uuid` 不保证唯一；报表详情使用 `record_id`，统一 Call 页读取该 Call 的全部来源记录。Fast-Call 使用独立的 `outbound_call_analysis.business_result`，不得复用或改写 Agent 旧 `call_analysis` 的结构。
 
-当前 MySQL 结构以 `deploy/mysql/agent_current_schema.sql` 为准。前 Tenant 旧库需在停写窗口备份并显式执行 `deploy/mysql/agent_tenant_upgrade.sql`；transcript 归属升级使用 `deploy/mysql/agent_transcript_scope_upgrade.sql`，只回填归属唯一无歧义的历史记录。再用 `scripts/backfill_agent_tenancy.py` 先 dry-run、后按可靠 Call 关系回填；脚本只处理归属完整为空的 legacy_unassigned 记录，不覆盖已归属或新 unassigned 记录。MySQL CHECK 拒绝归属不完整的 attributed 记录，也拒绝给 unassigned/legacy_unassigned 写入部分归属。SQLite 启动时显式检查并补充列与索引。历史 NULL 来源在报表中归为未分类，`console-test-%` 归为语音测试，不能给 `call_uuid` 直接增加唯一约束。
+当前 MySQL 结构以 `deploy/mysql/agent_current_schema.sql` 为准。前 Tenant 旧库需在停写窗口备份并显式执行 `deploy/mysql/agent_tenant_upgrade.sql`；transcript 归属升级使用 `deploy/mysql/agent_transcript_scope_upgrade.sql`，只回填归属唯一无歧义的历史记录。再用 `scripts/backfill_agent_tenancy.py` 先 dry-run、后按可靠 Call 关系回填；脚本只处理归属完整为空的 legacy_unassigned 记录，不覆盖已归属或新 unassigned 记录。MySQL CHECK 拒绝归属不完整的 attributed 记录，也拒绝给 unassigned/legacy_unassigned 写入部分归属。历史 NULL 来源在报表中归为未分类，`console-test-%` 归为语音测试，不能给 `call_uuid` 直接增加唯一约束。
 
 BI 按固定 Asia/Shanghai 自然日聚合，日界线由 `zoneinfo` 转为 UTC `[start,end)`。每日总量使用一次条件聚合；TTFB 每日独立采样最近最多 1000 条记录并计算平均/P50/P80/P95，禁止平均每通或每日分位数。语音信箱占比按非空 `call_uuid` 的逻辑 Call 去重，平均轮次只使用轮次非空记录；无分母时返回 NULL。
 
@@ -133,14 +135,54 @@ BI 按固定 Asia/Shanghai 自然日聚合，日界线由 `zoneinfo` 转为 UTC 
 - 常用模块入口为 `collection_agents.server.app:app`。
 - Provider 密钥、Fast-Call Agent token 和 DB 配置沿用现有环境变量。
 - 静态资源和运行数据不得通过包迁移改变位置；镜像和文档不得包含 `.env` 或本地运行数据。
-- 默认数据库为项目根目录下的 `data/collection_agents.db`，路径由 `PROJECT_ROOT` 决定，不随启动 CWD 变化。生产须持久化该目录或配置外部 DB；当前 `/mnt/data` 挂载主要用于模型资源，不能假定它自动保存 SQLite 数据。
+- Agent 只支持 MySQL。所有运行方式都必须设置 `DATABASE_URL=mysql+pymysql://...`；缺失或其他数据库协议会在启动时直接失败，不再提供默认数据库、SQLite 自动建表或 SQLite 历史迁移。
+- `APP_ENV=prod` 和非空 `FASTCALL_AGENT_TOKEN` 仍是独立部署的标准配置；MySQL 表必须由运维预先创建，服务不自动建表。进程环境变量优先于根目录 `.env`，避免部署环境被本地文件覆盖。
+
+### 7.1 Agent-only Compose
+
+`deploy/collection-agent-compose.yaml` 只启动 Agent，不创建 MySQL，也不依赖 Fast-Call、Adapter 或 FreeSWITCH 容器。它使用预构建镜像，不默认触发镜像构建；这是单宿主机的独立运行和验收入口，不是多节点编排。
+
+```bash
+cp deploy/collection-agent.env.example deploy/.env.collection-agent
+# 填写外部 MySQL、与 Adapter 相同的 FASTCALL_AGENT_TOKEN、Adapter 地址和 Provider 密钥。
+docker compose --env-file deploy/.env.collection-agent \
+  -f deploy/collection-agent-compose.yaml up -d
+curl --fail http://127.0.0.1:8765/state/ready
+```
+
+MySQL 必须先导入 `deploy/mysql/agent_current_schema.sql`，Agent 不会自动创建 MySQL 表。默认只绑定宿主机 `127.0.0.1:8765`；跨宿主机部署时改为私网地址并用防火墙限制为 Adapter/API 来源，不要为了联通直接开放公网。Fast-Call 侧设置 `COLLECTION_AGENT_WS_URL=ws://<agent-host>:8765/ws-v2` 和 `COLLECTION_AGENT_HTTP_URL=http://<agent-host>:8765`，Agent 侧 `FASTCALL_ADAPTER_INTERNAL_URL` 必须指向实际 Adapter。
+
+`/app/data` 与 `/app/assets/generated_tts` 是可写的本地音频缓存，不是通话事实源。Vosk 仅在使用本地 ASR 时需要；宿主机模型目录必须包含 `vosk-model-small-es-0.42`，否则修改 Compose 中的 `VOSK_MODEL_PATH` 与挂载保持一致。
+
+### 7.2 Kubernetes 多副本
+
+`deploy/collection-agent-deploy.yaml` 是 Deployment + ClusterIP Service + PDB 模板，由 `scripts/render_collection_agent_deploy.py` 使用进程环境变量渲染，不依赖 `envsubst`。默认两副本、滚动升级 `maxUnavailable=0`、跨节点尽量打散，并保留 300 秒终止时间和 10 秒 `preStop`，用于长 WebSocket 通话排空；正在进行的通话不会跨 Pod 迁移。
+
+部署前置条件：
+
+- 已创建 namespace 和 `collection-agent-secret`，Secret 至少包含 `DATABASE_URL`、`FASTCALL_AGENT_TOKEN`，以及实际使用的 Provider 密钥。不要把 Secret 内容写入渲染清单。
+- 已创建可被所有候选节点读取的 `collection-agent-models` PVC，通常为 `ReadWriteMany`；其中包含 `VOSK_MODEL_PATH` 指向的模型。PVC 由集群存储系统预置，不在模板内假设 StorageClass。不使用 Vosk 时可移除 models 卷与对应挂载。
+- 镜像必须包含 `/state/ready` 和 MySQL-only 存储实现；不能使用旧镜像冒充新制品验收。
+
+```bash
+export PROJECT=fastcall
+export COLLECTION_AGENT_IMAGE=registry.example.com/fastcall/collection-agent:<immutable-tag>
+export COLLECTION_AGENT_VERSION=<immutable-tag>
+# 可按需设置 COLLECTION_AGENT_MODELS_PVC、FASTCALL_ADAPTER_INTERNAL_URL 和资源值。
+python3 scripts/render_collection_agent_deploy.py | kubectl apply -f -
+kubectl -n "$PROJECT" rollout status deployment/collection-agent
+```
+
+同一 namespace 的 Adapter/API 分别使用 `ws://collection-agent/ws-v2` 与 `http://collection-agent`；Agent 默认回传 `http://fastcall-adapter:8767`。Service 保持 ClusterIP，不提供原清单中的公网 Ingress。每通电话建立 WebSocket 后固定在一个 Pod，无需 sticky session；进程内 slot registry 只保护该 Pod 上的 attach，不需要为 Agent 横向扩容引入 Redis。若以后 Adapter 也多副本并可能并发 attach 同一 Call，必须先在既有 claim/session 数据上实现跨实例原子占用，不能仅扩大 Agent 副本数。
+
+每 Pod 的 `data` 和 `generated_tts` 使用 `emptyDir`，缓存可丢失并可独立重建，不能挂载共享可写 PVC 让多个进程竞争同一个 JSON registry。资源默认值只是起始配置，正式容量需按单 Pod 通话并发、Vosk/RNNoise 内存和数据库连接数压测；本轮不自动配置 HPA。
 
 ## 8. 测试与修改约束
 
-- Agent 单元测试主要位于 `tests/unit/test_*.py`，保持现有根级布局。
+- Agent 单元测试主要位于 `tests/unit/test_*.py`，保持现有根级布局。部分 SQL 单元测试使用内存 SQLite 作为隔离夹具，但生产包不包含 SQLite 后端、默认路径或迁移代码；服务运行与部署验收只支持 MySQL。
 - Provider 集成测试和 load 测试分别位于 `tests/integration/`、`tests/load/`。
 - 当前已有一项既有 Realtime `_observer` 错误：`test_realtime_pre_session_audio`。除非任务专门修复该问题，不得把它混入 Fast-Call 改造。
-- 修改 `session_lifecycle.py` 或 `session_registry.py` 时必须覆盖 ACK、代际、重复 slot、pre-ready recover 和清理顺序。
+- 修改 `session_lifecycle.py` 或 `session_registry.py` 时必须覆盖 ACK、历史代际兼容、重复 slot、pre-ready 失败终结和清理顺序；不得重新引入同 Call Session recovery。
 - 修改 Bot 业务时不得破坏普通 `/ws-v2` 流程，也不得要求 Fast-Call 为业务分析复制分类逻辑。
 
 ## 9. 配置模式与运行行为
@@ -183,9 +225,9 @@ BI 按固定 Asia/Shanghai 自然日聚合，日界线由 `zoneinfo` 转为 UTC 
 - 默认无响应流程为检测静默→生成并播放对应语言留言→按配置挂断；最大次数、时长和结束语以运行配置为准。
 - `allow_interruptions` 和 `max_call_duration_sec` 由远程配置驱动，不再读取进程环境中的旧同名默认值。
 
-## 9.4 镜像构建已知阻塞（pyrnnoise）
+## 9.4 镜像构建依赖
 
-`requirements.txt` 固定的 `pyrnnoise==0.3.8` 已从 PyPI 下架（仅余 0.4.3+），Agent 镜像 `pip install` 会失败。2026-12-04 的 Agent 变更通过 `docker cp` + 重启部署；重建容器会丢失该变更。正式修复需升级 pyrnnoise 到 0.4.x 并单独验证 Realtime 降噪行为，不得与其它改造混做。
+Realtime RNNoise 固定使用与当前 Pipecat 调用兼容的 `pyrnnoise==0.3.8` 和 `audiolab==0.3.6`。该版本提供 manylinux x86_64 wheel，标准 `deploy/Dockerfile-collection-agent` 已于 2026-12-08 完整构建并通过实际 RNNoise 降噪处理验证，不再使用 `docker cp` 作为部署方式。NLTK `punkt_tab` 使用最多 3 次非交互下载重试，以处理 GitHub 短暂断连。生产构建仍应使用内部制品/PyPI 镜像保存已验证 wheel，避免上游可用性影响发布。Dockerfile 的 `PIP_INDEX_URL` build arg 默认显式使用阿里云 PyPI 镜像，也可覆盖为内部镜像或官方 PyPI，避免 Docker builder 的隐式索引配置导致依赖版本不一致。
 
 2026-12-06 的真实 PSTN 验收还观察到：对端挂断后，部分标准 Bot 收尾可能在 WebSocket 已关闭时继续发送 `completed` 或 hangup，产生 `WebSocketDisconnect` / `RuntimeError: Cannot call "send" once a close message has been sent` 日志。该收尾兼容问题尚未修复；电话事实、Transcript、分析保存和 FreeSWITCH 通道释放不受其影响，但文档不得将这部分描述为已处理。
 

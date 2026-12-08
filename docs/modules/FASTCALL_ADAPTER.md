@@ -66,8 +66,7 @@ Adapter 使用 `fastcall_adapter.api.app.create_app()`，不 import 控制面应
 | `/up`、`/state/up` | 进程存活 | 内部健康检查 |
 | `/ready`、`/state/ready` | DB、FreeSWITCH、Agent 进程可达性及 SIP 能力；共同依赖和 SIP 均可用时返回 ready。Agent `/state/up` 不代表其 DB、模型或 Provider 已就绪 | 内部健康检查 |
 | `POST /internal/v1/calls/{call_id}/dispatch` | 预留 Call 拨号请求；检查 SIP 能力，遗留 Mock origin 明确拒绝拨号 | Adapter token |
-| `POST /internal/v1/calls/{call_id}/session-claim` | 初始 Claim | Adapter token |
-| `POST /internal/v1/calls/{call_id}/session-claims:recover` | pre-ready 代际恢复 | Adapter token |
+| `POST /internal/v1/calls/{call_id}/session-claim` | 初始 Claim；同一 Call 只允许一次 | Adapter token |
 | `POST /internal/v1/calls/{call_id}/session-events/{action}` | Agent 生命周期事件 | Agent token |
 | `POST /internal/v1/calls/{call_id}/analysis` | Agent 分析回传：校验 claim_generation、按 analysis_id/version 幂等、原子 upsert；唤醒等待中的 contact.completed 投递合并分析；窗口已关闭仅保存并返回 `applied_to_webhook=false` | Agent token |
 | `WS /internal/media/{call_id}` | FreeSWITCH 媒体 | Media Bearer Header，不接受 URL token |
@@ -101,11 +100,13 @@ Adapter 使用 `fastcall_adapter.api.app.create_app()`，不 import 控制面应
 ## 5. Agent Session 与媒体
 
 - `call_id` 同时用于 dispatch、Agent `callUUID`、Session registry 和 FreeSWITCH 关联。
-- Claim 幂等返回当前代际；pre-ready recover 增加代际。
-- 任何代际的 `session.failed` 都阻止后续 Claim。
+- 同一 Call 只允许一次 Claim 和一个 Agent Session；第二次 Claim 返回 `SESSION_ALREADY_CLAIMED`，不得终止仍在运行的首个 Session。
+- 任何代际的 `session.failed` 都阻止后续 Claim；新 Call 固定使用代际 1，不恢复旧 Call。
 - attached 持久化并 ACK 后才初始化 Agent Pipeline；旧代际 ready 无效。
 - Agent slot 在 Pipeline、Provider、媒体和清理结束后才释放；attached 等 ACK 时断线也由 Agent 的 `try/finally` 释放。
-- ready 后断线直接失败并挂断，不做对话续传。
+- Agent 连接失败、pre-ready/ready 后断线均终结当前 Call，不重建原 Session。先验证事件并持久化技术失败待停止意图，再停止旧 FreeSWITCH 通道；CHANNEL_DESTROY 沿用该技术结果，不得覆盖为 USER_HANGUP。CHANNEL_HANGUP_COMPLETE 只记录事实，不单独释放重试；CHANNEL_DESTROY 或明确 `uuid_exists=false` 确认停止后才允许 RetryPolicy 释放 Contact。
+- 停止失败时保持 Contact 活动关系并禁止并行重播；周期 reconciliation 根据持久化失败意图继续停止和终结当前 boot 或 ready 后的 Call。ESL `uuid_exists` 只接受明确 true/false，错误响应不能解释为通道已消失。
+- Adapter 启动及周期核查只清理此前 boot 遗留的未 ready Session，不连接新 Agent；迟到、重复、非法代际事件不得先挂断健康通道，终态事件幂等 ACK，不影响重播产生的新 Call。
 
 媒体契约：signed PCM16 little-endian、单声道、8000Hz、320B/20ms 逻辑帧。FreeSWITCH→Adapter 使用 caller-only mono；双方队列最多 500ms。FreeSWITCH→Agent 队列溢出时丢最旧帧并记录指标，Agent 输出队列溢出时终止当前 Call。ready 前的音频只预缓冲，ready ACK 后先 answer 再释放。
 
@@ -113,7 +114,7 @@ Adapter 使用 `fastcall_adapter.api.app.create_app()`，不 import 控制面应
 
 ### 周期核查
 
-`main.py` 周期执行通道恢复、核查过期、Session 恢复和挂断对账。单 Call 异常不得静默终止整个 Adapter；进程内长驻组件失败仍由入口监护并整体退出。
+`main.py` 周期执行通道恢复、核查过期、此前 boot 的未 ready Session 终止和挂断对账，不恢复或重连原 Agent Session。单 Call 清理失败记录错误并保持不可重播；进程内长驻组件失败仍由入口监护并整体退出。
 
 ### Admin review
 

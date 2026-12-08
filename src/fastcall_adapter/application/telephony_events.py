@@ -93,7 +93,16 @@ class FreeSwitchEventService:
                     self.uow, call, event_type, raw_sip_status, now
                 )
             if event_type in ("CHANNEL_DESTROY", "CHANNEL_HANGUP_COMPLETE"):
-                result_code = map_channel_hangup(
+                pending_failure = (
+                    call.failure_code
+                    if call.termination_reason in (
+                        "AGENT_SESSION_FAILED", "ADAPTER_MEDIA_FAILED"
+                    ) else None
+                )
+                if pending_failure and event_type == "CHANNEL_HANGUP_COMPLETE":
+                    self.uow.commit()
+                    return {"event_id": event_id, "ack": "processed", "call_id": call_id}
+                result_code = pending_failure or map_channel_hangup(
                     raw_hangup_cause,
                     answered=call.answered_at is not None,
                     ready=call.session_ready_at is not None,
@@ -107,6 +116,7 @@ class FreeSwitchEventService:
                     call_id, target, result_code, contact_target,
                     raw_hangup_cause=raw_hangup_cause,
                     raw_sip_status=raw_sip_status,
+                    failure_code=pending_failure,
                     failover_reason=failover_reason,
                     termination_reason="CHANNEL_HANGUP",
                     allow_retry=(

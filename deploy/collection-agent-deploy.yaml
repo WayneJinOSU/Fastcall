@@ -1,116 +1,139 @@
----
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  labels:
-    app: collection-agent
   name: collection-agent
   namespace: ${PROJECT}
+  labels:
+    app: collection-agent
 spec:
-  replicas: 1
+  replicas: ${COLLECTION_AGENT_REPLICAS}
+  minReadySeconds: 5
   selector:
     matchLabels:
       app: collection-agent
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   template:
     metadata:
       labels:
         app: collection-agent
     spec:
-      terminationGracePeriodSeconds: 15 # 终止Pod之前等待的秒数   
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 300
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: collection-agent
       containers:
         - name: collection-agent
           image: ${COLLECTION_AGENT_IMAGE}
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: ${COLLECTION_AGENT_IMAGE_PULL_POLICY}
           ports:
-          - containerPort: 80
+            - name: http
+              containerPort: 8765
           env:
-            - name: MODE
-              value: ${MODE}
-          resources:
-            limits:                   #资源限制
-              cpu: ${LIMITS_CPU}
-              memory: ${LIMITS_MEMORY}
-            requests:                 #资源需求
-              cpu: ${REQUESTS_CPU}
-              memory: ${REQUESTS_MEMORY}
-          volumeMounts:
-            - name: collection-agent-volume
-              mountPath: /mnt/data
-          livenessProbe:              #存活性探针，用于判断容器是不是健康
-            failureThreshold: 3       #检测失败几次表示味就绪  
-            initialDelaySeconds: 10   #延迟加载时间            
-            periodSeconds: 30         #重试时间间隔
-            successThreshold: 1       #检查成功几次表示就绪
-            timeoutSeconds: 3         #超时时间设置
-            httpGet:
-              path: /state/up
-              port: 80
-              scheme: HTTP            
-          readinessProbe:             #就绪性探针，用于判断容器内的程序是否存活 
-            failureThreshold: 3
-            initialDelaySeconds: 10
-            periodSeconds: 30
-            successThreshold: 1
-            timeoutSeconds: 3          
-            httpGet:
-              path: /state/up
-              port: 80
-              scheme: HTTP
-          startupProbe:               #启动容器首先执行这个探针，一般用于服务启动时间过长，防止被其他探针意外杀死
-            failureThreshold: 3
-            initialDelaySeconds: 30
-            periodSeconds: 30
-            timeoutSeconds: 3          
-            tcpSocket:
-              port: 80 
+            - name: APP_ENV
+              value: prod
+            - name: COLLECTION_AGENT_VERSION
+              value: ${COLLECTION_AGENT_VERSION}
+            - name: FASTCALL_ADAPTER_INTERNAL_URL
+              value: ${FASTCALL_ADAPTER_INTERNAL_URL}
+            - name: VOSK_MODEL_PATH
+              value: ${VOSK_MODEL_PATH}
           envFrom:
             - secretRef:
                 name: collection-agent-secret
+          resources:
+            requests:
+              cpu: ${REQUESTS_CPU}
+              memory: ${REQUESTS_MEMORY}
+            limits:
+              cpu: ${LIMITS_CPU}
+              memory: ${LIMITS_MEMORY}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 10"]
+          startupProbe:
+            httpGet:
+              path: /state/up
+              port: http
+            periodSeconds: 2
+            failureThreshold: 60
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /state/ready
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /state/up
+              port: http
+            periodSeconds: 30
+            failureThreshold: 3
+            timeoutSeconds: 3
+          volumeMounts:
+            - name: models
+              mountPath: /models
+              readOnly: true
+            - name: agent-data
+              mountPath: /app/data
+            - name: agent-audio-cache
+              mountPath: /app/assets/generated_tts
+            - name: tmp
+              mountPath: /tmp
       volumes:
-        - name: collection-agent-volume
+        - name: models
           persistentVolumeClaim:
-            claimName: collection-agent-pvc
-      restartPolicy: Always
-      
+            claimName: ${COLLECTION_AGENT_MODELS_PVC}
+            readOnly: true
+        - name: agent-data
+          emptyDir: {}
+        - name: agent-audio-cache
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service
 metadata:
-   name: collection-agent
-   namespace: ${PROJECT}
-   labels:
+  name: collection-agent
+  namespace: ${PROJECT}
+  labels:
     app: collection-agent
 spec:
+  type: ClusterIP
   selector:
     app: collection-agent
   ports:
     - name: http
       protocol: TCP
-      port: 80                    #svc端口
-      targetPort: 80              # pod端口
-  type: ClusterIP
-  
+      port: 80
+      targetPort: http
 ---
-apiVersion: networking.k8s.io/v1
-kind: Ingress
+apiVersion: policy/v1
+kind: PodDisruptionBudget
 metadata:
-  name: collection-agent-ingress
+  name: collection-agent
   namespace: ${PROJECT}
 spec:
-  ingressClassName: nginx
-  rules:
-  - host: collection-agent-${MODE}.example.com  # TODO: 替换为你自己的域名
-    http:
-      paths:
-      - backend:
-          service:
-            name: collection-agent
-            port:
-              number: 80
-        path: /
-        pathType: Prefix
-        
-        
- 
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: collection-agent

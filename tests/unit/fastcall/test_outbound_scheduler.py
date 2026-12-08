@@ -517,9 +517,14 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(parent.state_version, parent_version)
         self.assertEqual(self.uow.session.query(OutboundCallModel).count(), 1)
 
-    def test_due_retry_is_promoted_and_expired_unauthorized_reservation_recovered(self):
+    def test_due_retry_creates_new_call_without_mutating_previous_call(self):
+        self.uow.calls.reserve("contact_1", "call_1", "origin_1", NOW, NOW)
+        previous_call = self.uow.session.get(OutboundCallModel, "call_1")
+        previous_call.status = "failed"
+        previous_call.dial_requested_at = NOW
         contact = self.uow.session.get(TaskContactModel, "contact_1")
         contact.status = "waiting_retry"
+        contact.active_call_id = None
         contact.retry_count = 1
         contact.next_call_at = NOW
         self.uow.commit()
@@ -528,7 +533,10 @@ class SchedulerTests(unittest.TestCase):
             dispatcher = FakeDispatcher()
             created = await self._scheduler(dispatcher).scan_once()
             self.assertEqual(len(created), 1)
+            self.assertNotEqual(created[0], "call_1")
+            self.assertEqual(self.uow.calls.get(created[0]).call_no, 2)
             self.assertEqual(self.uow.contacts.get("contact_1").retry_count, 1)
+            self.assertEqual(self.uow.calls.get("call_1").status, "failed")
 
         asyncio.run(scenario())
 

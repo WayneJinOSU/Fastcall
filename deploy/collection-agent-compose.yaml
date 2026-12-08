@@ -1,0 +1,50 @@
+services:
+  collection-agent:
+    image: ${COLLECTION_AGENT_IMAGE:-collection-agent:stable}
+    pull_policy: if_not_present
+    platform: ${COLLECTION_AGENT_PLATFORM:-linux/amd64}
+    ports:
+      - "${COLLECTION_AGENT_BIND_ADDRESS:-127.0.0.1}:${COLLECTION_AGENT_PORT:-8765}:8765"
+    environment:
+      APP_ENV: prod
+      COLLECTION_AGENT_VERSION: ${COLLECTION_AGENT_VERSION:-unknown}
+      DATABASE_URL: ${AGENT_DATABASE_URL:?AGENT_DATABASE_URL is required}
+      FASTCALL_AGENT_TOKEN: ${FASTCALL_AGENT_TOKEN:?FASTCALL_AGENT_TOKEN is required}
+      FASTCALL_ADAPTER_INTERNAL_URL: ${FASTCALL_ADAPTER_INTERNAL_URL:-http://host.docker.internal:8767}
+      VOSK_MODEL_PATH: /models/vosk-model-small-es-0.42
+      DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY:-}
+      CARTESIA_API_KEY: ${CARTESIA_API_KEY:-}
+      ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      AZURE_LLM_ENDPOINT: ${AZURE_LLM_ENDPOINT:-}
+      AZURE_LLM_API_KEY: ${AZURE_LLM_API_KEY:-}
+      AZURE_LLM_DEPLOYMENT: ${AZURE_LLM_DEPLOYMENT:-}
+      AZURE_LLM_API_VERSION: ${AZURE_LLM_API_VERSION:-2025-04-01-preview}
+      AZURE_REALTIME_ENDPOINT: ${AZURE_REALTIME_ENDPOINT:-}
+      AZURE_REALTIME_MODEL: ${AZURE_REALTIME_MODEL:-}
+      AZURE_REALTIME_TRANSCRIPTION_MODEL: ${AZURE_REALTIME_TRANSCRIPTION_MODEL:-}
+      AZURE_REALTIME_API_KEY: ${AZURE_REALTIME_API_KEY:-}
+      VOLCENGINE_API_KEY: ${VOLCENGINE_API_KEY:-}
+    volumes:
+      - ${VOSK_MODEL_HOST_PATH:-./models}:/models:ro
+      - agent-data:/app/data
+      - agent-audio-cache:/app/assets/generated_tts
+    tmpfs:
+      - /tmp
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/state/ready', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    stop_grace_period: 300s
+
+volumes:
+  agent-data:
+  agent-audio-cache:

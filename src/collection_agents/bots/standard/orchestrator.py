@@ -77,10 +77,9 @@ from collection_agents.services.call_config import (
     prepare_text_for_tts,
 )
 from collection_agents.transport.websocket_safe_send import send_hangup_signal
-from collection_agents.services.stt_local import ShadowDecodeTap
 
 
-load_dotenv(override=True)
+load_dotenv()
 
 WELCOME_AUDIO_PREROLL_MS = 500
 
@@ -178,12 +177,6 @@ async def run_standard_bot(
     flow_watchdog = None
     metrics_collector = None
     llm_service = None
-    # Deepgram shadow (A/B comparison vs live Vosk). Created only when the
-    # robot runs Vosk AND shadow config resolves; kept in the outer scope so
-    # the finally block can stop it and persist the comparison row.
-    shadow_decoder = None
-    vosk_final_collector = None
-
     try:
         call_ctx = build_call_context(call_data)
         config_manager = call_ctx["config_manager"]
@@ -223,8 +216,6 @@ async def run_standard_bot(
             tts_service = svc["tts_service"]
             llm_service = svc["llm_service"]
             metrics_collector = svc["metrics_collector"]
-            shadow_decoder = svc["shadow_decoder"]
-            vosk_final_collector = svc["vosk_final_collector"]
             voicemail_mode = svc["voicemail_mode"]
             fixed_voicemail_text = svc["fixed_voicemail_text"]
             fixed_voicemail_cache_enabled = svc["fixed_voicemail_cache_enabled"]
@@ -479,11 +470,6 @@ async def run_standard_bot(
                         session_context["last_transcription_at"] = time.monotonic()
                         _rearm_grammar_release_timer()
 
-                if shadow_decoder and not shadow_decoder.enabled:
-                    # Connect the Deepgram shadow now that the call is answered.
-                    # Best-effort: start() swallows its own errors.
-                    await shadow_decoder.start()
-
             register_telephony_handlers(
                 event_router,
                 transport,
@@ -587,12 +573,7 @@ async def run_standard_bot(
             pipeline_processors = [
                 transport.input(),
                 event_router,
-                # Shadow tap: mirrors mic audio into the Deepgram shadow decoder
-                # (observational only; forwards every frame unchanged).
-                *([ShadowDecodeTap(shadow_decoder)] if shadow_decoder else []),
                 stt_service,
-                # Collects Vosk final transcripts for the end-of-call A/B row.
-                *([vosk_final_collector] if vosk_final_collector else []),
                 VoicemailDetector(
                     max_word_count=30,
                 ),

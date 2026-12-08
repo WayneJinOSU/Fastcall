@@ -25,9 +25,9 @@ class AgentSessionUseCase:
         self.secret_codec = secret_codec
         self.clock = clock
 
-    def claim(self, call_id, recover=False):
+    def claim(self, call_id):
         try:
-            call = self.uow.sessions.claim(call_id, recover=recover)
+            call = self.uow.sessions.claim(call_id)
             task = self.uow.tasks.get(call.task_id)
             contact = self.uow.contacts.get(call.contact_id)
             resolved = ResolveExactVersionUseCase(self.uow).execute(call.robot_version_id)
@@ -108,29 +108,96 @@ class AgentSessionUseCase:
         ))
         return inserted
 
+    def prepare_failed(
+        self, call_id, generation, agent_version, occurred_at, event_id, detail=None
+    ):
+        now = self.clock()
+        try:
+            call = self.uow.calls.get(call_id)
+            if call is None:
+                raise RobotConfigError("OUTBOUND_CALL_NOT_FOUND", "Outbound call not found")
+            if call.status in (
+                CallStatus.SUCCEEDED.value, CallStatus.FAILED.value,
+                CallStatus.CANCELLED.value, CallStatus.UNKNOWN.value,
+            ):
+                inserted = self._record(
+                    call, "failed", generation, agent_version, occurred_at,
+                    event_id, now, detail,
+                )
+                self.uow.commit()
+                return {
+                    "event_id": event_id,
+                    "ack": "terminal_duplicate" if inserted else "duplicate",
+                }
+            task, contact, call = self.uow.sessions._lock_aggregate(call_id)
+            if generation != call.claim_generation:
+                raise RobotConfigError("STALE_CLAIM_GENERATION", "Claim generation is not current")
+            inserted = self._record(
+                call, "failed", generation, agent_version, occurred_at,
+                event_id, now, detail,
+            )
+            if not inserted:
+                self.uow.commit()
+                return {"event_id": event_id, "ack": "duplicate"}
+            self.uow.sessions.mark_failure_pending(
+                call_id, generation, "AI_PROVIDER_FAILED",
+                (detail or {}).get("message"), "AGENT_SESSION_FAILED",
+            )
+            self.uow.commit()
+            return {"event_id": event_id, "ack": "prepared"}
+        except Exception:
+            self.uow.rollback()
+            raise
+
     def handle(self, call_id, action, generation, agent_version, occurred_at, event_id, detail=None):
         now = self.clock()
         try:
             if action not in EVENT_NAMES:
                 raise RobotConfigError("UNKNOWN_SESSION_EVENT", "Unknown Agent Session event")
             if action == "failed":
-                existing = self.uow.calls.get(call_id)
-                if existing is not None and existing.session_state == "failed":
-                    if not self._record(
-                        existing, action, generation, agent_version, occurred_at,
-                        event_id, now, detail,
-                    ):
-                        self.uow.commit()
-                        return {"event_id": event_id, "ack": "duplicate"}
-                task, contact, call = self.uow.sessions._lock_aggregate(call_id)
-                if generation < 1 or generation > call.claim_generation:
-                    raise RobotConfigError("STALE_CLAIM_GENERATION", "Claim generation is not known")
-                if call.session_ready_at is not None and generation != call.claim_generation:
-                    raise RobotConfigError("STALE_CLAIM_GENERATION", "Claim generation is not current")
-            else:
-                call = self.uow.calls.get(call_id)
-                if call is None:
-                    raise RobotConfigError("OUTBOUND_CALL_NOT_FOUND", "Outbound call not found")
+                result = self.prepare_failed(
+                    call_id, generation, agent_version, occurred_at, event_id, detail
+                )
+                if result["ack"] != "prepared":
+                    return result
+                FinalizeCallUseCase(self.uow, self.clock).execute(
+                    call_id, CallStatus.FAILED.value, "AI_PROVIDER_FAILED",
+                    ContactStatus.FAILED.value, generation=generation,
+                    failure_code="AI_PROVIDER_FAILED",
+                    failure_message=(detail or {}).get("message"),
+                    termination_reason="AGENT_SESSION_FAILED",
+                    session_failed=True, allow_retry=True,
+                )
+                return {"event_id": event_id, "ack": "processed"}
+            existing = self.uow.calls.get(call_id)
+            if existing is not None and existing.status in (
+                CallStatus.SUCCEEDED.value, CallStatus.FAILED.value,
+                CallStatus.CANCELLED.value, CallStatus.UNKNOWN.value,
+            ) and action != "completed":
+                inserted = self._record(
+                    existing, action, generation, agent_version, occurred_at,
+                    event_id, now, detail,
+                )
+                self.uow.commit()
+                return {
+                    "event_id": event_id,
+                    "ack": "terminal_duplicate" if inserted else "duplicate",
+                }
+            if existing is not None and existing.termination_reason in (
+                "AGENT_SESSION_FAILED", "ADAPTER_MEDIA_FAILED"
+            ):
+                inserted = self._record(
+                    existing, action, generation, agent_version, occurred_at,
+                    event_id, now, detail,
+                )
+                self.uow.commit()
+                return {
+                    "event_id": event_id,
+                    "ack": "failure_pending" if inserted else "duplicate",
+                }
+            call = existing
+            if call is None:
+                raise RobotConfigError("OUTBOUND_CALL_NOT_FOUND", "Outbound call not found")
             inserted = self._record(
                 call, action, generation, agent_version, occurred_at, event_id, now, detail
             )
@@ -141,18 +208,6 @@ class AgentSessionUseCase:
                 self.uow.sessions.attach(call_id, generation, call.config_hash)
             elif action == "ready":
                 self.uow.sessions.ready(call_id, generation, call.config_hash, now)
-            elif action == "failed":
-                FinalizeCallUseCase(self.uow, self.clock).execute(
-                    call_id,
-                    CallStatus.FAILED.value,
-                    "AI_PROVIDER_FAILED",
-                    ContactStatus.FAILED.value,
-                    generation=generation,
-                    failure_code="AI_PROVIDER_FAILED",
-                    failure_message=(detail or {}).get("message"),
-                    termination_reason="AGENT_SESSION_FAILED",
-                    session_failed=True,
-                )
             elif action == "completed":
                 if call.session_ready_at is None:
                     raise RobotConfigError("SESSION_NOT_READY", "Session is not ready")

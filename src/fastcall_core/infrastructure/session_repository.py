@@ -82,19 +82,12 @@ class SqlAlchemyAgentSessionRepository:
         if self.events.has_event(call.id, "session.failed"):
             raise RobotConfigError("SESSION_FAILED", "A session.failed event has already been recorded")
 
-    def claim(self, call_id, recover=False):
+    def claim(self, call_id):
         task, contact, call = self._lock_aggregate(call_id)
         self._validate_claimable(call)
-        if recover:
-            if call.session_state not in (SessionState.CLAIMED.value, SessionState.ATTACHED.value):
-                raise RobotConfigError("SESSION_NOT_RECOVERABLE", "Session cannot be recovered")
-            generation = call.claim_generation + 1
-        else:
-            if call.session_state == SessionState.FAILED.value:
-                raise RobotConfigError("SESSION_FAILED", "Session has failed")
-            if call.claim_generation:
-                return call
-            generation = 1
+        if call.claim_generation:
+            raise RobotConfigError("SESSION_ALREADY_CLAIMED", "Call already has an Agent Session")
+        generation = 1
         _compare_and_set(
             self.session,
             OutboundCallModel,
@@ -108,6 +101,29 @@ class SqlAlchemyAgentSessionRepository:
         )
         self.session.flush()
         return self.calls.get(call_id)
+
+    def mark_failure_pending(self, call_id, generation, result_code, message, termination_reason):
+        task, contact, call = self._lock_aggregate(call_id)
+        if generation != call.claim_generation:
+            raise RobotConfigError("STALE_CLAIM_GENERATION", "Claim generation is not current")
+        if call.status not in (CallStatus.ANSWERED.value, CallStatus.TALKING.value):
+            raise RobotConfigError("SESSION_NOT_CLAIMABLE", "Call is not active")
+        _compare_and_set(
+            self.session,
+            OutboundCallModel,
+            call.id,
+            call.state_version,
+            {
+                "failure_code": result_code,
+                "failure_message": message,
+                "termination_reason": termination_reason,
+            },
+            (
+                OutboundCallModel.claim_generation == generation,
+                OutboundCallModel.status == call.status,
+            ),
+        )
+        self.session.flush()
 
     def attach(self, call_id, generation, config_hash):
         task, contact, call = self._lock_aggregate(call_id)

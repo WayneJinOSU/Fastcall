@@ -304,7 +304,12 @@ class FreeSwitchESL:
         if not channel_uuid:
             return False
         response = await self.commands.command(f"api uuid_exists {channel_uuid}")
-        return response.get("Reply-Text", "").strip().lower() == "true"
+        reply = response.get("Reply-Text", "").strip().lower()
+        if reply in {"true", "+ok true"}:
+            return True
+        if reply in {"false", "+ok false"}:
+            return False
+        raise ESLError("Unable to verify FreeSWITCH channel state")
 
     async def kill_channel(self, channel_uuid, cause="NORMAL_CLEARING"):
         response = await self.commands.command(f"api uuid_kill {channel_uuid} {cause}")
