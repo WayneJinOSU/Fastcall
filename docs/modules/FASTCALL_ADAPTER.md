@@ -124,7 +124,7 @@ review 在 Adapter 中完成 gateway 检查、必要挂断、结果修订、事�
 
 ### 取消挂断
 
-- 专用 `call.hangup_requested` 使用 `pending/retrying → processing → processed`。
+- 专用 `call.hangup_requested` 使用 `pending/retrying → processing → processed`。kill 后等待可靠通道终态事件，不因单次 `uuid_exists=false` 提前终结 Call；无法确认时保持活动关系和容量并告警，必要时由带证据的 Admin review 收口。
 - 普通 EventWorker 显式排除该类型。
 - 即时 `HangupCallUseCase` 对终态幂等返回，非终态必须有实际 `freeswitch_uuid`。
 - 对账只有在 Call 进入 succeeded/failed/cancelled 后才标记 processed；发送 kill 不等于完成。

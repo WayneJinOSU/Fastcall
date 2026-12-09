@@ -646,7 +646,7 @@ class SchedulerTests(unittest.TestCase):
 
         asyncio.run(scenario())
 
-    def test_watchdog_force_finalizes_after_grace(self):
+    def test_watchdog_does_not_finalize_without_channel_confirmation(self):
         self._make_talking_call(NOW - datetime.timedelta(seconds=4000))
 
         async def scenario():
@@ -659,12 +659,11 @@ class SchedulerTests(unittest.TestCase):
             await scheduler.scan_once()
             self.uow.session.expire_all()
             call = self.uow.calls.get("call_1")
-            self.assertEqual(call.status, "failed")
-            self.assertEqual(call.result_code, "WATCHDOG_TIMEOUT")
-            self.assertEqual(call.termination_reason, "WATCHDOG_TIMEOUT")
-            self.assertEqual(self.uow.contacts.get("contact_1").status, "failed")
-            self.assertEqual(self.uow.tasks.get("task_1").status, "completed")
-            # 两次扫描只产生一条 watchdog 事件
+            self.assertEqual(call.status, "talking")
+            self.assertIsNone(call.result_code)
+            self.assertEqual(self.uow.contacts.get("contact_1").status, "calling")
+            self.assertEqual(self.uow.tasks.get("task_1").status, "running")
+            # 两次扫描只产生一条 watchdog 事件，但没有通道终止证据就保持活动
             self.assertEqual(self.uow.session.query(CallEventModel).count(), 1)
 
         asyncio.run(scenario())
@@ -688,7 +687,7 @@ class SchedulerTests(unittest.TestCase):
             self.assertEqual(self.uow.session.query(CallEventModel).count(), 2)
             await scheduler.scan_once()
             self.uow.session.expire_all()
-            self.assertEqual(self.uow.calls.get("call_1").status, "failed")
+            self.assertEqual(self.uow.calls.get("call_1").status, "talking")
             self.assertEqual(self.uow.session.query(CallEventModel).count(), 2)
 
         asyncio.run(scenario())

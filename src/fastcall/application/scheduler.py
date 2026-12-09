@@ -173,13 +173,8 @@ class DialScheduler:
                 hangup_requested = uow.call_events.has_event_id("fastcall", hangup_event_id)
                 if grace_deadline <= now and hangup_requested:
                     logger.warning(
-                        "Watchdog force finalizing call_id=%s task_id=%s status=%s stage_time=%s",
-                        call.id, call.task_id, call.status, stage_time,
-                    )
-                    FinalizeCallUseCase(uow, self.clock).execute(
-                        call.id, "failed", "WATCHDOG_TIMEOUT", "failed",
-                        expected_state_version=call.state_version,
-                        termination_reason="WATCHDOG_TIMEOUT",
+                        "Watchdog still waiting for confirmed channel termination call_id=%s task_id=%s status=%s",
+                        call.id, call.task_id, call.status,
                     )
                 elif not hangup_requested:
                     logger.warning(
