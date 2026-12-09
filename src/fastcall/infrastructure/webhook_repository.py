@@ -10,7 +10,7 @@ class SqlAlchemyWebhookWorkerRepository:
     def __init__(self, session):
         self.session = session
 
-    def claim_due(self, now, owner, lease_seconds=30, limit=20, include_result_changed=False):
+    def claim_due(self, now, owner, lease_seconds=60, limit=1, include_result_changed=False):
         lease_end = now + datetime.timedelta(seconds=lease_seconds)
         conditions = [
             or_(
@@ -30,7 +30,9 @@ class SqlAlchemyWebhookWorkerRepository:
             .where(*conditions)
             .order_by(WebhookDeliveryModel.created_at, WebhookDeliveryModel.id)
             .limit(limit)
-            .with_for_update()
+            .with_for_update(
+                skip_locked=self.session.get_bind().dialect.name == "mysql"
+            )
         ).scalars().all()
         for model in models:
             model.status = "delivering"
@@ -40,10 +42,19 @@ class SqlAlchemyWebhookWorkerRepository:
         self.session.flush()
         return models
 
-    def mark_delivered(self, delivery_id, owner, http_status, now):
-        model = self.session.get(WebhookDeliveryModel, delivery_id)
+    def _owned(self, delivery_id, owner):
+        model = self.session.execute(
+            select(WebhookDeliveryModel)
+            .where(WebhookDeliveryModel.id == delivery_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).scalar_one_or_none()
         if model is None or model.delivery_owner != owner or model.status != "delivering":
             raise RobotConfigError("WEBHOOK_LEASE_LOST", "Webhook delivery lease is no longer owned")
+        return model
+
+    def mark_delivered(self, delivery_id, owner, http_status, now):
+        model = self._owned(delivery_id, owner)
         model.status = "delivered"
         model.last_http_status = http_status
         model.last_error = None
@@ -53,9 +64,7 @@ class SqlAlchemyWebhookWorkerRepository:
         self.session.flush()
 
     def mark_retry(self, delivery_id, owner, error, now, *, max_attempts=10, http_status=None):
-        model = self.session.get(WebhookDeliveryModel, delivery_id)
-        if model is None or model.delivery_owner != owner or model.status != "delivering":
-            raise RobotConfigError("WEBHOOK_LEASE_LOST", "Webhook delivery lease is no longer owned")
+        model = self._owned(delivery_id, owner)
         model.last_http_status = http_status
         model.last_error = error[:1024]
         model.delivery_owner = None

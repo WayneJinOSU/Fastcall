@@ -4,9 +4,11 @@ import os
 import uuid
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 from fastcall.application.callback_admin import webhook_secret_aad
 from fastcall_core.application.dto import utcnow
+from fastcall_core.domain.errors import RobotConfigError
 from fastcall_core.infrastructure.outbound_orm import (
     CallAnalysisModel,
     WebhookDeliveryModel,
@@ -51,70 +53,125 @@ class WebhookWorker:
         self.require_tenant_credentials = require_tenant_credentials
 
     async def run_once(self):
-        uow = self.uow_factory()
-        try:
-            deliveries = uow.webhook_worker.claim_due(
-                self.clock(), self.owner,
-                include_result_changed=self.result_changed_enabled(),
-            )
-            uow.commit()
-        finally:
-            uow.close()
         results = []
-        for delivery in deliveries:
-            outcome_uow = self.uow_factory()
+        for _ in range(20):
+            attempt_owner = f"{self.owner[:31]}:{uuid.uuid4().hex}"
+            delivery_id = None
+            uow = self.uow_factory()
             try:
-                delivery = outcome_uow.session.get(WebhookDeliveryModel, delivery.id)
-                task = outcome_uow.tasks.get(delivery.task_id)
+                deliveries = uow.webhook_worker.claim_due(
+                    self.clock(), attempt_owner,
+                    include_result_changed=self.result_changed_enabled(),
+                )
+                if not deliveries:
+                    uow.rollback()
+                    break
+                delivery = deliveries[0]
+                delivery_id = delivery.id
+                task = uow.tasks.get(delivery.task_id)
                 if (
                     task is None
                     or task.organization_id != delivery.organization_id
                     or task.tenant_id != delivery.tenant_id
                 ):
                     raise RuntimeError("Webhook delivery ownership mismatch")
-                endpoint = outcome_uow.session.get(WebhookEndpointModel, delivery.endpoint_id)
+                endpoint = uow.session.get(WebhookEndpointModel, delivery.endpoint_id)
                 if endpoint is None or endpoint.status != "active":
                     delivery.status = "cancelled"
                     delivery.delivery_owner = None
                     delivery.delivery_lease_until = None
-                    outcome_uow.commit()
+                    uow.commit()
                     results.append((delivery.id, "cancelled"))
                     continue
-                if delivery.waiting_analysis and delivery.attempt_count == 1:
-                    self._freeze_payload(outcome_uow, delivery)
-                secret = self._secret(outcome_uow, delivery.tenant_id)
+                if delivery.waiting_analysis:
+                    self._freeze_payload(uow, delivery)
+                uow.commit()
+                endpoint_url = delivery.endpoint_url
+                payload_json = delivery.payload_json
+                event_id = delivery.event_id
+                event_type = delivery.event_type
+                tenant_id = delivery.tenant_id
+                attempt_count = delivery.attempt_count
+            except SQLAlchemyError as error:
+                uow.rollback()
+                if delivery_id is None:
+                    raise
+                outcome = self._retry_delivery(
+                    delivery_id, attempt_owner, type(error).__name__
+                )
+                results.append((delivery_id, outcome))
+                continue
+            except Exception as error:
+                if delivery_id is None:
+                    uow.rollback()
+                    raise
+                outcome = self._retry_claimed_delivery(
+                    uow, delivery_id, attempt_owner, type(error).__name__
+                )
+                results.append((delivery_id, outcome))
+                continue
+            finally:
+                uow.close()
+
+            outcome_uow = self.uow_factory()
+            try:
+                secret = self._secret(outcome_uow, tenant_id)
                 status = await self.sender.send(
-                    delivery.endpoint_url, delivery.payload_json, delivery.event_id,
-                    secret, event_type=delivery.event_type,
+                    endpoint_url, payload_json, event_id,
+                    secret, event_type=event_type,
                 )
                 if 200 <= status < 300:
                     outcome_uow.webhook_worker.mark_delivered(
-                        delivery.id, self.owner, status, self.clock()
+                        delivery_id, attempt_owner, status, self.clock()
                     )
                     outcome = "delivered"
                 else:
                     outcome = outcome_uow.webhook_worker.mark_retry(
-                        delivery.id, self.owner, f"HTTP {status}", self.clock(),
+                        delivery_id, attempt_owner, f"HTTP {status}", self.clock(),
                         max_attempts=self.max_attempts, http_status=status,
                     )
                 outcome_uow.commit()
-                if outcome == "failed":
-                    logger.error(
-                        "Webhook delivery failed permanently id=%s attempts=%s",
-                        delivery.id, delivery.attempt_count,
-                    )
-                results.append((delivery.id, outcome))
             except Exception as error:
                 outcome_uow.rollback()
-                outcome_uow.webhook_worker.mark_retry(
-                    delivery.id, self.owner, type(error).__name__, self.clock(),
-                    max_attempts=self.max_attempts,
+                outcome = self._retry_delivery(
+                    delivery_id, attempt_owner, type(error).__name__
                 )
-                outcome_uow.commit()
-                results.append((delivery.id, "retrying"))
             finally:
                 outcome_uow.close()
+            if outcome == "failed":
+                logger.error(
+                    "Webhook delivery failed permanently id=%s attempts=%s",
+                    delivery_id, attempt_count,
+                )
+            results.append((delivery_id, outcome))
         return results
+
+    def _retry_claimed_delivery(self, uow, delivery_id, attempt_owner, error):
+        try:
+            outcome = uow.webhook_worker.mark_retry(
+                delivery_id, attempt_owner, error, self.clock(),
+                max_attempts=self.max_attempts,
+            )
+            uow.commit()
+            return outcome
+        except RobotConfigError as error:
+            uow.rollback()
+            if error.code == "WEBHOOK_LEASE_LOST":
+                logger.info(
+                    "Webhook delivery attempt superseded id=%s owner=%s",
+                    delivery_id, attempt_owner,
+                )
+                return "lease_lost"
+            raise
+
+    def _retry_delivery(self, delivery_id, attempt_owner, error):
+        uow = self.uow_factory()
+        try:
+            return self._retry_claimed_delivery(
+                uow, delivery_id, attempt_owner, error
+            )
+        finally:
+            uow.close()
 
     def _secret(self, uow, tenant_id):
         record = uow.callbacks.get_secret(tenant_id)
@@ -125,8 +182,7 @@ class WebhookWorker:
             aad=webhook_secret_aad(tenant_id),
         )
 
-    @staticmethod
-    def _freeze_payload(uow, delivery):
+    def _freeze_payload(self, uow, delivery):
         analysis = None
         if delivery.call_id:
             analysis = uow.session.execute(
@@ -140,7 +196,7 @@ class WebhookWorker:
             }
             delivery.analysis_status = "ready"
             if delivery.analysis_ready_at is None:
-                delivery.analysis_ready_at = utcnow()
+                delivery.analysis_ready_at = self.clock()
         else:
             delivery.analysis_status = "timed_out"
         delivery.waiting_analysis = False

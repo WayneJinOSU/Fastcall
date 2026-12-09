@@ -1,3 +1,4 @@
+import datetime
 import os
 import time
 import unittest
@@ -19,7 +20,13 @@ from fastcall_core.application.outbound_ports import CallEventRecord
 from fastcall_core.domain.errors import RobotConfigError
 from fastcall_core.domain.tenancy import TenantScope
 from fastcall_core.infrastructure.orm import RobotAppVersionModel, RobotConfigAuditLogModel
-from fastcall_core.infrastructure.outbound_orm import CallEventModel, OutboundCallModel, OutboundTaskModel
+from fastcall_core.infrastructure.outbound_orm import (
+    CallEventModel,
+    OutboundCallModel,
+    OutboundTaskModel,
+    WebhookDeliveryModel,
+    WebhookEndpointModel,
+)
 from fastcall.application.outbound_tasks import OutboundTasksUseCase
 from fastcall.application.console_users import ConsoleUsersUseCase
 from fastcall.application.credential_admin import CredentialAdminUseCase
@@ -116,6 +123,74 @@ class MySQLIntegrationTests(unittest.TestCase):
         self.assertEqual(results[0]["robot_app_version_id"], results[1]["robot_app_version_id"])
         self.uow.session.rollback()
         self.assertEqual(self.uow.session.query(RobotAppVersionModel).count(), 1)
+
+    def test_webhook_claim_skips_rows_locked_by_another_worker(self):
+        report = self.apps.validate(self.app["app_id"], 1, self.validator)
+        published = PublicationUseCase(self.uow, self.validator).publish(
+            self.app["app_id"], 1, report["config_hash"], "integration"
+        )
+        task = task_record()
+        task.id = "task_mysql"
+        task.robot_app_id = self.app["app_id"]
+        task.robot_version_id = published["robot_app_version_id"]
+        self.uow.tasks.add(task)
+        self.uow.session.add(WebhookEndpointModel(
+            id="ep_mysql", tenant_id="tenant_default", url="https://crm.example/callback",
+            status="active", created_at=NOW, updated_at=NOW,
+        ))
+        self.uow.commit()
+        self.uow.session.add(WebhookDeliveryModel(
+            id="delivery_mysql", event_id="task:mysql", aggregate_type="task",
+            aggregate_id="task_mysql", aggregate_revision=1, task_id="task_mysql",
+            contact_id=None, call_id=None, event_type="task.completed", endpoint_id="ep_mysql",
+            endpoint_url="https://crm.example/callback", payload_json={"status": "completed"},
+            status="pending", delivery_owner=None, delivery_lease_until=None,
+            attempt_count=0, next_delivery_at=NOW, last_http_status=None,
+            last_error=None, delivered_at=None, created_at=NOW,
+        ))
+        self.uow.commit()
+        first = SqlAlchemyUnitOfWork(self.sessions())
+        second = SqlAlchemyUnitOfWork(self.sessions())
+        claimed = first.webhook_worker.claim_due(NOW, "worker-a")
+        self.assertEqual([item.id for item in claimed], ["delivery_mysql"])
+        executor = ThreadPoolExecutor(max_workers=1)
+        future = executor.submit(second.webhook_worker.claim_due, NOW, "worker-b")
+        try:
+            self.assertEqual(future.result(timeout=2), [])
+        finally:
+            first.rollback()
+            second.rollback()
+            first.close()
+            second.close()
+            executor.shutdown(wait=True)
+        third = SqlAlchemyUnitOfWork(self.sessions())
+        fourth = SqlAlchemyUnitOfWork(self.sessions())
+        try:
+            self.assertEqual(
+                [item.id for item in third.webhook_worker.claim_due(NOW, "worker-c")],
+                ["delivery_mysql"],
+            )
+            third.commit()
+            delivery = third.session.get(WebhookDeliveryModel, "delivery_mysql")
+            delivery.delivery_lease_until = NOW - datetime.timedelta(seconds=1)
+            third.commit()
+            self.assertEqual(
+                [item.id for item in fourth.webhook_worker.claim_due(NOW, "worker-d")],
+                ["delivery_mysql"],
+            )
+            fourth.commit()
+            with self.assertRaises(RobotConfigError):
+                third.webhook_worker.mark_delivered("delivery_mysql", "worker-c", 204, NOW)
+            third.rollback()
+            self.assertEqual(
+                fourth.session.get(WebhookDeliveryModel, "delivery_mysql").delivery_owner,
+                "worker-d",
+            )
+            fourth.webhook_worker.mark_delivered("delivery_mysql", "worker-d", 204, NOW)
+            fourth.commit()
+        finally:
+            third.close()
+            fourth.close()
 
     def test_triggers_reject_version_and_audit_mutation(self):
         report = self.apps.validate(self.app["app_id"], 1, self.validator)

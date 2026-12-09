@@ -144,6 +144,8 @@ Task 额度模式为 `task/app`：存量任务及显式提交 `max_concurrent_ca
 - **合并单条通知**：`contact.completed` 每通电话每地址恰好一条。未接听立即发送；已接听进入最多 60 秒分析等待（独立 `waiting_analysis/analysis_wait_until/analysis_ready_at` 状态，等待不计投递次数）；Agent 分析回传后提前唤醒并合并 `analysis` 块；超时降级为无分析发送且不再补发。`analysis_status` 区分 `not_applicable/ready/timed_out`。
 - **payload 冻结**：首次发送前物化分析并冻结 body，重试与手动重投永远使用同一 event_id 和同一 payload；每次投递生成新 timestamp 并重新计算签名。
 - **Worker**：密钥按 `delivery.tenant_id` 从 DB 解密（AAD 与生成/测试路径一致），逐条处理并保留过期租约恢复；body 与 `X-FastCall-Event-Type` 头同时携带 event_type，body 为权威。
+- **多实例领取**：每次只领取一条 Delivery，使用不超过 64 字符的独立 attempt owner 和 60 秒租约；MySQL 使用 `FOR UPDATE SKIP LOCKED` 避免 Worker 间等待同一行。endpoint 校验和 analysis payload 冻结与领取在同一事务提交后才发送 HTTP，崩溃重试不得改变 body。完成或重试前锁行并重新读取 owner/status，旧 attempt 被新 Worker 接管后不得覆盖结果；提交前异常也在同一事务落 retry/failed，避免队首忙循环。
+- **投递边界**：DNS 解析最多 5 秒，HTTP connect/write/read 沿用独立超时；请求头同时包含 `X-FastCall-Event-Id` 和 `Idempotency-Key`。对外仍是 at-least-once，接收端必须按 event ID 幂等。
 - `FASTCALL_WEBHOOK_ENABLE_RESULT_CHANGED` 默认 false，行为不变。
 - **对业务系统推送的回调共 4 种**：`contact.completed`（含可选 AI 分析块）、`contact.result_changed`、`task.completed`、`task.cancelled`。事件间不保证顺序（`task.completed` 可能早于最后一条联系人通知最多 60 秒），接收端按 revision 应用、按 event_id 幂等。`call.hangup_requested` 等为内部事件，不对外推送。
 - **测试回调**：Console 同步直发（复用同一 SecureWebhookSender/CallbackPolicy/租户密钥），合成 `webhook.test` 事件（不伪装真实业务事件）；DB 行锁原子限流（5 秒冷却、10 分钟 5 次），返回 test_event_id/HTTP 状态/耗时/稳定错误码，不写 delivery 表、不计入统计。
