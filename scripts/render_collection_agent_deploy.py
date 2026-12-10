@@ -4,7 +4,7 @@ from string import Template
 
 
 ROOT = Path(__file__).resolve().parents[1]
-TEMPLATE_PATH = ROOT / "deploy" / "collection-agent-deploy.yaml"
+TEMPLATE_PATH = ROOT / "deploy" / "k8s" / "collection-agent-deploy.yaml"
 DEFAULTS = {
     "PROJECT": "fastcall",
     "COLLECTION_AGENT_IMAGE": "collection-agent:stable",

@@ -156,7 +156,7 @@ MySQL 必须先导入 `deploy/mysql/agent_current_schema.sql`，Agent 不会自�
 
 ### 7.2 Kubernetes 多副本
 
-`deploy/collection-agent-deploy.yaml` 是 Deployment + ClusterIP Service + PDB 模板，由 `scripts/render_collection_agent_deploy.py` 使用进程环境变量渲染，不依赖 `envsubst`。默认两副本、滚动升级 `maxUnavailable=0`、跨节点尽量打散，并保留 300 秒终止时间和 10 秒 `preStop`，用于长 WebSocket 通话排空；正在进行的通话不会跨 Pod 迁移。
+`deploy/k8s/collection-agent-deploy.yaml` 是 Deployment + ClusterIP Service + PDB 模板，由 `scripts/render_collection_agent_deploy.py` 使用进程环境变量渲染，不依赖 `envsubst`。默认两副本、滚动升级 `maxUnavailable=0`、跨节点尽量打散，并保留 300 秒终止时间和 10 秒 `preStop`，用于长 WebSocket 通话排空；正在进行的通话不会跨 Pod 迁移。
 
 部署前置条件：
 
