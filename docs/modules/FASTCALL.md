@@ -118,7 +118,7 @@ Task 额度模式为 `task/app`：存量任务及显式提交 `max_concurrent_ca
 
 ### 5.1.1 任务完成、deadline 与在途看门狗
 
-`DialScheduler.scan_once` 每轮按固定顺序执行：恢复过期预留 → 完成扫描 → deadline 处理 → 看门狗 → 正常派发。
+`DialScheduler.scan_once` 每轮按固定顺序执行：恢复过期预留 → 完成扫描 → deadline 处理 → 看门狗 → 正常派发。过期预留先读取候选列表，再逐 Call 使用全新 UOW 独立提交；单条失败只回滚该条并记录日志，不阻塞其他恢复，也不释放已授权 Call。
 
 - **联系人解密隔离**：单条联系人出现 `DECRYPTION_FAILED` 时，不创建 Call；在同一事务中写入 `failed/DECRYPTION_FAILED`、结果版本和首次终态 `contact.completed`，随后继续其他任务，下一轮可选择同任务的下一联系人。没有其他待处理联系人时同时完成任务；密钥不可用、数据库故障等其他异常仍向上抛出，不伪装为联系人业务失败。
 - **完成扫描**：`SqlAlchemySchedulerRepository.list_completable_tasks` 用 `NOT EXISTS（未完成联系人）` 选出 running 候选任务，幂等调用 `CompleteTaskUseCase`，进入 completed 并产生 `task.completed` webhook。完成判定不再依赖"必须有通话收尾事件"。
@@ -320,7 +320,7 @@ Robot 版本和配置审计只追加，不允许 UPDATE/DELETE；数据库 Trigg
 
 ## 12. 命名与兼容约定
 
-- 控制面镜像为 `deploy/Dockerfile-fastcall`，控制面部署为 `deploy/fastcall-api-deploy.yaml`；当前 schema 快照为 `deploy/mysql/fastcall_current_schema.sql`。
+- 控制面镜像为 `deploy/Dockerfile-fastcall`，控制面部署为 `deploy/k8s/fastcall-api-deploy.yaml`；当前 schema 快照为 `deploy/mysql/fastcall_current_schema.sql`。
 - `FASTCALL_IMAGE`、`FASTCALL_ADAPTER_IMAGE` 和 `COLLECTION_AGENT_IMAGE` 分别对应三个独立镜像。
 - 配置统一使用 `FASTCALL_*`（通用 `DATABASE_URL` 除外），不再读取旧 `ROBOT_CONFIG_*` 环境变量。
 - 不再要求或维护 `robot_config_alembic_version`；既有库若含该历史表，不影响运行，也不再参与启动校验。

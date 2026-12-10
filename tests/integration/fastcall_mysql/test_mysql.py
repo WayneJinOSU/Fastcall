@@ -54,7 +54,7 @@ class MySQLIntegrationTests(unittest.TestCase):
         self.database_url = TEST_DATABASE_URL
         if not self.database_url.startswith("mysql+pymysql://"):
             raise RuntimeError("MySQL integration tests require a PyMySQL URL")
-        self.engine = create_engine(self.database_url)
+        self.engine = create_engine(self.database_url, isolation_level="READ COMMITTED")
         self.sessions = sessionmaker(self.engine, expire_on_commit=False)
         self._drop_schema()
         self._initialize_schema()

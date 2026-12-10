@@ -284,16 +284,14 @@ class SqlAlchemyOutboundCallRepository:
             statement = statement.where(OutboundCallModel.task_id == task_id)
         return self.session.execute(statement).scalar_one()
 
-    def count_active_by_app(self, app_id, for_update=False):
-        statement = select(func.count(OutboundCallModel.id)).join(
-            OutboundTaskModel,
-            OutboundCallModel.task_id == OutboundTaskModel.id,
-        ).where(
-            OutboundTaskModel.robot_app_id == app_id,
+    def count_active_by_app(self, app_id):
+        statement = select(func.count(OutboundCallModel.id)).where(
+            OutboundCallModel.task_id.in_(
+                select(OutboundTaskModel.id).where(OutboundTaskModel.robot_app_id == app_id)
+            ),
             OutboundCallModel.status.in_(sorted(status.value for status in ACTIVE_CALL_STATUSES)),
         )
-        if for_update:
-            statement = statement.with_for_update()
+        # READ COMMITTED 保证每次聚合读取最新提交，无需锁其他 Call/Task。
         return self.session.execute(statement).scalar_one()
 
     def count_active_by_apps(self, app_ids):

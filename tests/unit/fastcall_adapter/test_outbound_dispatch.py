@@ -2,10 +2,11 @@ import asyncio
 import datetime
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -15,6 +16,7 @@ from fastcall_core.application.call_events import AgentSessionUseCase
 from fastcall_adapter.application.dispatch import DispatchService
 from fastcall_adapter.application.telephony_events import FreeSwitchEventService
 from fastcall_adapter.infrastructure.uow import SqlAlchemyAdapterUnitOfWork
+from fastcall_adapter.infrastructure.dispatch_repository import SqlAlchemyDispatchRepository
 from fastcall_adapter.settings import Settings, result_changed_events_enabled
 from fastcall_core.infrastructure.orm import Base, RobotAppModel, RobotAppVersionModel
 from fastcall_core.infrastructure.routing_orm import (
@@ -454,13 +456,41 @@ class DispatchTests(unittest.TestCase):
     def test_originate_timeout_enters_checking_without_retry(self):
         async def scenario():
             gateway = FakeGateway(fail=True)
-            result = await self._service(gateway).dispatch("call_1")
+            with self.assertLogs("fastcall_adapter.application.dispatch", level="WARNING") as logs:
+                result = await self._service(gateway).dispatch("call_1")
+            self.assertIn("call_1", "\n".join(logs.output))
             self.assertEqual(result["dispatch"], "checking")
             self.assertEqual(len(gateway.originate_calls), 1)
             call = self.uow.calls.get("call_1")
             self.assertEqual(call.status, "checking")
             self.assertEqual(call.result_code, "ORIGINATE_RESULT_UNKNOWN")
             self.assertEqual(self.uow.contacts.get("contact_1").retry_count, 0)
+
+        asyncio.run(scenario())
+
+    def test_deadlock_retries_authorization_without_duplicate_originate(self):
+        original = SqlAlchemyDispatchRepository.authorize
+        calls = 0
+
+        def flaky_authorize(self, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise OperationalError("deadlock", {}, Exception(1213, "deadlock"))
+            return original(self, *args, **kwargs)
+
+        async def scenario():
+            gateway = FakeGateway()
+            with patch.object(
+                SqlAlchemyDispatchRepository, "authorize", flaky_authorize
+            ), patch(
+                "fastcall_core.application.lock_retry.asyncio.sleep", new_callable=AsyncMock
+            ):
+                result = await self._service(gateway).dispatch("call_1")
+            self.assertEqual(result["dispatch"], "started")
+            self.assertEqual(len(gateway.originate_calls), 1)
+            self.assertEqual(calls, 2)
+            self.assertEqual(self.uow.calls.get("call_1").status, "dialing")
 
         asyncio.run(scenario())
 
@@ -551,7 +581,9 @@ class DispatchTests(unittest.TestCase):
         call_model = self.uow.session.get(OutboundCallModel, "call_1")
         call_model.check_deadline_at = NOW - datetime.timedelta(seconds=1)
         self.uow.commit()
-        self.assertEqual(CallCheckUseCase(self.uow).expire_checks(), ["call_1"])
+        with self.assertLogs("fastcall_adapter.application.call_checks", level="ERROR") as logs:
+            self.assertEqual(CallCheckUseCase(self.uow).expire_checks(), ["call_1"])
+        self.assertIn("manual review required call_id=call_1", "\n".join(logs.output))
         call = self.uow.calls.get("call_1")
         contact = self.uow.contacts.get("contact_1")
         self.assertEqual(call.status, "unknown")

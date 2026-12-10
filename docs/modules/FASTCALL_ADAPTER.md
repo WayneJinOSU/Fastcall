@@ -120,7 +120,7 @@ Adapter 使用 `fastcall_adapter.api.app.create_app()`，不 import 控制面应
 
 review 在 Adapter 中完成 gateway 检查、必要挂断、结果修订、事件和 Outbox。控制面代理不参与该事务。无 gateway 时不得释放活动 Call。
 
-`unknown` 会保留 Contact 的活动 Call 关系并继续占用容量，任务却可能已 completed。后续需要可靠终态或 review 释放容量；挂断指令也只有观察到终态后才算 processed。
+`unknown` 会保留 Contact 的活动 Call 关系并继续占用容量，任务却可能已 completed。后续需要可靠终态或 review 释放容量；挂断指令也只有观察到终态后才算 processed。进入 checking、成功恢复和核查超时分别记录 warning/info/error 日志；unknown 明确告警并要求带证据的人工 review，不自动重拨。
 
 ### 取消挂断
 

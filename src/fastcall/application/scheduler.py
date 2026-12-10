@@ -6,6 +6,7 @@ import logging
 
 from fastcall_core.application.dto import new_id, utcnow
 from fastcall_core.application.reservations import ReleaseUnauthorizedReservationUseCase
+from fastcall_core.application.lock_retry import run_with_lock_retry
 from fastcall_core.application.call_results import (
     CompleteTaskUseCase,
     FailContactUseCase,
@@ -53,18 +54,28 @@ class DialScheduler:
         phone = phone or self._phone(contact)
         return self.phone_hmac.all_versions(phone)
 
-    def recover_expired_reservations(self):
+    async def recover_expired_reservations(self):
         now = self.clock()
         uow = self.uow_factory()
         try:
-            recovered = []
-            for call in uow.scheduling.list_expired_reservations(now):
-                ReleaseUnauthorizedReservationUseCase(uow, self.clock).execute(
-                    call.id, commit=False
+            expired = uow.scheduling.list_expired_reservations(now)
+        finally:
+            uow.close()
+        recovered = []
+        for expired_call in expired:
+            try:
+                await run_with_lock_retry(
+                    lambda: self._recover_reservation(expired_call.id)
                 )
-                recovered.append(call.id)
-            uow.commit()
-            return recovered
+                recovered.append(expired_call.id)
+            except Exception:
+                logger.exception("Failed to recover expired reservation call_id=%s", expired_call.id)
+        return recovered
+
+    async def _recover_reservation(self, call_id):
+        uow = self.uow_factory()
+        try:
+            ReleaseUnauthorizedReservationUseCase(uow, self.clock).execute(call_id)
         except Exception:
             uow.rollback()
             raise
@@ -189,8 +200,67 @@ class DialScheduler:
             finally:
                 uow.close()
 
+    async def _reserve_contact(self, task, now):
+        uow = self.uow_factory()
+        try:
+            uow.scheduling.promote_due_retries(task.id, now)
+            contacts = uow.contacts.list_due(task.id, now)
+            if not contacts:
+                uow.commit()
+                return None
+            contact = contacts[0]
+            try:
+                phone = self._phone(contact)
+            except RobotConfigError as error:
+                if error.code != "DECRYPTION_FAILED":
+                    raise
+                FailContactUseCase(uow, self.clock).execute(
+                    contact.id, error.code, error.code, now=now, commit=False,
+                )
+                uow.commit()
+                logger.warning(
+                    "Contact marked failed after decryption error task_id=%s contact_id=%s",
+                    task.id, contact.id,
+                )
+                return None
+            call_id = new_id("call")
+            reservation = uow.scheduling.reserve_dialable(
+                contact.id,
+                call_id,
+                new_id("origin"),
+                now,
+                now + datetime.timedelta(seconds=self.reservation_timeout_sec),
+                self._hmac_versions(uow, contact, phone),
+                self.global_max_concurrent,
+                self.global_calls_per_minute,
+                auto_route=True,
+                phone=phone,
+            )
+            if reservation.call is None:
+                contact = uow.contacts.get(contact.id)
+                if (
+                    reservation.reason == "no_eligible_route"
+                    and contact.pending_failover_from_call_id is not None
+                ):
+                    parent = uow.calls.get(contact.pending_failover_from_call_id)
+                    FinalizeCallUseCase(uow, self.clock).execute(
+                        parent.id, parent.status, parent.result_code, "failed",
+                        allow_retry=True, contact_only=True, commit=False,
+                    )
+                    uow.commit()
+                else:
+                    uow.rollback()
+                return None
+            uow.commit()
+            return call_id
+        except Exception:
+            uow.rollback()
+            raise
+        finally:
+            uow.close()
+
     async def scan_once(self):
-        self.recover_expired_reservations()
+        await self.recover_expired_reservations()
         now = self.clock()
         self.complete_finished_tasks(now)
         await self.stop_deadline_exceeded_tasks(now)
@@ -204,63 +274,12 @@ class DialScheduler:
         finally:
             task_uow.close()
         for task in tasks:
-            uow = self.uow_factory()
-            try:
-                uow.scheduling.promote_due_retries(task.id, now)
-                contacts = uow.contacts.list_due(task.id, now)
-                if not contacts:
-                    uow.commit()
-                    continue
-                contact = contacts[0]
-                try:
-                    phone = self._phone(contact)
-                except RobotConfigError as error:
-                    if error.code != "DECRYPTION_FAILED":
-                        raise
-                    FailContactUseCase(uow, self.clock).execute(
-                        contact.id, error.code, error.code, now=now, commit=False,
-                    )
-                    uow.commit()
-                    logger.warning(
-                        "Contact marked failed after decryption error task_id=%s contact_id=%s",
-                        task.id, contact.id,
-                    )
-                    continue
-                call_id = new_id("call")
-                reservation = uow.scheduling.reserve_dialable(
-                    contact.id,
-                    call_id,
-                    new_id("origin"),
-                    now,
-                    now + datetime.timedelta(seconds=self.reservation_timeout_sec),
-                    self._hmac_versions(uow, contact, phone),
-                    self.global_max_concurrent,
-                    self.global_calls_per_minute,
-                    auto_route=True,
-                    phone=phone,
-                )
-                if reservation.call is None:
-                    contact = uow.contacts.get(contact.id)
-                    if (
-                        reservation.reason == "no_eligible_route"
-                        and contact.pending_failover_from_call_id is not None
-                    ):
-                        parent = uow.calls.get(contact.pending_failover_from_call_id)
-                        FinalizeCallUseCase(uow, self.clock).execute(
-                            parent.id, parent.status, parent.result_code, "failed",
-                            allow_retry=True, contact_only=True, commit=False,
-                        )
-                        uow.commit()
-                    else:
-                        uow.rollback()
-                    continue
-                uow.commit()
-                created.append(call_id)
-            except Exception:
-                uow.rollback()
-                raise
-            finally:
-                uow.close()
+            call_id = await run_with_lock_retry(
+                lambda: self._reserve_contact(task, now)
+            )
+            if call_id is None:
+                continue
+            created.append(call_id)
             try:
                 await self.dispatcher.dispatch(call_id)
             except Exception as error:

@@ -35,7 +35,7 @@ class CancelTaskUseCase:
             active_call_ids = []
             for contact in contacts:
                 if contact.active_call_id:
-                    call = self.uow.calls.get_for_update(contact.active_call_id)
+                    call = self.uow.calls.get(contact.active_call_id)
                     if (
                         call is None
                         or call.task_id != task.id

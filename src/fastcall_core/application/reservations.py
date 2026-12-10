@@ -1,5 +1,7 @@
 from fastcall_core.application.call_results import FinalizeCallUseCase
 from fastcall_core.application.dto import utcnow
+from fastcall_core.domain.calls import CallStatus
+from fastcall_core.domain.errors import RobotConfigError
 from fastcall_core.domain.outbound_tasks import TaskStatus
 
 
@@ -13,6 +15,11 @@ class ReleaseUnauthorizedReservationUseCase:
         termination_reason="RESERVATION_EXPIRED",
     ):
         call = self.uow.calls.get(call_id)
+        if call.status != CallStatus.RESERVED.value or call.dial_requested_at is not None:
+            raise RobotConfigError(
+                "RESERVATION_NOT_RELEASABLE",
+                "Only a reserved Call without dial authorization can be released",
+            )
         if call.trunk_id is not None:
             self.uow.sessions.lock_routed(call_id)
         self.uow.recovery_probes.release(call_id)

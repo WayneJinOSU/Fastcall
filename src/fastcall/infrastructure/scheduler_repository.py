@@ -212,7 +212,7 @@ class SqlAlchemySchedulerRepository:
             return ReservationResult(None, "app_quota_missing")
         if (
             app.max_concurrent_calls is not None
-            and self.calls.count_active_by_app(app.id, for_update=True) >= app.max_concurrent_calls
+            and self.calls.count_active_by_app(app.id) >= app.max_concurrent_calls
         ):
             return ReservationResult(None, "app_backpressure")
         if app.next_dial_at and app.next_dial_at > now:

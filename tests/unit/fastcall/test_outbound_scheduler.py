@@ -1,11 +1,14 @@
 import asyncio
 import datetime
 import unittest
+from unittest.mock import AsyncMock, patch
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.exc import OperationalError
 
 from fastcall.application.scheduler import DialScheduler
+from fastcall_core.application.reservations import ReleaseUnauthorizedReservationUseCase
 from fastcall_core.domain.calling_windows import (
     is_within_calling_window,
     next_calling_window,
@@ -26,6 +29,7 @@ from fastcall_core.infrastructure.routing_orm import (
 )
 from fastcall.infrastructure.security import PhoneHmac, SecretCodec
 from fastcall.infrastructure.unit_of_work import SqlAlchemyUnitOfWork
+from fastcall.infrastructure.scheduler_repository import SqlAlchemySchedulerRepository
 from fastcall.infrastructure.tenant_orm import TenantModel
 from tests.unit.fastcall.fixtures import valid_config
 from tests.unit.fastcall.test_outbound_repositories import NOW, contact_record, task_record
@@ -167,6 +171,31 @@ class SchedulerTests(unittest.TestCase):
             call = self.uow.calls.get(created[0])
             self.assertEqual(call.status, "reserved")
             self.assertEqual(self.uow.contacts.get("contact_1").active_call_id, call.id)
+
+        asyncio.run(scenario())
+
+    def test_scheduler_retries_lock_contention_before_dispatch(self):
+        original = SqlAlchemySchedulerRepository.reserve_dialable
+        calls = 0
+
+        def flaky_reserve(self, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise OperationalError("deadlock", {}, Exception(1213, "deadlock"))
+            return original(self, *args, **kwargs)
+
+        async def scenario():
+            dispatcher = FakeDispatcher()
+            with patch.object(
+                SqlAlchemySchedulerRepository, "reserve_dialable", flaky_reserve
+            ), patch(
+                "fastcall_core.application.lock_retry.asyncio.sleep", new_callable=AsyncMock
+            ):
+                created = await self._scheduler(dispatcher).scan_once()
+            self.assertEqual(len(created), 1)
+            self.assertEqual(dispatcher.calls, created)
+            self.assertEqual(calls, 2)
 
         asyncio.run(scenario())
 
@@ -383,7 +412,7 @@ class SchedulerTests(unittest.TestCase):
             child = self.uow.session.get(OutboundCallModel, created[0])
             child.reserved_until = NOW - datetime.timedelta(seconds=1)
             self.uow.commit()
-            self.assertEqual(scheduler.recover_expired_reservations(), [child.id])
+            self.assertEqual(await scheduler.recover_expired_reservations(), [child.id])
             contact = self.uow.contacts.get("contact_1")
             self.assertEqual(contact.status, "pending")
             self.assertEqual(contact.retry_count, 0)
@@ -544,11 +573,61 @@ class SchedulerTests(unittest.TestCase):
         self.uow.calls.reserve("contact_1", "call_1", "origin_1", NOW, NOW)
         self.uow.commit()
         scheduler = self._scheduler(FakeDispatcher())
-        self.assertEqual(scheduler.recover_expired_reservations(), ["call_1"])
+        self.assertEqual(asyncio.run(scheduler.recover_expired_reservations()), ["call_1"])
         contact = self.uow.contacts.get("contact_1")
         self.assertEqual(contact.status, "pending")
         self.assertEqual(contact.retry_count, 0)
         self.assertEqual(self.uow.results.call_history("contact_1")["call_count"], 0)
+
+    def test_one_poisoned_reservation_does_not_block_other_recovery(self):
+        self.uow.calls.reserve("contact_1", "call_1", "origin_1", NOW, NOW)
+        second = contact_record()
+        second.id = "contact_2"
+        second.customer_contact_id = "customer_2"
+        second.import_seq = 2
+        second.phone_hmac = "b" * 64
+        second.phone_ciphertext = self.codec.encrypt("+15550000002")
+        self.uow.contacts.add(second)
+        self.uow.calls.reserve("contact_2", "call_2", "origin_2", NOW, NOW)
+        self.uow.commit()
+        original_execute = ReleaseUnauthorizedReservationUseCase.execute
+
+        def fail_first(self, call_id, *args, **kwargs):
+            if call_id == "call_1":
+                raise RuntimeError("poisoned reservation")
+            return original_execute(self, call_id, *args, **kwargs)
+
+        scheduler = self._scheduler(FakeDispatcher())
+        with patch.object(
+            ReleaseUnauthorizedReservationUseCase, "execute", fail_first
+        ), self.assertLogs("fastcall.application.scheduler", level="ERROR") as logs:
+            self.assertEqual(asyncio.run(scheduler.recover_expired_reservations()), ["call_2"])
+        self.assertIn("poisoned reservation", "\n".join(logs.output))
+        self.uow.session.expire_all()
+        self.assertEqual(self.uow.calls.get("call_1").status, "reserved")
+        self.assertEqual(self.uow.contacts.get("contact_1").status, "calling")
+        self.assertEqual(self.uow.calls.get("call_2").status, "cancelled")
+        self.assertEqual(self.uow.contacts.get("contact_2").status, "pending")
+
+    def test_recovery_rejects_call_authorized_after_candidate_scan(self):
+        self.uow.calls.reserve("contact_1", "call_1", "origin_1", NOW, NOW)
+        call = self.uow.session.get(OutboundCallModel, "call_1")
+        call.status = "dialing"
+        call.dial_requested_at = NOW
+        task = self.uow.session.get(OutboundTaskModel, "task_1")
+        task.status = "cancelled"
+        self.uow.commit()
+        scheduler = self._scheduler(FakeDispatcher())
+        with patch(
+            "fastcall.infrastructure.scheduler_repository.SqlAlchemySchedulerRepository.list_expired_reservations",
+            return_value=[call],
+        ), self.assertLogs("fastcall.application.scheduler", level="ERROR") as logs:
+            self.assertEqual(asyncio.run(scheduler.recover_expired_reservations()), [])
+        self.assertIn("Only a reserved Call without dial authorization", "\n".join(logs.output))
+        self.uow.session.expire_all()
+        self.assertEqual(self.uow.calls.get("call_1").status, "dialing")
+        self.assertEqual(self.uow.contacts.get("contact_1").status, "calling")
+        self.assertEqual(self.uow.contacts.get("contact_1").active_call_id, "call_1")
 
     def test_scheduler_completes_task_with_only_terminal_contacts(self):
         contact = self.uow.session.get(TaskContactModel, "contact_1")

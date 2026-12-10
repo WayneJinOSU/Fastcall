@@ -1,6 +1,7 @@
 import asyncio
 import datetime
 import unittest
+from unittest.mock import patch
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -157,6 +158,15 @@ class HangupFlowTests(unittest.TestCase):
         )
         self.assertEqual(asyncio.run(reconcile.run_once()), [("evt_watchdog", "waiting")])
         self.assertEqual(gateway.killed, [("channel-1", "NORMAL_CLEARING")])
+
+    def test_cancel_does_not_lock_call_before_terminal_contact_order(self):
+        with patch.object(
+            self.uow.calls, "get_for_update",
+            side_effect=AssertionError("Call must not be locked before Contact"),
+        ):
+            result = self._cancel(FakeHangupClient())
+        self.assertEqual(result["status"], "cancelled")
+        self.assertEqual(len(self._instructions()), 1)
 
     def test_cancel_finalizes_unauthorized_reservation_without_requeue(self):
         task = self.uow.session.get(OutboundTaskModel, "task_1")

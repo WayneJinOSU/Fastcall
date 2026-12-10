@@ -11,7 +11,10 @@ class Database:
 
     @classmethod
     def create(cls, database_url: str):
-        engine = create_engine(database_url, pool_pre_ping=True, pool_recycle=1800)
+        engine = create_engine(
+            database_url, pool_pre_ping=True, pool_recycle=1800,
+            isolation_level="READ COMMITTED",
+        )
         return cls(engine=engine, session_factory=sessionmaker(engine, expire_on_commit=False))
 
     def ping(self) -> None:

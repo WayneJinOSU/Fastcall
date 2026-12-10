@@ -6,6 +6,7 @@ from fastcall_core.domain.outbound_tasks import TaskStatus
 from fastcall_core.infrastructure.outbound_orm import (
     OutboundCallModel,
 )
+from fastcall_core.infrastructure.tenant_orm import TenantModel
 from fastcall_core.infrastructure.routing_orm import (
     SipTrunkHealthModel, SipTrunkModel, TenantTrunkGrantModel,
 )
@@ -55,6 +56,11 @@ class SqlAlchemyAgentSessionRepository:
             raise RobotConfigError("OUTBOUND_CALL_NOT_FOUND", "Outbound call not found")
         task = self.tasks.get_for_update(existing.task_id)
         contact = self.contacts.get_for_update(existing.contact_id)
+        self.session.execute(
+            select(TenantModel).where(
+                TenantModel.id == existing.tenant_id,
+            ).with_for_update()
+        ).scalar_one_or_none()
         trunk = self.session.execute(
             select(SipTrunkModel).where(
                 SipTrunkModel.id == existing.trunk_id,

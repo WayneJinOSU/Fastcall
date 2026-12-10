@@ -1,15 +1,22 @@
 import asyncio
 import hashlib
 import json
+import logging
 import uuid
 from dataclasses import dataclass, field
 
+from sqlalchemy.exc import OperationalError
+
 from fastcall_core.application.call_results import FinalizeCallUseCase
+from fastcall_core.application.lock_retry import is_lock_contention, run_with_lock_retry
 from fastcall_core.application.reservations import ReleaseUnauthorizedReservationUseCase
 from fastcall_core.application.dto import new_id, utcnow
 from fastcall_core.application.outbound_ports import CallEventRecord
 from fastcall_core.domain.errors import RobotConfigError
 from fastcall_adapter.application.dial_numbers import dial_callee, validate_callee
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -77,42 +84,57 @@ class DispatchService:
         async with context.lock:
             if context.state == "STARTED":
                 return {"call_id": call_id, "dispatch": "already_started"}
-            uow = self.uow_factory()
-            try:
-                call = uow.calls.get(call_id)
-                if call is None:
-                    raise RobotConfigError("OUTBOUND_CALL_NOT_FOUND", "Outbound call not found")
-                if call.dial_requested_at is not None or call.status != "reserved":
-                    return self._checking(uow, call_id)
-                task = uow.tasks.get(call.task_id)
-                if task.origin == "mock_call":
-                    raise RobotConfigError("MOCK_CALL_DISABLED", "Mock Call has been removed")
-                if not self.sip_enabled:
-                    raise RobotConfigError("SIP_NOT_CONFIGURED", "SIP is not configured")
-                phone = validate_callee(self._phone(uow, call))
-                await self._check_capability(uow, call)
-                uow.dispatch.authorize(
-                    call_id,
-                    call.state_version,
-                    self.adapter_boot_id,
-                    self.clock(),
-                    self._hmac_versions(uow, call, phone),
-                    self.global_max_concurrent,
-                    self.global_calls_per_minute,
-                    destination=phone,
-                )
-                uow.commit()
-            except RobotConfigError as error:
-                uow.rollback()
-                self._release_or_fail(uow, call_id, error.code)
-                raise
-            except Exception:
-                uow.rollback()
-                uow.close()
-                return await self._after_unknown_commit(call_id, context)
-            else:
-                uow.close()
+            authorization = await run_with_lock_retry(
+                lambda: self._authorize_call(call_id, context)
+            )
+            if authorization is not None:
+                return authorization
             return await self._originate_once(call_id, context)
+
+    async def _authorize_call(self, call_id, context):
+        uow = self.uow_factory()
+        try:
+            call = uow.calls.get(call_id)
+            if call is None:
+                raise RobotConfigError("OUTBOUND_CALL_NOT_FOUND", "Outbound call not found")
+            if call.dial_requested_at is not None or call.status != "reserved":
+                return self._checking(uow, call_id)
+            task = uow.tasks.get(call.task_id)
+            if task.origin == "mock_call":
+                raise RobotConfigError("MOCK_CALL_DISABLED", "Mock Call has been removed")
+            if not self.sip_enabled:
+                raise RobotConfigError("SIP_NOT_CONFIGURED", "SIP is not configured")
+            phone = validate_callee(self._phone(uow, call))
+            await self._check_capability(uow, call)
+            uow.dispatch.authorize(
+                call_id,
+                call.state_version,
+                self.adapter_boot_id,
+                self.clock(),
+                self._hmac_versions(uow, call, phone),
+                self.global_max_concurrent,
+                self.global_calls_per_minute,
+                destination=phone,
+            )
+            uow.commit()
+        except RobotConfigError as error:
+            uow.rollback()
+            self._release_or_fail(uow, call_id, error.code)
+            raise
+        except OperationalError as error:
+            uow.rollback()
+            if is_lock_contention(error):
+                raise
+            return await self._after_unknown_commit(call_id, context)
+        except Exception:
+            uow.rollback()
+            uow.close()
+            return await self._after_unknown_commit(call_id, context)
+        finally:
+            if not uow.session.is_active:
+                uow.rollback()
+            uow.close()
+        return None
 
     async def _after_unknown_commit(self, call_id, context):
         uow = self.uow_factory()
@@ -136,6 +158,10 @@ class DispatchService:
         try:
             uow.dispatch.mark_checking(call_id, self.clock())
             uow.commit()
+            logger.warning(
+                "Dispatch outcome is unknown; Call requires channel reconciliation call_id=%s",
+                call_id,
+            )
             return {"call_id": call_id, "dispatch": "checking"}
         finally:
             uow.close()

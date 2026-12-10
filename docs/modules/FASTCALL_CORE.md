@@ -102,11 +102,17 @@ src/fastcall_core/
 `ReleaseUnauthorizedReservationUseCase` 统一处理 Scheduler 和 Adapter 的释放：
 
 - 正常任务确认未授权后释放并重新 pending；failover child 也回普通 pending，不再按父结果消费业务重试。
-- 已取消任务使用 cancelled 终态，不让联系人重新 pending。
-- 保留 `state_version`、活动关系和 `dial_requested_at IS NULL` 条件。
+- 已取消任务使用 cancelled 终态，不让联系人重新 pending；但入口仍先强制校验 `reserved + dial_requested_at IS NULL`，取消分支不得绕过未授权栅栏。
+- 保留 `state_version`、活动关系和 `dial_requested_at IS NULL` 条件；候选读取后被 Adapter 授权时拒绝释放并保留活动关系。
 - 释放接收实际失败原因；App 背压保留 `APP_*`，普通过期使用 `RESERVATION_EXPIRED`。
 
 ## 5. DAO 与 UOW 规则
+
+### 锁顺序
+
+共享路由/终态链路按 `scheduler_state → App → Task → Contact → Tenant → Trunk → Grant → Health → Call` 获取行锁。`lock_routed` 在 Contact 后、Trunk 前锁 Tenant；取消流程不得提前锁 Call，再进入终态用例反向锁 Contact。FastCall/Adapter 的 MySQL 明确使用 `READ COMMITTED`，使等待 `scheduler_state` 后的配额聚合读取最新提交；聚合只读且不加行锁，避免与事件链形成 ABBA。后续修改必须保持该顺序，不得在网络调用期间扩大事务范围。
+
+MySQL `1213/1205` 仅由 `run_with_lock_retry` 包裹纯数据库预留、恢复和授权段：每次 rollback/close 后新建 UOW，最多 3 次并带短退避与随机抖动。不得把 HTTP dispatch、ESL originate、媒体或其他外部副作用纳入重试边界。
 
 ### 共享 DAO
 

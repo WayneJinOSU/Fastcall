@@ -32,6 +32,7 @@ class CallCheckUseCase:
                     self.uow.telephony.restore_active(call.id, call.state_version, self.clock())
                     self.uow.commit()
                     restored.append(call.id)
+                    logger.info("Restored answered channel after dispatch check call_id=%s", call.id)
             except Exception as error:
                 self.uow.rollback()
                 logger.warning("Call restore failed call_id=%s error=%s", call.id, type(error).__name__)
@@ -49,6 +50,10 @@ class CallCheckUseCase:
                     failure_code="CALL_CHECK_TIMEOUT", termination_reason="CHECK_DEADLINE_EXCEEDED",
                 )
                 expired.append(call.id)
+                logger.error(
+                    "Call check timed out; manual review required call_id=%s",
+                    call.id,
+                )
             except Exception as error:
                 self.uow.rollback()
                 logger.warning("Call check failed call_id=%s error=%s", call.id, type(error).__name__)

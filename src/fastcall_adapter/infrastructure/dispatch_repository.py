@@ -76,7 +76,7 @@ class SqlAlchemyDispatchRepository:
             raise RobotConfigError("CALL_BLACKLISTED", "Phone number is blacklisted")
         if (
             app.max_concurrent_calls is not None
-            and self.aggregate.calls.count_active_by_app(app.id, for_update=True) > app.max_concurrent_calls
+            and self.aggregate.calls.count_active_by_app(app.id) > app.max_concurrent_calls
         ):
             raise RobotConfigError("APP_CAPACITY_EXCEEDED", "App call capacity is exhausted")
         if app.next_dial_at and app.next_dial_at > now:
