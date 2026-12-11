@@ -114,9 +114,10 @@ class MediaBridge:
                 self.hangup_requested = True
                 await self.on_hangup(event.get("data", {}).get("code", 480))
                 continue
+            accepted = True
             if self.on_agent_event is not None:
-                await self.on_agent_event(event)
-            if event.get("event") == "session.completed":
+                accepted = await self.on_agent_event(event)
+            if event.get("event") == "session.completed" and accepted is not False:
                 self._agent_completed.set()
                 break
 

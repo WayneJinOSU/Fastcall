@@ -18,6 +18,7 @@ class CallStatus(str, Enum):
 
 class DialPhase(str, Enum):
     PREPARED = "prepared"
+    ORIGINATING = "originating"
     DIAL_REQUESTED = "dial_requested"
     ACKNOWLEDGED = "acknowledged"
     UNKNOWN = "unknown"

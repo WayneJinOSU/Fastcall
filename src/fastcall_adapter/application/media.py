@@ -9,6 +9,7 @@ import websockets
 from fastcall_core.application.call_events import AgentSessionUseCase
 from fastcall_core.application.call_results import FinalizeCallUseCase
 from fastcall_core.application.dto import utcnow
+from fastcall_core.domain.errors import RobotConfigError
 from fastcall_adapter.application.media_bridge import (
     AgentReadyTimeout,
     MediaBridge,
@@ -67,23 +68,32 @@ class AdapterMediaRuntime:
     async def _agent_event(self, call_id, event):
         action = event.get("event", "").removeprefix("session.")
         if action not in ("attached", "ready", "failed", "completed"):
-            return
+            return False
         occurred = datetime.datetime.fromisoformat(event["occurred_at"].replace("Z", "+00:00"))
         occurred = occurred.astimezone(datetime.timezone.utc).replace(tzinfo=None)
-        if action == "failed":
-            result = await self.fail_session(
-                call_id, event["claim_generation"], event["agent_version"], occurred,
-                event["event_id"], event.get("detail"),
-            )
-        else:
-            uow = self.uow_factory()
-            try:
-                result = AgentSessionUseCase(uow, self.secret_codec, self.clock).handle(
-                    call_id, action, event["claim_generation"], event["agent_version"],
-                    occurred, event["event_id"], event.get("detail"),
+        try:
+            if action == "failed":
+                result = await self.fail_session(
+                    call_id, event["claim_generation"], event["agent_version"], occurred,
+                    event["event_id"], event.get("detail"),
                 )
-            finally:
-                uow.close()
+            else:
+                uow = self.uow_factory()
+                try:
+                    result = AgentSessionUseCase(uow, self.secret_codec, self.clock).handle(
+                        call_id, action, event["claim_generation"], event["agent_version"],
+                        occurred, event["event_id"], event.get("detail"),
+                    )
+                finally:
+                    uow.close()
+        except RobotConfigError as error:
+            if error.code != "STALE_CLAIM_GENERATION":
+                raise
+            logger.warning(
+                "Ignoring stale Agent event call_id=%s event_id=%s generation=%s",
+                call_id, event["event_id"], event["claim_generation"],
+            )
+            return False
         pending = self._pending.get(call_id)
         await pending.agent_ws.send(json.dumps({
             "event": "ack", "event_id": event["event_id"]
@@ -96,6 +106,7 @@ class AdapterMediaRuntime:
                 await pending.bridge.mark_ready()
         if action == "completed":
             await self._hangup(call_id, 480)
+        return True
 
     async def _hangup(self, call_id, code):
         uow = self.uow_factory()

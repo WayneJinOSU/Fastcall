@@ -276,6 +276,9 @@ CREATE TABLE IF NOT EXISTS `outbound_call` (
   `robot_version_id` varchar(40) NOT NULL,
   `config_hash` varchar(71) NOT NULL,
   `adapter_boot_id` varchar(40) DEFAULT NULL,
+  `adapter_owner_epoch` bigint NOT NULL DEFAULT 0,
+  `adapter_owner_lease_until` datetime(6) DEFAULT NULL,
+  `originate_deadline_at` datetime(6) DEFAULT NULL,
   `reserved_until` datetime DEFAULT NULL,
   `origination_uuid` varchar(40) NOT NULL,
   `freeswitch_uuid` varchar(40) DEFAULT NULL,
@@ -320,6 +323,8 @@ CREATE TABLE IF NOT EXISTS `outbound_call` (
   KEY `ix_call_trunk_status` (`trunk_id`,`status`,`created_at`),
   KEY `ix_call_tenant_status` (`tenant_id`,`status`,`created_at`),
   KEY `ix_call_tenant_created_id` (`tenant_id`,`created_at`,`id`),
+  KEY `ix_call_owner_renew` (`adapter_boot_id`,`adapter_owner_epoch`,`adapter_owner_lease_until`),
+  KEY `ix_call_owner_expiry` (`adapter_owner_lease_until`,`status`,`id`),
   CONSTRAINT `outbound_call_ibfk_1` FOREIGN KEY (`task_id`) REFERENCES `outbound_task` (`id`),
   CONSTRAINT `outbound_call_ibfk_2` FOREIGN KEY (`contact_id`) REFERENCES `task_contact` (`id`),
   CONSTRAINT `outbound_call_ibfk_3` FOREIGN KEY (`robot_version_id`) REFERENCES `robot_app_version` (`id`)

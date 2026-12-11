@@ -51,6 +51,7 @@ REQUIRED_COLUMNS = {
     "outbound_call": {
         "mock_browser_uuid", "claim_generation", "dial_phase", "organization_id", "tenant_id",
         "trunk_id", "failover_from_call_id", "route_attempt_no", "failover_reason", "raw_sip_status",
+        "adapter_owner_epoch", "adapter_owner_lease_until", "originate_deadline_at",
     },
     "webhook_delivery": {"organization_id", "tenant_id"},
     "call_blacklist": {"organization_id", "tenant_id"},

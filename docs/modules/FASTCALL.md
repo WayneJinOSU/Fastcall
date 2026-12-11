@@ -193,7 +193,7 @@ POST   /webhook-deliveries/{id}/reset    # 仅 failed，沿用原 event_id/paylo
 
 控制面启动要求 MySQL PyMySQL URL、七种互不相同的 API/内部 token，以及 Console actor、密码哈希和至少 32 字符 session secret。还必须提供 `FASTCALL_ENCRYPTION_KEYS_JSON`、`FASTCALL_ENCRYPTION_ACTIVE_VERSION`、`FASTCALL_HMAC_KEYS_JSON`、`FASTCALL_HMAC_ACTIVE_VERSION`。仅配置外呼 Open API 凭据不足以启动完整控制面。
 
-Fast-Call 当前 schema 由 `deploy/mysql/fastcall_current_schema.sql` 提供，包含 Organization/Tenant/membership、credential、Webhook endpoint/secret/delivery、Trunk 接入参数/secret/grant/health、App 可选共享额度、归属与 route failover 字段。开发库升级脚本：`fastcall_provider_upgrade.sql`（供应商管理）、`fastcall_callback_upgrade.sql`（回调管理）、`fastcall_app_quota_upgrade.sql`（App 共享额度）、`fastcall_app_only_quota_upgrade.sql`（Task `quota_mode`、旧额度 nullable 与 CHECK）、`fastcall_call_history_upgrade.sql`（Tenant 通话历史索引）。
+Fast-Call 当前 schema 由 `deploy/mysql/fastcall_current_schema.sql` 提供，包含 Organization/Tenant/membership、credential、Webhook endpoint/secret/delivery、Trunk 接入参数/secret/grant/health、App 可选共享额度、归属与 route failover 字段。开发库升级脚本：`fastcall_provider_upgrade.sql`（供应商管理）、`fastcall_callback_upgrade.sql`（回调管理）、`fastcall_app_quota_upgrade.sql`（App 共享额度）、`fastcall_app_only_quota_upgrade.sql`（Task `quota_mode`、旧额度 nullable 与 CHECK）、`fastcall_call_history_upgrade.sql`（Tenant 通话历史索引）、`adapter_owner_upgrade.sql`（单副本 owner epoch/lease/originate deadline）。
 
 应用-only 上线先执行 DDL，再部署 Adapter，最后部署 Fastcall API/Scheduler；全部组件支持 `quota_mode` 前不得创建 `app` 模式 Task。存在非终态 `app` 模式 Task 时禁止回滚到不识别该模式的旧二进制，避免旧版本把 NULL 当作 Task 数值或重新叠加任务容量。旧模式 Task 在新组件上继续保持原语义。全新数据库直接导入该文件；启动时检查实际必需表和关键字段，不依赖 Alembic 或版本表。前 Tenant 旧库必须备份后显式执行 `deploy/mysql/fastcall_tenant_upgrade.sql`，不做启动时自动迁移；业务测试仍必须使用独立数据库。
 

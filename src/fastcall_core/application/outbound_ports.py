@@ -115,6 +115,9 @@ class OutboundCallRecord:
     route_attempt_no: int = 1
     failover_reason: str | None = None
     raw_sip_status: str | None = None
+    adapter_owner_epoch: int = 0
+    adapter_owner_lease_until: datetime.datetime | None = None
+    originate_deadline_at: datetime.datetime | None = None
 
 
 @dataclass

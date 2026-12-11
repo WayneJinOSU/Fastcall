@@ -206,7 +206,7 @@ reserved → dialing → ringing → answered → talking
 - `task_id/contact_id/call_id` 是内部主键；`customer_task_id/customer_contact_id` 是客户幂等标识。
 - `call_id` 同时用于 dispatch、Agent `callUUID`、Session registry 和 FreeSWITCH `fastcall_call_id`。
 - `origination_uuid` 用于关联早到事件，`freeswitch_uuid` 用于实际媒体和挂断；正常相同但分别保存校验。
-- `adapter_boot_id` 区分 Adapter 启动实例并清理此前 boot 的未 ready Session；新 Call 的 `claim_generation` 固定为 1，历史值仅用于兼容旧记录和事件。
+- `adapter_boot_id` 区分 Adapter 启动实例并清理此前 boot 的未 ready Session；新 Call 的 `claim_generation` 固定为 1，历史值仅用于兼容旧记录和事件。单副本 owner 基础新增 `adapter_owner_epoch/adapter_owner_lease_until/originate_deadline_at`：初始授权写 epoch=1，续租不改业务 `state_version`，存量初始化和过期自接管使用数据库时间；多副本接管尚未开放。
 - `bgapi` Job-UUID 只用于诊断，不作为业务或通道标识。
 - `call_count` 按 `dial_requested_at IS NOT NULL` 的 Call 数派生；`last_call_id` 取最大 `call_no`，不重复持久化。
 
@@ -252,7 +252,7 @@ reserved → dialing → ringing → answered → talking
 
 ### 9.2 事件 ID 与 FreeSWITCH 事实
 
-FreeSWITCH 事件 ID 优先组合实例 UUID、boot/stream epoch、通道 UUID、事件类型和 `Event-Sequence`；缺少序号时使用规范化 payload hash。事件重放只重建状态，不重新拨号。
+FreeSWITCH 事件 ID 组合实例/Core UUID、boot/stream epoch、通道 UUID、事件类型、`Event-Sequence` 和源 `Event-Date-Timestamp`；缺少序号时使用规范化事实 hash。事件 ID 和 payload hash 不含 Adapter boot 或本地接收时间；`occurred_at` 优先使用 FreeSWITCH `Event-Date-Timestamp`，本地时间只作为降级及 `received_at`。原始事件先写 `observed`，由当前 owner 应用并在同一事务标 `processed`，失败保留并重试，超过上限进入 `dead`；通用 EventWorker 不领取这些状态。事件重放只重建状态，不重新拨号。
 
 主通道按实际 Channel UUID 和 `origination_uuid` 关联，再校验 `fastcall_call_id`；不得让其他通道覆盖主通道或创建第二个 Agent Session。
 

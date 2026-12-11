@@ -18,6 +18,7 @@ from fastcall_core.infrastructure.outbound_repositories import (
     _compare_and_set,
 )
 from fastcall_core.infrastructure.session_repository import SqlAlchemyAgentSessionRepository
+from fastcall_adapter.infrastructure.ownership_repository import SqlAlchemyOwnershipRepository
 
 
 class SqlAlchemyDispatchRepository:
@@ -28,9 +29,10 @@ class SqlAlchemyDispatchRepository:
     def authorize(
         self, call_id, expected_state_version, adapter_boot_id, now,
         hmac_versions, global_max_concurrent, global_calls_per_minute,
-        destination=None,
+        destination=None, owner_lease_seconds=30, originate_deadline_seconds=15,
     ):
         scheduler_state = SqlAlchemySchedulerStateRepository(self.session).initialize()
+        ownership = SqlAlchemyOwnershipRepository(self.session)
         existing = self.aggregate.calls.get(call_id)
         if existing is None:
             raise RobotConfigError("OUTBOUND_CALL_NOT_FOUND", "Outbound call not found")
@@ -107,8 +109,11 @@ class SqlAlchemyDispatchRepository:
             {
                 "status": CallStatus.DIALING.value,
                 "adapter_boot_id": adapter_boot_id,
+                "adapter_owner_epoch": 1,
+                "adapter_owner_lease_until": ownership.future_time(owner_lease_seconds),
+                "originate_deadline_at": ownership.future_time(originate_deadline_seconds),
                 "dial_requested_at": now,
-                "dial_phase": DialPhase.DIAL_REQUESTED.value,
+                "dial_phase": DialPhase.ORIGINATING.value,
                 "dialing_at": now,
             },
             (
@@ -283,7 +288,7 @@ class SqlAlchemyDispatchRepository:
             select(OutboundCallModel).where(
                 OutboundCallModel.dial_requested_at.is_not(None),
                 OutboundCallModel.dial_phase.in_([
-                    DialPhase.DIAL_REQUESTED.value, DialPhase.UNKNOWN.value
+                    DialPhase.ORIGINATING.value, DialPhase.DIAL_REQUESTED.value, DialPhase.UNKNOWN.value
                 ]),
                 OutboundCallModel.status.in_([
                     CallStatus.DIALING.value, CallStatus.CHECKING.value

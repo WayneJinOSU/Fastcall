@@ -14,15 +14,17 @@ from fastcall_adapter.api.app import create_app
 from fastcall_adapter.application.call_checks import CallCheckUseCase
 from fastcall_core.application.call_events import AgentSessionUseCase
 from fastcall_adapter.application.dispatch import DispatchService
-from fastcall_adapter.application.telephony_events import FreeSwitchEventService
+from fastcall_adapter.application.ownership import AdapterOwnershipService
+from fastcall_adapter.application.telephony_events import FreeSwitchEventPump, FreeSwitchEventService
 from fastcall_adapter.infrastructure.uow import SqlAlchemyAdapterUnitOfWork
 from fastcall_adapter.infrastructure.dispatch_repository import SqlAlchemyDispatchRepository
+from fastcall_adapter.infrastructure.telephony_repository import SqlAlchemyTelephonyRepository
 from fastcall_adapter.settings import Settings, result_changed_events_enabled
 from fastcall_core.infrastructure.orm import Base, RobotAppModel, RobotAppVersionModel
 from fastcall_core.infrastructure.routing_orm import (
     SipTrunkHealthModel, SipTrunkModel, TenantTrunkGrantModel,
 )
-from fastcall_core.infrastructure.outbound_orm import OutboundCallModel, OutboundTaskModel
+from fastcall_core.infrastructure.outbound_orm import CallEventModel, OutboundCallModel, OutboundTaskModel
 from fastcall_core.infrastructure.outbound_orm import WebhookEndpointModel
 from fastcall_core.infrastructure.tenant_orm import TenantModel
 from fastcall_core.infrastructure.crypto import PhoneHmac, SecretCodec
@@ -181,12 +183,58 @@ class DispatchTests(unittest.TestCase):
             self.assertEqual(result["dispatch"], "started")
             self.assertEqual(gateway.probe_calls, ["route-a"])
             self.assertEqual(gateway.originate_calls[0]["gateway"], "route-a")
+            call = self.uow.calls.get("call_1")
+            self.assertEqual(call.adapter_owner_epoch, 1)
+            self.assertIsNotNone(call.adapter_owner_lease_until)
+            self.assertIsNotNone(call.originate_deadline_at)
+            self.assertEqual(call.dial_phase, "acknowledged")
             trunk = self.uow.session.get(SipTrunkModel, "route-1")
             grant = self.uow.session.get(TenantTrunkGrantModel, "grant-1")
             self.assertEqual(trunk.next_dial_at, NOW + datetime.timedelta(seconds=1))
             self.assertEqual(grant.next_dial_at, NOW + datetime.timedelta(seconds=1))
 
         asyncio.run(scenario())
+
+    def test_legacy_owner_adoption_and_expired_takeover_preserve_business_version(self):
+        call = self.uow.session.get(OutboundCallModel, "call_1")
+        call.status = "talking"
+        call.dial_requested_at = NOW
+        call.adapter_boot_id = "old-boot"
+        call.adapter_owner_epoch = 0
+        call.adapter_owner_lease_until = None
+        call.state_version = 7
+        self.uow.commit()
+        service = AdapterOwnershipService(
+            lambda: SqlAlchemyAdapterUnitOfWork(
+                self.sessions(), result_changed_enabled=result_changed_events_enabled
+            ),
+            "new-boot",
+        )
+
+        initialized = service.initialize()
+        self.uow.session.expire_all()
+        call = self.uow.session.get(OutboundCallModel, "call_1")
+        self.assertEqual(initialized["adopted"], ["call_1"])
+        self.assertEqual(call.adapter_boot_id, "new-boot")
+        self.assertEqual(call.adapter_owner_epoch, 1)
+        self.assertIsNotNone(call.adapter_owner_lease_until)
+        self.assertEqual(call.state_version, 7)
+
+        call.adapter_owner_lease_until = NOW - datetime.timedelta(days=365)
+        self.uow.commit()
+        taken_over = service.run_once()
+        self.uow.session.expire_all()
+        call = self.uow.session.get(OutboundCallModel, "call_1")
+        self.assertEqual(taken_over["taken_over"], ["call_1"])
+        self.assertEqual(call.adapter_owner_epoch, 2)
+        self.assertEqual(call.state_version, 7)
+
+        renewed = service.run_once()
+        self.uow.session.expire_all()
+        call = self.uow.session.get(OutboundCallModel, "call_1")
+        self.assertEqual(renewed["renewed"], 1)
+        self.assertEqual(call.adapter_owner_epoch, 2)
+        self.assertEqual(call.state_version, 7)
 
     def test_app_quota_allows_last_slot_and_advances_pacing_once(self):
         app = self.uow.session.get(RobotAppModel, "app_1")
@@ -390,6 +438,177 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(call.failover_reason, "SERVICE_UNAVAILABLE")
         self.assertEqual(call.raw_sip_status, "503")
         self.assertEqual(self.uow.session.query(OutboundCallModel).count(), 1)
+
+    def test_hangup_complete_waits_for_destroy_and_counts_technical_failure_once(self):
+        self._enable_route()
+
+        async def scenario():
+            await self._service(FakeGateway()).dispatch("call_1")
+
+        asyncio.run(scenario())
+        service = FreeSwitchEventService(self.uow, clock=lambda: NOW)
+        common = {
+            "instance_id": "fs-1", "stream_epoch": "boot-1", "channel_uuid": "origin_1",
+            "origination_uuid": "origin_1", "fastcall_call_id": "call_1", "occurred_at": NOW,
+            "raw_hangup_cause": "SERVICE_UNAVAILABLE", "raw_sip_status": "503",
+        }
+        service.handle(**common, event_type="CHANNEL_HANGUP_COMPLETE", event_sequence=1)
+        call = self.uow.calls.get("call_1")
+        contact = self.uow.contacts.get("contact_1")
+        health = self.uow.session.get(SipTrunkHealthModel, "route-1")
+        self.assertEqual(call.status, "dialing")
+        self.assertEqual(call.raw_hangup_cause, "SERVICE_UNAVAILABLE")
+        self.assertEqual(call.raw_sip_status, "503")
+        self.assertEqual(contact.status, "calling")
+        self.assertEqual(contact.active_call_id, "call_1")
+        self.assertEqual(health.recent_distinct_failure_call_count, 0)
+
+        destroy = {**common, "raw_hangup_cause": "", "raw_sip_status": "  "}
+        service.handle(**destroy, event_type="CHANNEL_DESTROY", event_sequence=2)
+        call = self.uow.calls.get("call_1")
+        contact = self.uow.contacts.get("contact_1")
+        self.assertEqual(call.status, "failed")
+        self.assertEqual(call.raw_hangup_cause, "SERVICE_UNAVAILABLE")
+        self.assertEqual(call.raw_sip_status, "503")
+        self.assertEqual(contact.status, "pending_failover")
+        self.assertEqual(health.recent_distinct_failure_call_count, 1)
+
+    def test_destroy_does_not_replace_existing_terminal_facts(self):
+        self._enable_route()
+
+        async def scenario():
+            await self._service(FakeGateway()).dispatch("call_1")
+
+        asyncio.run(scenario())
+        service = FreeSwitchEventService(self.uow, clock=lambda: NOW)
+        common = {
+            "instance_id": "fs-1", "stream_epoch": "boot-1", "channel_uuid": "origin_1",
+            "origination_uuid": "origin_1", "fastcall_call_id": "call_1", "occurred_at": NOW,
+        }
+        service.handle(
+            **common, event_type="CHANNEL_HANGUP_COMPLETE", event_sequence=1,
+            raw_hangup_cause="SERVICE_UNAVAILABLE", raw_sip_status="503",
+        )
+        service.handle(
+            **common, event_type="CHANNEL_DESTROY", event_sequence=2,
+            raw_hangup_cause="NORMAL_CLEARING", raw_sip_status=None,
+        )
+        call = self.uow.calls.get("call_1")
+        contact = self.uow.contacts.get("contact_1")
+        health = self.uow.session.get(SipTrunkHealthModel, "route-1")
+        self.assertEqual(call.raw_hangup_cause, "SERVICE_UNAVAILABLE")
+        self.assertEqual(call.raw_sip_status, "503")
+        self.assertEqual(contact.status, "pending_failover")
+        self.assertEqual(health.recent_distinct_failure_call_count, 1)
+
+    def test_replay_without_stable_occurrence_time_is_duplicate(self):
+        async def scenario():
+            await self._service(FakeGateway()).dispatch("call_1")
+
+        asyncio.run(scenario())
+        service = FreeSwitchEventService(self.uow, clock=lambda: NOW)
+        for sequence in (1, None):
+            with self.subTest(sequence=sequence):
+                common = {
+                    "instance_id": "fs-1", "stream_epoch": "boot-1", "channel_uuid": "origin_1",
+                    "origination_uuid": "origin_1", "fastcall_call_id": "call_1",
+                    "event_type": "CHANNEL_PROGRESS", "event_sequence": sequence,
+                }
+                first = service.handle(**common, occurred_at=NOW)
+                replay = service.handle(
+                    **common, occurred_at=NOW + datetime.timedelta(seconds=1)
+                )
+                self.assertEqual(first["ack"], "processed")
+                self.assertEqual(replay["ack"], "duplicate")
+
+    def test_non_owner_observes_and_owner_applies_duplicate_with_stable_identity(self):
+        async def scenario():
+            await self._service(FakeGateway()).dispatch("call_1")
+
+        asyncio.run(scenario())
+        service = FreeSwitchEventService(self.uow, clock=lambda: NOW)
+        arguments = {
+            "instance_id": "fs-core-1", "stream_epoch": "fs-core-1", "channel_uuid": "origin_1",
+            "origination_uuid": "origin_1", "fastcall_call_id": "call_1", "occurred_at": NOW,
+            "source_timestamp": "1767225600000000", "event_type": "CHANNEL_ANSWER",
+            "event_sequence": 1, "owner_boot_id": "boot-2",
+        }
+        observed = service.handle(**arguments)
+        self.assertEqual(observed["ack"], "observed")
+        self.assertEqual(self.uow.calls.get("call_1").status, "dialing")
+        event = self.uow.telephony.get_call_event("freeswitch", observed["event_id"])
+        self.assertEqual(event.process_status, "observed")
+
+        applied = service.handle(**{**arguments, "owner_boot_id": "boot-1"})
+        self.assertEqual(applied["ack"], "processed")
+        self.assertEqual(self.uow.calls.get("call_1").status, "answered")
+        duplicate = service.handle(**{**arguments, "owner_boot_id": "boot-3"})
+        self.assertEqual(duplicate["ack"], "duplicate")
+        self.assertEqual(
+            self.uow.session.query(CallEventModel).filter_by(source="freeswitch").count(), 1
+        )
+
+    def test_failed_application_is_retried_by_owner_event_pump(self):
+        async def scenario():
+            await self._service(FakeGateway()).dispatch("call_1")
+
+        asyncio.run(scenario())
+        arguments = {
+            "instance_id": "fs-core-1", "stream_epoch": "fs-core-1", "channel_uuid": "origin_1",
+            "origination_uuid": "origin_1", "fastcall_call_id": "call_1", "occurred_at": NOW,
+            "source_timestamp": "1767225600000000", "event_type": "CHANNEL_ANSWER",
+            "event_sequence": 1, "owner_boot_id": "boot-1",
+        }
+        with patch.object(
+            SqlAlchemyTelephonyRepository, "apply_channel_event", side_effect=RuntimeError("failed")
+        ):
+            with self.assertRaises(RuntimeError):
+                FreeSwitchEventService(self.uow, clock=lambda: NOW).handle(**arguments)
+        event = self.uow.session.query(CallEventModel).filter_by(source="freeswitch").one()
+        self.assertEqual(event.process_status, "observed")
+        self.assertEqual(event.process_attempts, 1)
+        self.assertEqual(self.uow.calls.get("call_1").status, "dialing")
+
+        on_processed = AsyncMock()
+        pump = FreeSwitchEventPump(
+            lambda: SqlAlchemyAdapterUnitOfWork(
+                self.sessions(), result_changed_enabled=result_changed_events_enabled
+            ),
+            "boot-1", clock=lambda: NOW + datetime.timedelta(seconds=3),
+            on_processed=on_processed,
+        )
+        self.assertEqual(asyncio.run(pump.run_once()), [event.id])
+        on_processed.assert_awaited_once()
+        self.uow.session.expire_all()
+        self.assertEqual(self.uow.calls.get("call_1").status, "answered")
+        self.assertEqual(event.process_status, "processed")
+
+    def test_poison_event_is_dead_without_releasing_contact(self):
+        async def scenario():
+            await self._service(FakeGateway()).dispatch("call_1")
+
+        asyncio.run(scenario())
+        arguments = {
+            "instance_id": "fs-core-1", "stream_epoch": "fs-core-1", "channel_uuid": "origin_1",
+            "origination_uuid": "origin_1", "fastcall_call_id": "call_1", "occurred_at": NOW,
+            "source_timestamp": "1767225600000000", "event_type": "CHANNEL_DESTROY",
+            "event_sequence": 1, "owner_boot_id": "boot-1",
+        }
+        with patch.object(
+            SqlAlchemyTelephonyRepository, "apply_channel_event", side_effect=RuntimeError("failed")
+        ):
+            with self.assertRaises(RuntimeError):
+                FreeSwitchEventService(self.uow, clock=lambda: NOW).handle(**arguments)
+            event = self.uow.session.query(CallEventModel).filter_by(source="freeswitch").one()
+            event.process_attempts = 9
+            self.uow.commit()
+            with self.assertRaises(RuntimeError):
+                FreeSwitchEventService(self.uow, clock=lambda: NOW).handle(**arguments)
+        self.assertEqual(event.process_status, "dead")
+        self.assertEqual(self.uow.calls.get("call_1").status, "dialing")
+        self.assertEqual(self.uow.contacts.get("contact_1").status, "calling")
+        result = FreeSwitchEventService(self.uow, clock=lambda: NOW).handle(**arguments)
+        self.assertEqual(result["ack"], "dead")
 
     def test_duplicate_dispatch_and_restart_never_resend_originate(self):
         async def scenario():

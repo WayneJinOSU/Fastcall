@@ -1,4 +1,5 @@
 import asyncio
+import datetime
 import logging
 import os
 
@@ -10,7 +11,8 @@ from fastcall_adapter.application.call_checks import CallCheckUseCase
 from fastcall_adapter.application.dispatch import DispatchService
 from fastcall_adapter.application.hangup import ReconcileHangupsUseCase
 from fastcall_adapter.application.media import AdapterMediaRuntime
-from fastcall_adapter.application.telephony_events import FreeSwitchEventService
+from fastcall_adapter.application.ownership import AdapterOwnershipService
+from fastcall_adapter.application.telephony_events import FreeSwitchEventPump, FreeSwitchEventService
 from fastcall_adapter.application.trunk_health import TrunkHealthService
 from fastcall_adapter.application.trunk_provisioning import TrunkProvisioner
 from fastcall_adapter.infrastructure.crypto import phone_hmac_from_env, secret_codec_from_env
@@ -29,6 +31,25 @@ def _media_url():
     return os.getenv("FASTCALL_MEDIA_WS_URL", "ws://127.0.0.1:8767/internal/media")
 
 
+def _event_source_timestamp(event):
+    try:
+        return str(int(event["Event-Date-Timestamp"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _event_occurred_at(event):
+    timestamp = _event_source_timestamp(event)
+    if timestamp is None:
+        return utcnow()
+    try:
+        return datetime.datetime.fromtimestamp(
+            int(timestamp) / 1_000_000, datetime.timezone.utc
+        ).replace(tzinfo=None)
+    except (ValueError, OverflowError, OSError):
+        return utcnow()
+
+
 async def _handle_event_result(
     event_name, result, dispatcher, media, media_tasks, media_done,
     gateway=None, channel_uuid=None,
@@ -36,7 +57,7 @@ async def _handle_event_result(
     call_id = result.get("call_id")
     if not call_id:
         return
-    if event_name in {"CHANNEL_DESTROY", "CHANNEL_HANGUP_COMPLETE"}:
+    if event_name == "CHANNEL_DESTROY":
         await dispatcher.discard_context(call_id)
     if event_name == "CHANNEL_ANSWER":
         try:
@@ -91,6 +112,11 @@ async def run_adapter():
     )
     dispatcher.recover_unacknowledged()
     await media.fail_unready_sessions(dispatcher.adapter_boot_id)
+    ownership = AdapterOwnershipService(
+        uow_factory, dispatcher.adapter_boot_id,
+        lease_seconds=dispatcher.owner_lease_seconds,
+    )
+    ownership.initialize()
     media_tasks = set()
 
     def media_done(task):
@@ -101,6 +127,17 @@ async def run_adapter():
                 "Media task failed", exc_info=(type(error), error, error.__traceback__)
             )
 
+    async def on_processed(event, result):
+        await _handle_event_result(
+            event.event_type, result, dispatcher, media, media_tasks, media_done,
+            gateway=gateway, channel_uuid=event.payload_json["channel_uuid"],
+        )
+
+    event_pump = FreeSwitchEventPump(
+        uow_factory, dispatcher.adapter_boot_id, on_processed=on_processed
+    )
+    await event_pump.run_once()
+
     async def on_event(event):
         if (
             not event.get("variable_fastcall_call_id")
@@ -110,14 +147,16 @@ async def run_adapter():
         event_uow = uow_factory()
         try:
             result = FreeSwitchEventService(event_uow).handle(
-                instance_id=os.getenv("FREESWITCH_INSTANCE_ID", "default"),
-                stream_epoch=dispatcher.adapter_boot_id,
+                instance_id=event.get("Core-UUID") or os.getenv("FREESWITCH_INSTANCE_ID", "default"),
+                stream_epoch=event.get("Core-UUID") or os.getenv("FREESWITCH_INSTANCE_ID", "default"),
                 event_type=event["Event-Name"],
                 event_sequence=event.get("Event-Sequence"),
                 channel_uuid=event.get("Unique-ID"),
                 origination_uuid=event.get("variable_origination_uuid"),
                 fastcall_call_id=event.get("variable_fastcall_call_id"),
-                occurred_at=utcnow(),
+                occurred_at=_event_occurred_at(event),
+                source_timestamp=_event_source_timestamp(event),
+                owner_boot_id=dispatcher.adapter_boot_id,
                 raw_hangup_cause=event.get("Hangup-Cause"),
                 raw_sip_status=event.get("variable_sip_term_status"),
             )
@@ -136,6 +175,8 @@ async def run_adapter():
         while True:
             uow = uow_factory()
             try:
+                ownership.run_once()
+                await event_pump.run_once()
                 checks = CallCheckUseCase(uow, gateway)
                 await checks.restore_answered_channels()
                 checks.expire_checks()

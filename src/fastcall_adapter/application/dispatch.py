@@ -30,6 +30,7 @@ class DispatchService:
         self, uow_factory, gateway, secret_codec, phone_hmac, *,
         global_max_concurrent=50, global_calls_per_minute=60, clock=utcnow,
         adapter_boot_id=None, sip_enabled=True,
+        owner_lease_seconds=30, originate_deadline_seconds=15,
     ):
         self.uow_factory = uow_factory
         self.gateway = gateway
@@ -40,6 +41,8 @@ class DispatchService:
         self.clock = clock
         self.adapter_boot_id = adapter_boot_id or uuid.uuid4().hex
         self.sip_enabled = sip_enabled
+        self.owner_lease_seconds = owner_lease_seconds
+        self.originate_deadline_seconds = originate_deadline_seconds
         self._contexts = {}
         self._contexts_lock = asyncio.Lock()
 
@@ -115,6 +118,8 @@ class DispatchService:
                 self.global_max_concurrent,
                 self.global_calls_per_minute,
                 destination=phone,
+                owner_lease_seconds=self.owner_lease_seconds,
+                originate_deadline_seconds=self.originate_deadline_seconds,
             )
             uow.commit()
         except RobotConfigError as error:
@@ -194,6 +199,10 @@ class DispatchService:
         uow = self.uow_factory()
         try:
             call = uow.calls.get(call_id)
+            if not uow.ownership.is_owner(
+                call_id, self.adapter_boot_id, call.adapter_owner_epoch
+            ):
+                raise RobotConfigError("CALL_NOT_OWNER", "Call ownership is not current")
             contact = uow.contacts.get(call.contact_id)
             trunk = uow.dispatch.get_trunk(call.trunk_id)
             if trunk is None:

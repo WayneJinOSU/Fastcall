@@ -28,6 +28,8 @@ from fastcall_core.infrastructure.outbound_orm import (
     WebhookEndpointModel,
 )
 from fastcall.application.outbound_tasks import OutboundTasksUseCase
+from fastcall_adapter.application.ownership import AdapterOwnershipService
+from fastcall_adapter.infrastructure.uow import SqlAlchemyAdapterUnitOfWork
 from fastcall.application.console_users import ConsoleUsersUseCase
 from fastcall.application.credential_admin import CredentialAdminUseCase
 from fastcall.application.tenancy import seed_default_tenancy
@@ -528,6 +530,54 @@ class MySQLIntegrationTests(unittest.TestCase):
         outbound.commit()
         self.assertEqual(outbound.contacts.get("contact_1").status, "pending")
         self.assertEqual(outbound.calls.count_active(), 0)
+        outbound.close()
+
+    def test_adapter_owner_uses_database_time_and_atomic_takeover(self):
+        report = self.apps.validate(self.app["app_id"], 1, self.validator)
+        published = PublicationUseCase(self.uow, self.validator).publish(
+            self.app["app_id"], 1, report["config_hash"], "integration"
+        )
+        self.uow.commit()
+        outbound = SqlAlchemyAdapterUnitOfWork(self.sessions())
+        task = task_record()
+        task.robot_app_id = self.app["app_id"]
+        task.robot_version_id = published["robot_app_version_id"]
+        task.config_hash = published["config_hash"]
+        outbound.tasks.add(task)
+        outbound.contacts.add(contact_record())
+        outbound.calls.reserve("contact_1", "call_1", "origin_1", NOW, NOW)
+        call = outbound.session.get(OutboundCallModel, "call_1")
+        call.status = "talking"
+        call.dial_requested_at = NOW
+        call.adapter_boot_id = "old-boot"
+        call.state_version = 7
+        outbound.commit()
+
+        service = AdapterOwnershipService(
+            lambda: SqlAlchemyAdapterUnitOfWork(self.sessions()), "new-boot"
+        )
+        self.assertEqual(service.initialize()["adopted"], ["call_1"])
+        with self.engine.connect() as connection:
+            epoch, valid_lease, state_version = connection.execute(text("""
+                SELECT adapter_owner_epoch,
+                       adapter_owner_lease_until > UTC_TIMESTAMP(6), state_version
+                FROM outbound_call WHERE id = 'call_1'
+            """)).one()
+        self.assertEqual((epoch, valid_lease, state_version), (1, 1, 7))
+
+        outbound.session.expire_all()
+        call = outbound.session.get(OutboundCallModel, "call_1")
+        call.adapter_owner_lease_until = datetime.datetime(2000, 1, 1)
+        outbound.commit()
+        self.assertEqual(service.run_once()["taken_over"], ["call_1"])
+        self.assertEqual(service.run_once()["renewed"], 1)
+        with self.engine.connect() as connection:
+            epoch, valid_lease, state_version = connection.execute(text("""
+                SELECT adapter_owner_epoch,
+                       adapter_owner_lease_until > UTC_TIMESTAMP(6), state_version
+                FROM outbound_call WHERE id = 'call_1'
+            """)).one()
+        self.assertEqual((epoch, valid_lease, state_version), (2, 1, 7))
         outbound.close()
 
     def test_failover_parent_unique_constraint_rejects_second_child(self):

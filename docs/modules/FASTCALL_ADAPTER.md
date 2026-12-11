@@ -97,6 +97,11 @@ Adapter 使用 `fastcall_adapter.api.app.create_app()`，不 import 控制面应
 - originate 失败、超时或进程崩溃不自动补发。
 - 无通道不能单独证明未拨号；进入 checking/unknown 核查。
 
+### 4.3 单副本 owner 与事件基础（2026-12-11）
+
+- 初始授权写 `adapter_owner_epoch=1`、owner lease 和 originate deadline；ESL originate 前复核 boot+epoch+lease。续租只更新 lease，不增加业务 `state_version`，存量活动 Call 初始化和过期自接管使用 MySQL 时间。当前仍只允许单副本，尚未开放跨 worker 接管。
+- FreeSWITCH 原始事件先写 `observed`，当前 owner 应用后在同一事务标 `processed`；非 owner 只保留事实。应用失败保留 `observed` 并由不超过 1 秒的 owner 事件泵重试，最多 10 次后进入 `dead` 并告警；通用 EventWorker 不领取这些状态。多节点媒体/Agent fencing 和 controller 分离按 `docs/adapter-multi-node-refactor-plan.md` 后续实施。
+
 ## 5. Agent Session 与媒体
 
 - `call_id` 同时用于 dispatch、Agent `callUUID`、Session registry 和 FreeSWITCH 关联。
@@ -104,9 +109,9 @@ Adapter 使用 `fastcall_adapter.api.app.create_app()`，不 import 控制面应
 - 任何代际的 `session.failed` 都阻止后续 Claim；新 Call 固定使用代际 1，不恢复旧 Call。
 - attached 持久化并 ACK 后才初始化 Agent Pipeline；旧代际 ready 无效。
 - Agent slot 在 Pipeline、Provider、媒体和清理结束后才释放；attached 等 ACK 时断线也由 Agent 的 `try/finally` 释放。
-- Agent 连接失败、pre-ready/ready 后断线均终结当前 Call，不重建原 Session。先验证事件并持久化技术失败待停止意图，再停止旧 FreeSWITCH 通道；CHANNEL_DESTROY 沿用该技术结果，不得覆盖为 USER_HANGUP。CHANNEL_HANGUP_COMPLETE 只记录事实，不单独释放重试；CHANNEL_DESTROY 或明确 `uuid_exists=false` 确认停止后才允许 RetryPolicy 释放 Contact。
+- Agent 连接失败、pre-ready/ready 后断线均终结当前 Call，不重建原 Session。先验证事件并持久化技术失败待停止意图，再停止旧 FreeSWITCH 通道；CHANNEL_DESTROY 沿用该技术结果，不得覆盖为 USER_HANGUP。CHANNEL_HANGUP_COMPLETE 只记录事实，不单独终态化、释放重试、更新技术故障计数或恢复探针；同一通道首个非空原始 cause/SIP 事实优先，后续 CHANNEL_DESTROY 只补齐空白字段且其原始事件仍独立留存；CHANNEL_DESTROY 或明确 `uuid_exists=false` 确认停止后才允许 RetryPolicy 释放 Contact。
 - 停止失败时保持 Contact 活动关系并禁止并行重播；周期 reconciliation 根据持久化失败意图继续停止和终结当前 boot 或 ready 后的 Call。ESL `uuid_exists` 只接受明确 true/false，错误响应不能解释为通道已消失。
-- Adapter 启动及周期核查只清理此前 boot 遗留的未 ready Session，不连接新 Agent；迟到、重复、非法代际事件不得先挂断健康通道，终态事件幂等 ACK，不影响重播产生的新 Call。
+- Adapter 启动及周期核查只清理此前 boot 遗留的未 ready Session，不连接新 Agent；迟到、重复、非法代际事件不得先挂断健康通道，非法代际事件在媒体边界忽略并告警，不进入通用 `AI_PROVIDER_FAILED` 路径；终态事件幂等 ACK，不影响重播产生的新 Call。
 
 媒体契约：signed PCM16 little-endian、单声道、8000Hz、320B/20ms 逻辑帧。FreeSWITCH→Adapter 使用 caller-only mono；双方队列最多 500ms。FreeSWITCH→Agent 队列溢出时丢最旧帧并记录指标，Agent 输出队列溢出时终止当前 Call。ready 前的音频只预缓冲，ready ACK 后先 answer 再释放。
 

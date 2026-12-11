@@ -1,5 +1,6 @@
 import asyncio
 import datetime
+import json
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -216,6 +217,72 @@ class AgentSessionTests(unittest.TestCase):
             self.assertEqual(self.uow.calls.get("call_1").status, "answered")
 
         asyncio.run(scenario())
+
+    def _assert_stale_generation_event_keeps_media_session(self, stale_action):
+        async def scenario():
+            events = []
+            for action, generation in (("attached", 1), ("ready", 1), (stale_action, 2)):
+                events.append({
+                    "event": f"session.{action}", "claim_generation": generation,
+                    "agent_version": "agent-test", "occurred_at": NOW.isoformat() + "Z",
+                    "event_id": f"agent:call_1:{generation}:{action}", "detail": {},
+                })
+            agent_ws = AsyncMock()
+
+            async def receive_agent_event():
+                if events:
+                    return json.dumps(events.pop(0))
+                await asyncio.Future()
+
+            async def receive_freeswitch_message():
+                await asyncio.Future()
+
+            agent_ws.recv = AsyncMock(side_effect=receive_agent_event)
+            freeswitch_ws = AsyncMock()
+            freeswitch_ws.receive = AsyncMock(side_effect=receive_freeswitch_message)
+            gateway = AsyncMock()
+            gateway.channel_exists.return_value = False
+            runtime = AdapterMediaRuntime(
+                lambda: SqlAlchemyAdapterUnitOfWork(self.sessions()),
+                self.codec, gateway, "ws://unused", "token",
+            )
+
+            async def start_media(*args):
+                asyncio.create_task(runtime.attach_freeswitch("call_1", freeswitch_ws))
+
+            gateway.start_media.side_effect = start_media
+            media_task = None
+            bridge = None
+            with patch(
+                "fastcall_adapter.application.media.websockets.connect",
+                new_callable=AsyncMock, return_value=agent_ws,
+            ):
+                try:
+                    media_task = asyncio.create_task(runtime.run_call("call_1"))
+                    for _ in range(100):
+                        if media_task.done() or agent_ws.recv.await_count >= 4:
+                            break
+                        await asyncio.sleep(0.01)
+                    self.uow.session.expire_all()
+                    call = self.uow.calls.get("call_1")
+                    self.assertEqual(call.status, "talking")
+                    self.assertIsNone(call.failure_code)
+                    gateway.channel_exists.assert_not_called()
+                    bridge = runtime._pending["call_1"].bridge
+                finally:
+                    if media_task is not None:
+                        media_task.cancel()
+                        await asyncio.gather(media_task, return_exceptions=True)
+                    if bridge is not None:
+                        await bridge.close()
+
+        asyncio.run(scenario())
+
+    def test_stale_ready_does_not_fail_healthy_media_session(self):
+        self._assert_stale_generation_event_keeps_media_session("ready")
+
+    def test_stale_completed_does_not_fail_healthy_media_session(self):
+        self._assert_stale_generation_event_keeps_media_session("completed")
 
     def test_pre_ready_disconnect_finalizes_instead_of_recovering(self):
         async def scenario():

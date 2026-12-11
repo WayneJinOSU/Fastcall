@@ -121,6 +121,11 @@ class OutboundCallModel(Base):
         Index("ix_call_trunk_status", "trunk_id", "status", "created_at"),
         Index("ix_call_tenant_status", "tenant_id", "status", "created_at"),
         Index("ix_call_tenant_created_id", "tenant_id", "created_at", "id"),
+        Index(
+            "ix_call_owner_renew",
+            "adapter_boot_id", "adapter_owner_epoch", "adapter_owner_lease_until",
+        ),
+        Index("ix_call_owner_expiry", "adapter_owner_lease_until", "status", "id"),
     )
 
     id = Column(String(40), primary_key=True)
@@ -139,6 +144,9 @@ class OutboundCallModel(Base):
     robot_version_id = Column(String(40), ForeignKey("robot_app_version.id"), nullable=False)
     config_hash = Column(String(71), nullable=False)
     adapter_boot_id = Column(String(40), nullable=True)
+    adapter_owner_epoch = Column(BigInteger, nullable=False, server_default="0")
+    adapter_owner_lease_until = Column(DateTime(6), nullable=True)
+    originate_deadline_at = Column(DateTime(6), nullable=True)
     reserved_until = Column(DateTime(6), nullable=True)
     origination_uuid = Column(String(40), nullable=False)
     freeswitch_uuid = Column(String(40), nullable=True)
