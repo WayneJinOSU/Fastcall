@@ -126,6 +126,10 @@ class CellDeployTests(unittest.TestCase):
             [document["metadata"]["name"] for document in documents],
             ["fastcall-scheduler", "fastcall-webhook-worker"],
         )
+        scheduler_env = documents[0]["spec"]["template"]["spec"]["containers"][0]["env"]
+        stale = next(item for item in scheduler_env if item["name"] == "FASTCALL_CELL_STALE_SECONDS")
+        self.assertIsInstance(stale["value"], str)
+        self.assertEqual(stale["value"], "30")
 
 
 if __name__ == "__main__":

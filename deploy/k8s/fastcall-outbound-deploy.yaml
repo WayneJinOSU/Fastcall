@@ -23,7 +23,7 @@ spec:
             - name: APP_ENV
               value: ${APP_ENV}
             - name: FASTCALL_CELL_STALE_SECONDS
-              value: ${FASTCALL_CELL_STALE_SECONDS}
+              value: "${FASTCALL_CELL_STALE_SECONDS}"
           envFrom:
             - secretRef:
                 name: fastcall-secret
