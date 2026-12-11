@@ -114,6 +114,7 @@ Adapter 使用 `fastcall_adapter.api.app.create_app()`，不 import 控制面应
 - attached 持久化并 ACK 后才初始化 Agent Pipeline；旧代际 ready 无效。
 - Agent slot 在 Pipeline、Provider、媒体和清理结束后才释放；attached 等 ACK 时断线也由 Agent 的 `try/finally` 释放。
 - Agent 连接失败、pre-ready/ready 后断线均终结当前 Call，不重建原 Session。先验证事件并持久化技术失败待停止意图，再停止旧 FreeSWITCH 通道；CHANNEL_DESTROY 沿用该技术结果，不得覆盖为 USER_HANGUP。CHANNEL_HANGUP_COMPLETE 只记录事实，不单独终态化、释放重试、更新技术故障计数或恢复探针；同一通道首个非空原始 cause/SIP 事实优先，后续 CHANNEL_DESTROY 只补齐空白字段且其原始事件仍独立留存；CHANNEL_DESTROY 或明确 `uuid_exists=false` 确认停止后才允许 RetryPolicy 释放 Contact。
+- FreeSWITCH 媒体正常结束可能早于终端事件事务提交；Adapter 最多等待 5 秒让 Call 进入终态，不把这段正常收尾竞态误报为 Agent 故障。等待后仍未终结则保留活动事实并告警，由终端事件、看门狗和核查继续处理，不伪造 Provider 失败；Agent WebSocket 异常断连仍立即按技术失败处理。
 - 停止失败时保持 Contact 活动关系并禁止并行重播；周期 reconciliation 根据持久化失败意图继续停止和终结当前 boot 或 ready 后的 Call。ESL `uuid_exists` 只接受明确 true/false，错误响应不能解释为通道已消失。
 - Adapter 启动及周期核查只清理此前 boot 遗留的未 ready Session，不连接新 Agent；迟到、重复、非法代际事件不得先挂断健康通道，非法代际事件在媒体边界忽略并告警，不进入通用 `AI_PROVIDER_FAILED` 路径；终态事件幂等 ACK，不影响重播产生的新 Call。
 

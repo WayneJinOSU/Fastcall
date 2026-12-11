@@ -421,6 +421,47 @@ class SchedulerTests(unittest.TestCase):
 
         asyncio.run(scenario())
 
+    def test_second_active_reservation_uses_less_loaded_cell(self):
+        self.uow.session.add(AdapterCellModel(
+            id="cell-b", dispatch_url="http://adapter-b:8767", admin_status="enabled",
+            max_concurrent_calls=50, adapter_boot_id="boot-b", registration_epoch=1,
+            freeswitch_instance_id="fs-b", last_heartbeat_at=NOW,
+            created_at=NOW, updated_at=NOW,
+        ))
+        self.uow.session.add(SipTrunkHealthModel(
+            cell_id="cell-b", trunk_id="trunk-zz-default",
+            freeswitch_instance_id="fs-b", registration_epoch=1,
+            inventory_present=True, health_state="healthy", registration_state="reged",
+            observed_at=NOW, last_success_at=NOW, last_failure_at=None,
+            consecutive_failures=0, consecutive_successes=2,
+            last_error_code=None, unhealthy_reason="none", recent_window_started_at=None,
+            recent_technical_failure_count=0, recent_distinct_failure_call_count=0,
+            recovering_probe_call_id=None, probe_lease_until=None,
+            apply_state="applied", applied_config_revision=1,
+            health_observed_config_revision=1,
+        ))
+        second_contact = contact_record("contact_2", "task_1", "b" * 64)
+        second_contact.customer_contact_id = "customer_2"
+        second_contact.import_seq = 2
+        second_contact.phone_ciphertext = self.codec.encrypt("+15550000002")
+        second_contact.variables_ciphertext = self.codec.encrypt("{}")
+        self.uow.contacts.add(second_contact)
+        self.uow.commit()
+
+        async def scenario():
+            first = await self._scheduler(FakeDispatcher()).scan_once()
+            second = await self._scheduler(FakeDispatcher()).scan_once()
+            self.assertEqual(len(first), 1)
+            self.assertEqual(len(second), 1)
+            return first[0], second[0]
+
+        first, second = asyncio.run(scenario())
+        first_cell = self.uow.calls.get(first).cell_id
+        second_cell = self.uow.calls.get(second).cell_id
+        self.assertIn(first_cell, {"cell-default", "cell-b"})
+        self.assertIn(second_cell, {"cell-default", "cell-b"})
+        self.assertNotEqual(second_cell, first_cell)
+
     def test_recovering_route_reserves_single_probe_lease(self):
         self._disable_default_route()
         self._add_route("recovering", health_state="recovering")

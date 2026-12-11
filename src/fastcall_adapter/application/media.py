@@ -178,6 +178,22 @@ class AdapterMediaRuntime:
         except Exception as error:
             logger.warning("Media claim acknowledgement failed error=%s", type(error).__name__)
 
+    async def _wait_for_terminal(self, call_id, timeout_seconds=5):
+        deadline = asyncio.get_running_loop().time() + timeout_seconds
+        while True:
+            uow = self.uow_factory()
+            try:
+                call = uow.calls.get(call_id)
+                active = call and call.status not in ("succeeded", "failed", "cancelled", "unknown")
+            finally:
+                uow.close()
+            if not active:
+                return True
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                return False
+            await asyncio.sleep(min(0.1, remaining))
+
     async def run_call(self, call_id, claim_event_id=None):
         await self._assert_current()
         async with self._lock:
@@ -239,8 +255,8 @@ class AdapterMediaRuntime:
                 active = call and call.status not in ("succeeded", "failed", "cancelled", "unknown")
             finally:
                 uow.close()
-            if active:
-                raise RuntimeError("Media bridge closed before the Call reached a terminal state")
+            if active and not await self._wait_for_terminal(call_id):
+                logger.warning("Media bridge finished while Call terminal event is still pending call_id=%s", call_id)
         except websockets.exceptions.ConnectionClosed:
             await self._fail_call(call_id, generation, "AI_PROVIDER_FAILED", "Agent disconnected")
         except Exception as error:

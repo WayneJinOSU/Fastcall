@@ -294,6 +294,8 @@ drain 流程：标记 draining → 停止新 Call → 在途自然结束或按�
 - 多 Trunk failover、Transcript、分析、Webhook、录音和运营商计次一致。
 - 分别验证扩容、drain、缩容和滚动发布时间。
 
+已完成真实并发分流子项（2026-12-11，UTC）：两个正式 Open API Task 同时创建并重叠通话，Scheduler 分别选择 `fastcall-cell-0/1`；两路均完成 originate、ANSWER、Agent ready、双向 RTP、非静音录音、正常终态、Contact 释放和 Agent Transcript/分析落库，关键事件各一条且均为 processed，通道均已清理。结果为 `PRELIMINARY_PASS`，因为尚无人工双向听音确认。验收中修复了 Agent 正常挂断后误发 `session.failed`，以及 FreeSWITCH 媒体结束早于终端事件时 Adapter 误报 `AI_PROVIDER_FAILED` 的竞态。测试线路使用项目支持的免注册 + Digest 模式；同一 12voip 账号双 REGISTER 出现 904 抖动，不能把该模式描述为已经稳定支持双 Cell 注册。授权/ringing/talking 故障矩阵、多 Trunk failover、Webhook 实收和运营商计次对账仍未完成。
+
 ## 10. 兼容与回滚
 
 - 数据库只扩展，第一阶段不删除旧字段或旧状态表。
@@ -308,4 +310,4 @@ drain 流程：标记 draining → 停止新 Call → 在途自然结束或按�
 - [x] 阶段 1：默认 Cell 数据、Cell 作用域和单 Cell 兼容（实现、单元测试、7 项相关 MySQL 实库测试、真实 Open API/Adapter/Agent 外呼和 Codex 评审完成）。
 - [x] 阶段 2：Cell 级 Trunk 状态和多 Cell 选路（实现、549 项单元测试、27 项 MySQL 实库测试和 Codex 最终评审通过；VPS 单 Cell 迁移、真实 Open API/Adapter/Agent 外呼与无在途通话重启恢复通过；`f8ce837` 修复验收工具的真实通道字段与媒体统计解析后，基线和 Agent 全链路技术门禁均为通过；未部署多 Cell，300 秒基线和人工双向音频确认未执行）。
 - [x] 阶段 3：StatefulSet 生命周期（实现、575 项单元测试、MySQL 回归和 Codex 评审完成；VPS Compose 单 Cell 与 K3s `v1.37.3+k3s1` 真实部署通过，覆盖扩容、preStop drain、缩容、恢复扩容、双 Cell 滚动发布及 K8s 真实 PSTN 全链路；最终 300 秒真实基线（301.46 秒非静音录音、双向 RTP 各 15029 包）和正式 Agent Task 通过；人工双向听音仍未确认。验收后停止 K3s 工作负载并恢复 Compose 服务）。
-- [ ] 阶段 4：双 Cell MySQL/K8s/PSTN 验收。
+- [ ] 阶段 4：双 Cell MySQL/K8s/PSTN 验收（真实并发分流与全链路技术门禁已完成；其余故障矩阵、多 Trunk、Webhook/计次对账和人工听音未完成）。

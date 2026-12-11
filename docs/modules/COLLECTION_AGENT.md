@@ -229,7 +229,7 @@ kubectl -n "$PROJECT" rollout status deployment/collection-agent
 
 Realtime RNNoise 固定使用与当前 Pipecat 调用兼容的 `pyrnnoise==0.3.8` 和 `audiolab==0.3.6`。该版本提供 manylinux x86_64 wheel，标准 `deploy/Dockerfile-collection-agent` 已于 2026-12-08 完整构建并通过实际 RNNoise 降噪处理验证，不再使用 `docker cp` 作为部署方式。NLTK `punkt_tab` 使用最多 3 次非交互下载重试，以处理 GitHub 短暂断连。生产构建仍应使用内部制品/PyPI 镜像保存已验证 wheel，避免上游可用性影响发布。Dockerfile 的 `PIP_INDEX_URL` build arg 默认显式使用阿里云 PyPI 镜像，也可覆盖为内部镜像或官方 PyPI，避免 Docker builder 的隐式索引配置导致依赖版本不一致。
 
-2026-12-06 的真实 PSTN 验收还观察到：对端挂断后，部分标准 Bot 收尾可能在 WebSocket 已关闭时继续发送 `completed` 或 hangup，产生 `WebSocketDisconnect` / `RuntimeError: Cannot call "send" once a close message has been sent` 日志。该收尾兼容问题尚未修复；电话事实、Transcript、分析保存和 FreeSWITCH 通道释放不受其影响，但文档不得将这部分描述为已处理。
+真实 PSTN 验收曾观察到：对端挂断后，标准 Bot 在 WebSocket 已关闭时继续发送 `completed`，随后路由层误发 `failed`，与 `CHANNEL_DESTROY` 竞争会把正常通话误报为 `AI_PROVIDER_FAILED`。当前 `SessionLifecycle.completed` 仅对可明确识别的断连异常按本地正常收尾处理，并抑制其后的 `failed`；`attached/ready` 断连和其他异常仍向上抛出。Transcript、指标和分析保存继续独立执行，不依赖该 ACK。
 
 ## 10. 基础设施与验收约束
 

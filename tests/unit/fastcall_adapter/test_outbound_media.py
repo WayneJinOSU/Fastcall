@@ -2,7 +2,7 @@ import asyncio
 import json
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from collection_agents.session_lifecycle import SessionFastAPIWebsocketTransport, SessionLifecycle
 from fastcall_adapter.application.cells import CellRegistrationError
@@ -195,6 +195,86 @@ class MediaTests(unittest.TestCase):
             )
             with self.assertRaises(AgentReadyTimeout):
                 await bridge._ready_watchdog()
+
+        asyncio.run(scenario())
+
+    def test_normal_media_completion_does_not_fail_call_when_terminal_is_delayed(self):
+        async def scenario():
+            call = SimpleNamespace(status="talking", freeswitch_uuid="channel-1")
+            uow = SimpleNamespace(
+                calls=SimpleNamespace(get=Mock(return_value=call)), close=Mock(),
+            )
+            gateway = SimpleNamespace(start_media=AsyncMock(), stop_media=AsyncMock())
+            runtime = AdapterMediaRuntime(
+                Mock(return_value=uow), Mock(), gateway, "ws://agent/ws-v2", "token"
+            )
+            agent = FakeAgentSocket()
+            agent.recv = AsyncMock(return_value="{}")
+            agent.close = AsyncMock()
+            runtime._agent_event = AsyncMock()
+            runtime._wait_for_terminal = AsyncMock(return_value=False)
+            runtime._fail_call = AsyncMock()
+
+            async def start_media(*args):
+                asyncio.create_task(runtime.attach_freeswitch("call_1", FakeFreeSwitchSocket()))
+                await asyncio.sleep(0)
+
+            async def bridge_run(bridge):
+                bridge.finished.set()
+
+            gateway.start_media.side_effect = start_media
+            with patch(
+                "fastcall_adapter.application.media.AgentSessionUseCase"
+            ) as session_use_case, patch(
+                "fastcall_adapter.application.media.websockets.connect",
+                new_callable=AsyncMock, return_value=agent,
+            ), patch.object(MediaBridge, "run", bridge_run):
+                session_use_case.return_value.claim.return_value = {
+                    "claim_generation": 1, "start_payload": {},
+                }
+                await runtime.run_call("call_1")
+
+            runtime._wait_for_terminal.assert_awaited_once_with("call_1")
+            runtime._fail_call.assert_not_awaited()
+            gateway.stop_media.assert_awaited_once_with("channel-1")
+            agent.close.assert_awaited_once()
+
+        asyncio.run(scenario())
+
+    def test_media_completion_waits_for_delayed_terminal_event(self):
+        async def scenario():
+            runtime = object.__new__(AdapterMediaRuntime)
+            statuses = iter(("talking", "succeeded"))
+            uows = []
+
+            def uow_factory():
+                uow = SimpleNamespace(
+                    calls=SimpleNamespace(get=Mock(
+                        side_effect=lambda call_id: SimpleNamespace(status=next(statuses))
+                    )),
+                    close=Mock(),
+                )
+                uows.append(uow)
+                return uow
+
+            runtime.uow_factory = uow_factory
+            with patch("fastcall_adapter.application.media.asyncio.sleep", new_callable=AsyncMock):
+                self.assertTrue(await runtime._wait_for_terminal("call_1"))
+            self.assertEqual(len(uows), 2)
+            self.assertTrue(all(uow.close.called for uow in uows))
+
+        asyncio.run(scenario())
+
+    def test_media_completion_times_out_while_call_is_active(self):
+        async def scenario():
+            runtime = object.__new__(AdapterMediaRuntime)
+            uow = SimpleNamespace(
+                calls=SimpleNamespace(get=Mock(return_value=SimpleNamespace(status="talking"))),
+                close=Mock(),
+            )
+            runtime.uow_factory = Mock(return_value=uow)
+            self.assertFalse(await runtime._wait_for_terminal("call_1", timeout_seconds=0))
+            uow.close.assert_called_once()
 
         asyncio.run(scenario())
 

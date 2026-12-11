@@ -5,6 +5,12 @@ import os
 
 from pipecat.transports.websocket.fastapi import FastAPIWebsocketTransport
 
+from collection_agents.transport.websocket_safe_send import is_expected_disconnect_error
+
+
+class SessionDisconnected(RuntimeError):
+    pass
+
 
 class SessionFastAPIWebsocketTransport(FastAPIWebsocketTransport):
     def __init__(self, *args, **kwargs):
@@ -44,7 +50,7 @@ class SessionLifecycle:
             try:
                 message = await asyncio.wait_for(self.websocket.receive(), timeout=2)
                 if message["type"] == "websocket.disconnect":
-                    raise RuntimeError("Agent websocket disconnected while awaiting ACK")
+                    raise SessionDisconnected("Agent websocket disconnected while awaiting ACK")
                 if message.get("text") is None:
                     continue
                 ack = json.loads(message["text"])
@@ -61,7 +67,13 @@ class SessionLifecycle:
         await self._send("ready")
 
     async def completed(self, detail=None):
-        await self._send("completed", detail)
+        try:
+            await self._send("completed", detail)
+        except Exception as error:
+            if isinstance(error, SessionDisconnected) or is_expected_disconnect_error(error):
+                self.state = "completed"
+                return
+            raise
 
     async def failed(self, message):
         if self.state != "completed":
