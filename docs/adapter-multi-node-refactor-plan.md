@@ -282,6 +282,6 @@ drain 流程：标记 draining → 停止新 Call → 在途自然结束或按�
 
 - [x] 阶段 0：既有正确性修复和单副本 owner 基础。
 - [x] 阶段 1：默认 Cell 数据、Cell 作用域和单 Cell 兼容（实现、单元测试、7 项相关 MySQL 实库测试、真实 Open API/Adapter/Agent 外呼和 Codex 评审完成）。
-- [x] 阶段 2：Cell 级 Trunk 状态和多 Cell 选路（实现、549 项单元测试、27 项 MySQL 实库测试和 Codex 最终评审通过；VPS `83077bc` 单 Cell 迁移、真实 Open API/Adapter/Agent 外呼与无在途通话重启恢复通过；未部署多 Cell，300 秒基线和人工双向音频确认未执行）。
+- [x] 阶段 2：Cell 级 Trunk 状态和多 Cell 选路（实现、549 项单元测试、27 项 MySQL 实库测试和 Codex 最终评审通过；VPS 单 Cell 迁移、真实 Open API/Adapter/Agent 外呼与无在途通话重启恢复通过；`f8ce837` 修复验收工具的真实通道字段与媒体统计解析后，基线和 Agent 全链路技术门禁均为通过；未部署多 Cell，300 秒基线和人工双向音频确认未执行）。
 - [ ] 阶段 3：StatefulSet 生命周期。
 - [ ] 阶段 4：双 Cell MySQL/K8s/PSTN 验收。
