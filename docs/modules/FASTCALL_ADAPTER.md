@@ -104,7 +104,7 @@ Adapter 使用 `fastcall_adapter.api.app.create_app()`，不 import 控制面应
 - `FASTCALL_CELL_ID` 使用稳定小写标识，每个 Cell 仍只有一个 FreeSWITCH 和一个 Adapter；K8s 多 Cell 部署属于后续阶段。Adapter 启动读取 FreeSWITCH Core-UUID，注册 `adapter_cell` 的合法 dispatch 地址、容量、registration epoch 和 incarnation，并按独立周期任务心跳；registration 失租或 incarnation 改变会终止进程以便重建。incarnation 改变时，注册后以不带 Cell 行锁的独立事务将旧实例的已授权活动 Call 按 `FREESWITCH_RESTARTED` 收口且不自动重试/failover，同时吸收遗留 `observed` 事件；originate 前后均复核注册和 Core-UUID，命令发出后失租会尽力停止通道并进入 checking，尚未发出时以 `ADAPTER_CELL_LOST` 失败且不伪装成结果未知。
 - 新 Call 持久化 `cell_id/freeswitch_instance_id`。dispatch、hangup、review 和持久化挂断均按 Cell 路由或过滤；错误 Cell/incarnation 在状态写入和 ESL 副作用前返回 `409 CALL_CELL_MISMATCH`。
 - 初始授权写 `adapter_owner_epoch=1`、owner lease 和 originate deadline；ESL originate 前复核 Cell+incarnation+boot+epoch+lease。续租只更新 lease，不增加业务 `state_version`；adopt/takeover/renew、恢复扫描和事件泵均限制在当前 Cell/incarnation。
-- FreeSWITCH 原始事件先写 `observed`，当前 owner 应用后在同一事务标 `processed`；非 owner 只保留事实。应用失败保留 `observed` 并由不超过 1 秒的 owner 事件泵重试，最多 10 次后进入 `dead` 并告警；通用 EventWorker 不领取这些状态。Cell 级 Trunk 状态和多 Cell 选路已实现并通过本地测试；StatefulSet 生命周期与双 Cell 真实 PSTN 验收按 `docs/adapter-multi-node-refactor-plan.md` 后续实施。
+- FreeSWITCH 原始事件先写 `observed`，当前 owner 应用后在同一事务标 `processed`；非 owner 只保留事实。应用失败保留 `observed` 并由不超过 1 秒的 owner 事件泵重试，最多 10 次后进入 `dead` 并告警；通用 EventWorker 不领取这些状态。Cell 级 Trunk 状态和多 Cell 选路已实现，通过本地测试及 VPS 单 Cell 迁移、真实 Agent 外呼和重启恢复；StatefulSet 生命周期与双 Cell 真实 PSTN 验收按 `docs/adapter-multi-node-refactor-plan.md` 后续实施。
 
 ## 5. Agent Session 与媒体
 
