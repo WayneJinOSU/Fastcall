@@ -42,6 +42,7 @@ async def main():
         os.environ.get("FASTCALL_ESL_HOST", "freeswitch"),
         int(os.environ.get("FASTCALL_ESL_PORT", "8021")),
         os.environ["FREESWITCH_ESL_PASSWORD"],
+        command_timeout=120,
     )
     output = {}
     try:
@@ -179,12 +180,12 @@ def build_originate_command(
         "send_silence_when_idle": "-1",
         "ignore_early_media": "true",
         "origination_caller_id_number": caller_id,
-        "origination_caller_id_name": "Fastcall SIP Acceptance",
+        "origination_caller_id_name": "Fastcall",
     }
     variables = ",".join(f"{key}={value}" for key, value in values.items())
     command = application if application == "park" else "echo"
     return (
-        f"bgapi originate {{{variables}}}"
+        f"originate {{{variables}}}"
         f"sofia/gateway/{gateway}/{target} &{command}()"
     )
 
@@ -429,6 +430,7 @@ def run_baseline(
         started = True
 
         answer_deadline = time.monotonic() + 90
+        channel_seen = False
         after = {}
         while time.monotonic() < answer_deadline:
             response = runtime.esl({
@@ -436,9 +438,13 @@ def run_baseline(
                 "dump": f"api uuid_dump {channel_uuid}",
             })
             if response["exists"]["reply"].strip().lower() != "true":
-                raise AcceptanceError(
-                    "Channel ended before it was answered; inspect FreeSWITCH log and CDR"
-                )
+                if channel_seen:
+                    raise AcceptanceError(
+                        "Channel ended before it was answered; inspect FreeSWITCH log and CDR"
+                    )
+                time.sleep(1)
+                continue
+            channel_seen = True
             after = channel_snapshot(str(response["dump"]["reply"]))
             if answered(after):
                 break
