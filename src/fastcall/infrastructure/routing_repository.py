@@ -422,6 +422,7 @@ class SqlAlchemyRoutingRepository:
     def _cell_eligible(cell, now, stale_seconds):
         return (
             cell.admin_status == "enabled"
+            and getattr(cell, "lifecycle_drain_epoch", None) is None
             and bool(cell.freeswitch_instance_id)
             and cell.last_heartbeat_at is not None
             and now - cell.last_heartbeat_at <= datetime.timedelta(seconds=stale_seconds)

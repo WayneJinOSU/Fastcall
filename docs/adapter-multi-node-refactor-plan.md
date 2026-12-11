@@ -95,6 +95,8 @@ Adapter ──共享 Core/UOW──> Fastcall MySQL ──Outbox──> Webhook 
 | `registration_epoch` | `BIGINT NOT NULL DEFAULT 0` | Cell 注册代际，心跳和状态回写的 fencing |
 | `freeswitch_instance_id` | `VARCHAR(64) NULL` | 当前 FreeSWITCH Core-UUID/incarnation |
 | `previous_freeswitch_instance_id` | `VARCHAR(64) NULL` | 注册变化前的 incarnation；收口完成后的重启仍能识别 NULL legacy |
+| `lifecycle_drain_epoch` | `BIGINT NULL` | 生命周期 drain 的注册代际，与人工状态分离 |
+| `lifecycle_drain_boot_id` | `VARCHAR(40) NULL` | 发起 drain 的 Adapter 进程 |
 | `last_heartbeat_at` | `DATETIME(6) NULL` | Adapter 周期心跳 |
 | `created_at/updated_at` | `DATETIME(6)` | 审计和注册时间 |
 
@@ -258,9 +260,31 @@ drain 流程：标记 draining → 停止新 Call → 在途自然结束或按�
 
 ### 阶段 3：StatefulSet 与生命周期
 
-- 提供 Cell StatefulSet、稳定身份、每 Pod 配置卷和 SIP/RTP 网络契约。
-- 实现 readiness、心跳、drain 和有序发布。
-- 验证扩容、Cell 替换、缩容和滚动升级；替换后验证旧 incarnation 的 Call 不被新 FreeSWITCH 接管或误用通道证据，不直接杀有通话的 Cell。
+#### 生命周期契约
+
+- `adapter_cell.admin_status` 只表达人工意图；新增可空 `lifecycle_drain_epoch/lifecycle_drain_boot_id` 表达进程生命周期 drain。Scheduler、readiness 和 Adapter 授权对人工 `draining/disabled` 或 lifecycle drain 取并集排除。新 registration epoch 只清理旧 lifecycle drain，不改变人工状态。
+- Adapter 提供内部 `POST /internal/v1/cell/drain` 和 `GET /internal/v1/cell/status`，使用现有 Adapter token；drain 以 Cell+boot+incarnation+registration epoch 条件写入上述 lifecycle 字段，失租旧进程不得改变新进程状态。
+- Adapter 最终授权在 Gateway probe、状态推进和 originate 前拒绝不可接单 Cell，按既有预授权失败释放 reserved Call，不消耗业务 retry。在途事件、媒体和挂断继续处理。
+- readiness 要求当前注册元组匹配且可接单；drain 返回 503，但 `/state/up` 保持存活。
+- 新注册事务原子撤销同 Cell 其他 boot 的活动 Call lease；事件应用检查完整当前注册元组，直接/持久化挂断在外部命令前重新 fencing，媒体回调同理。失租后刚发出的命令无法由数据库撤回，仍走通道核查。
+- Call 已有非空 `cell_id` 但 Cell 行或 URL 不可用时应返回 `CALL_CELL_DISPATCH_UNRESOLVED`，禁止回退全局 Service；只有 NULL legacy Call 可使用 default Cell 兼容路径。
+- lifecycle 锁覆盖授权到 originate 的完整区间；跨进程失租仍以 originate 后复查和已知通道清理收口。`CHANNEL_ANSWER` 先提交事实但保持 observed，录音/媒体任务的 Agent Session claim 持久化成功后才标 processed；回调失败可由当前 owner 重试。
+- preStop 先 drain，再轮询本 Cell 活动 Call；正常 SIGTERM 也执行 drain 和等待。等待期间事件泵、心跳、媒体、核查和 Trunk 周期任务继续，达到 `FASTCALL_CELL_DRAIN_TIMEOUT_SECONDS=240` 后退出并由 K8s 完成终止，不把结果未知写成已挂断。owner/incarnation 失租等致命错误不等待旧通话。
+
+#### StatefulSet 与网络
+
+- 使用 StatefulSet 稳定名称 `fastcall-cell-N`、headless Service 和 Pod DNS 作为 dispatch 地址；保留稳定的 `fastcall-adapter` ClusterIP Service 仅用于允许负载均衡的 analysis 等请求，不用它随机路由 Call 控制或媒体。
+- 每 Pod 一个 FreeSWITCH+Adapter。普通 volume-init 先初始化目录权限；FreeSWITCH 使用 `initContainers + restartPolicy=Always` 原生 sidecar（要求支持该能力的 K8s 版本），startupProbe 通过 ESL 验证 `mod_sofia/mod_audio_stream` 后才启动 Adapter，并保证后于 Adapter 终止；ESL 和媒体地址均为 Pod loopback。
+- 同一个每 Pod Gateway `emptyDir` 分别挂载到 Adapter `/run/fastcall-gateways` 与 FreeSWITCH `/etc/freeswitch/sip_profiles/external`，volume-init 设置 FreeSWITCH 可读权限。WSS 三文件来自只读 TLS Secret；录音/日志和 FreeSWITCH DB 使用每 Pod PVC。新 incarnation 从 DB 重放 Gateway，不能信任旧文件作为健康证据。
+- 默认 `OrderedReady`、滚动更新和 preStop drain，`terminationGracePeriodSeconds=300`；不使用 HPA 或自动缩容。扩容前必须存在可用 Trunk/Grant；缩容按最高序号逐个 drain。
+- 除 headless Service 外，渲染器为每个 ordinal 生成独立 LoadBalancer Service，按 `statefulset.kubernetes.io/pod-name` 固定选择 Pod。每个 Cell 使用确定的 SIP/WSS/RTP 端口，Service 外部端口与容器端口 1:1，禁止会改变 SDP 端口语义的非对称 NAT。可分配不同外部 IP，也可在同一 IP 上使用互不重叠的端口范围。
+- FreeSWITCH entrypoint 根据稳定 ordinal 选择 `FREESWITCH_EXTERNAL_IPS` 中对应地址并计算端口；Compose 默认 ordinal 0 保持原端口。验收必须检查实际 SDP 地址/端口及双向 RTP。
+
+#### 验收
+
+- 单元/API：drain 幂等与 fencing、reserved 零副作用拒绝、readiness、draining 重启恢复、正常退出等待与超时。
+- 清单渲染：双 Pod 稳定身份、原生 sidecar、loopback、卷、探针、preStop 和更新策略；YAML 可被解析且不含 Secret 明文。
+- 本地或测试集群验证扩容、Cell 替换、缩容和滚动升级；替换后验证旧 incarnation 的 Call 不被新 FreeSWITCH 接管或误用通道证据，不直接杀有通话的 Cell。真实双 Cell PSTN 故障矩阵仍属阶段 4。
 
 ### 阶段 4：双 Cell 真实验收
 
@@ -283,5 +307,5 @@ drain 流程：标记 draining → 停止新 Call → 在途自然结束或按�
 - [x] 阶段 0：既有正确性修复和单副本 owner 基础。
 - [x] 阶段 1：默认 Cell 数据、Cell 作用域和单 Cell 兼容（实现、单元测试、7 项相关 MySQL 实库测试、真实 Open API/Adapter/Agent 外呼和 Codex 评审完成）。
 - [x] 阶段 2：Cell 级 Trunk 状态和多 Cell 选路（实现、549 项单元测试、27 项 MySQL 实库测试和 Codex 最终评审通过；VPS 单 Cell 迁移、真实 Open API/Adapter/Agent 外呼与无在途通话重启恢复通过；`f8ce837` 修复验收工具的真实通道字段与媒体统计解析后，基线和 Agent 全链路技术门禁均为通过；未部署多 Cell，300 秒基线和人工双向音频确认未执行）。
-- [ ] 阶段 3：StatefulSet 生命周期。
+- [ ] 阶段 3：StatefulSet 生命周期（实现、单元测试、MySQL 回归和 Codex 评审完成；真实 K8s 集群扩容、替换、缩容和滚动发布待验收）。
 - [ ] 阶段 4：双 Cell MySQL/K8s/PSTN 验收。

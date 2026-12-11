@@ -22,6 +22,8 @@ class ApplicationRouteSetTests(unittest.TestCase):
             "/internal/v1/calls/{call_id}/session-claim",
             "/internal/v1/calls/{call_id}/session-events/{action}",
             "/internal/v1/calls/{call_id}/hangup",
+            "/internal/v1/cell/drain",
+            "/internal/v1/cell/status",
             "/internal/media/{call_id}",
             "/adminapi/v1/calls/{call_id}/review",
         ):
@@ -44,6 +46,8 @@ class ApplicationRouteSetTests(unittest.TestCase):
             "/internal/v1/calls/{call_id}/dispatch",
             "/internal/v1/calls/{call_id}/session-claim",
             "/internal/v1/calls/{call_id}/hangup",
+            "/internal/v1/cell/drain",
+            "/internal/v1/cell/status",
             "/internal/media/{call_id}",
         ):
             self.assertNotIn(path, paths)

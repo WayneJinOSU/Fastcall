@@ -573,6 +573,7 @@ class MySQLIntegrationTests(unittest.TestCase):
             connection.execute(text("DROP TABLE adapter_cell"))
             self._execute_sql_file("deploy/mysql/adapter_cell_upgrade.sql")
             self._execute_sql_file("deploy/mysql/adapter_cell_trunk_upgrade.sql")
+            self._execute_sql_file("deploy/mysql/adapter_cell_lifecycle_upgrade.sql")
         with self.engine.connect() as connection:
             columns = {
                 row[0] for row in connection.execute(text("""
@@ -582,6 +583,8 @@ class MySQLIntegrationTests(unittest.TestCase):
             }
         self.assertIn("registration_epoch", columns)
         self.assertIn("freeswitch_instance_id", columns)
+        self.assertIn("lifecycle_drain_epoch", columns)
+        self.assertIn("lifecycle_drain_boot_id", columns)
         from fastcall.infrastructure.database import Database
         Database(self.engine, self.sessions).verify()
 
@@ -607,6 +610,11 @@ class MySQLIntegrationTests(unittest.TestCase):
         ))
         self.uow.commit()
         with self.engine.begin() as connection:
+            connection.execute(text("""
+                ALTER TABLE adapter_cell
+                DROP COLUMN lifecycle_drain_epoch,
+                DROP COLUMN lifecycle_drain_boot_id
+            """))
             connection.execute(text("""
                 ALTER TABLE sip_trunk_health
                 DROP FOREIGN KEY health_trunk_fk,
@@ -639,6 +647,7 @@ class MySQLIntegrationTests(unittest.TestCase):
         self.assertEqual(tuple(interrupted), ("pending", "unknown", None))
         with self.engine.begin() as connection:
             connection.exec_driver_sql("ALTER TABLE" + ddl)
+        self._execute_sql_file("deploy/mysql/adapter_cell_lifecycle_upgrade.sql")
         self.uow.session.expire_all()
         health = self.uow.session.get(
             SipTrunkHealthModel, ("cell-default", "trunk-upgrade")
@@ -1263,6 +1272,7 @@ class MySQLIntegrationTests(unittest.TestCase):
                 "DROP TABLE tenant_trunk_grant",
                 "DROP TABLE sip_trunk_secret",
                 "DROP TABLE sip_trunk",
+                "ALTER TABLE adapter_cell DROP COLUMN lifecycle_drain_epoch, DROP COLUMN lifecycle_drain_boot_id",
                 "DROP TABLE api_credential",
                 "DROP TABLE webhook_credential",
                 "DROP TABLE tenant_membership",
@@ -1294,6 +1304,7 @@ class MySQLIntegrationTests(unittest.TestCase):
         self._execute_sql_file("deploy/mysql/fastcall_tenant_upgrade.sql")
         self._execute_sql_file("deploy/mysql/fastcall_provider_upgrade.sql")
         self._execute_sql_file("deploy/mysql/adapter_cell_trunk_upgrade.sql")
+        self._execute_sql_file("deploy/mysql/adapter_cell_lifecycle_upgrade.sql")
         from fastcall.infrastructure.database import Database
         Database(self.engine, self.sessions).verify()
         with self.engine.connect() as connection:

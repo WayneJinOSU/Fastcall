@@ -62,14 +62,18 @@ class EventResultTests(unittest.IsolatedAsyncioTestCase):
         tasks = set()
 
         await _handle_event_result(
-            "CHANNEL_ANSWER", {"ack": "processed", "call_id": "call_1"},
+            "CHANNEL_ANSWER", {
+                "ack": "awaiting_media", "call_id": "call_1", "event_id": "event-1",
+            },
             dispatcher, media, tasks, Mock(),
             gateway=gateway, channel_uuid="channel-1",
         )
         await asyncio.gather(*tasks)
 
         gateway.record_call.assert_awaited_once_with("channel-1", "call_1")
-        media.run_call.assert_called_once_with("call_1")
+        media.run_call.assert_called_once_with(
+            "call_1", claim_event_id="event-1"
+        )
 
     async def test_recording_failure_does_not_block_media(self):
         dispatcher = SimpleNamespace(discard_context=AsyncMock())
@@ -78,13 +82,17 @@ class EventResultTests(unittest.IsolatedAsyncioTestCase):
         tasks = set()
 
         await _handle_event_result(
-            "CHANNEL_ANSWER", {"ack": "processed", "call_id": "call_1"},
+            "CHANNEL_ANSWER", {
+                "ack": "awaiting_media", "call_id": "call_1", "event_id": "event-1",
+            },
             dispatcher, media, tasks, Mock(),
             gateway=gateway, channel_uuid="channel-1",
         )
         await asyncio.gather(*tasks)
 
-        media.run_call.assert_called_once_with("call_1")
+        media.run_call.assert_called_once_with(
+            "call_1", claim_event_id="event-1"
+        )
 
     def test_event_occurred_at_uses_stable_freeswitch_timestamp(self):
         event = {"Event-Date-Timestamp": "1767225600123456"}

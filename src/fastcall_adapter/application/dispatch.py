@@ -85,6 +85,19 @@ class DispatchService:
                 "CALL_CELL_MISMATCH", "Call belongs to another FreeSWITCH incarnation"
             )
 
+    def _assert_accepting(self, uow):
+        if getattr(self.cell_registration, "registration_epoch", None) is None:
+            return
+        if not uow.cells.is_accepting(
+            self.cell_id,
+            self.adapter_boot_id,
+            self.cell_registration.registration_epoch,
+            self.freeswitch_instance_id,
+        ):
+            raise RobotConfigError(
+                "CELL_NOT_ACCEPTING", "Adapter Cell is draining, disabled, or stale"
+            )
+
     async def _check_capability(self, uow, call):
         try:
             trunk = uow.dispatch.get_trunk(call.trunk_id)
@@ -103,14 +116,20 @@ class DispatchService:
     async def dispatch(self, call_id):
         context = await self._context(call_id)
         async with context.lock:
-            if context.state == "STARTED":
-                return {"call_id": call_id, "dispatch": "already_started"}
-            authorization = await run_with_lock_retry(
-                lambda: self._authorize_call(call_id, context)
-            )
-            if authorization is not None:
-                return authorization
-            return await self._originate_once(call_id, context)
+            if self.cell_registration is not None:
+                async with self.cell_registration.lifecycle_lock:
+                    return await self._dispatch_current(call_id, context)
+            return await self._dispatch_current(call_id, context)
+
+    async def _dispatch_current(self, call_id, context):
+        if context.state == "STARTED":
+            return {"call_id": call_id, "dispatch": "already_started"}
+        authorization = await run_with_lock_retry(
+            lambda: self._authorize_call(call_id, context)
+        )
+        if authorization is not None:
+            return authorization
+        return await self._originate_once(call_id, context)
 
     async def _authorize_call(self, call_id, context):
         uow = self.uow_factory()
@@ -119,6 +138,7 @@ class DispatchService:
             if call is None:
                 raise RobotConfigError("OUTBOUND_CALL_NOT_FOUND", "Outbound call not found")
             self._validate_call_cell(call)
+            self._assert_accepting(uow)
             if call.dial_requested_at is not None or call.status != "reserved":
                 return self._checking(uow, call_id)
             task = uow.tasks.get(call.task_id)
@@ -139,6 +159,16 @@ class DispatchService:
                 destination=phone,
                 owner_lease_seconds=self.owner_lease_seconds,
                 originate_deadline_seconds=self.originate_deadline_seconds,
+                accepting=(
+                    (
+                        self.cell_id,
+                        self.adapter_boot_id,
+                        self.cell_registration.registration_epoch,
+                        self.freeswitch_instance_id,
+                    ) if getattr(
+                        self.cell_registration, "registration_epoch", None
+                    ) is not None else None
+                ),
             )
             uow.commit()
         except RobotConfigError as error:
@@ -240,6 +270,7 @@ class DispatchService:
                 trunk.outbound_plus_replacement,
             )
             if self.cell_registration is not None:
+                self._assert_accepting(uow)
                 await self.cell_registration.assert_current()
             response = await self.gateway.originate(
                 call_id=call.id,

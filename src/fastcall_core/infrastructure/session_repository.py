@@ -50,17 +50,41 @@ class SqlAlchemyAgentSessionRepository:
             raise RobotConfigError("OUTBOUND_TASK_TERMINAL", "Task is already terminal")
         return task, contact, call
 
-    def lock_routed(self, call_id):
+    def lock_routed(self, call_id, accepting=None, registration=None):
         existing = self.calls.get(call_id)
         if existing is None:
             raise RobotConfigError("OUTBOUND_CALL_NOT_FOUND", "Outbound call not found")
         task = self.tasks.get_for_update(existing.task_id)
         contact = self.contacts.get_for_update(existing.contact_id)
         cell_id = getattr(existing, "cell_id", None) or DEFAULT_CELL_ID
-        self.session.execute(
+        cell = self.session.execute(
             select(AdapterCellModel).where(AdapterCellModel.id == cell_id)
             .with_for_update().execution_options(populate_existing=True)
         ).scalar_one_or_none()
+        if registration is not None and (
+            cell is None
+            or (
+                cell.id,
+                cell.adapter_boot_id,
+                cell.registration_epoch,
+                cell.freeswitch_instance_id,
+            ) != registration
+        ):
+            raise RobotConfigError("CALL_NOT_OWNER", "Adapter Cell registration is stale")
+        if accepting is not None and (
+            cell is None
+            or cell.admin_status != "enabled"
+            or cell.lifecycle_drain_epoch is not None
+            or (
+                cell.id,
+                cell.adapter_boot_id,
+                cell.registration_epoch,
+                cell.freeswitch_instance_id,
+            ) != accepting
+        ):
+            raise RobotConfigError(
+                "CELL_NOT_ACCEPTING", "Adapter Cell is draining, disabled, or stale"
+            )
         self.session.execute(
             select(TenantModel).where(
                 TenantModel.id == existing.tenant_id,

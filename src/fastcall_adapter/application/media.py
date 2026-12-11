@@ -32,6 +32,7 @@ class AdapterMediaRuntime:
     def __init__(
         self, uow_factory, secret_codec, gateway, agent_ws_url, agent_token,
         clock=utcnow, cell_id="cell-default", freeswitch_instance_id=None,
+        cell_registration=None, on_claimed=None,
     ):
         self.uow_factory = uow_factory
         self.secret_codec = secret_codec
@@ -41,12 +42,20 @@ class AdapterMediaRuntime:
         self.clock = clock
         self.cell_id = cell_id
         self.freeswitch_instance_id = freeswitch_instance_id
+        self.cell_registration = cell_registration
+        self.on_claimed = on_claimed
+        self._claimed = set()
         self._pending = {}
         self._ready_futures = {}
         self._starting = set()
         self._lock = asyncio.Lock()
 
+    async def _assert_current(self):
+        if self.cell_registration is not None:
+            await self.cell_registration.assert_current()
+
     async def attach_freeswitch(self, call_id, websocket):
+        await self._assert_current()
         async with self._lock:
             pending = self._pending.get(call_id)
             if pending is None:
@@ -68,6 +77,7 @@ class AdapterMediaRuntime:
         await bridge.finished.wait()
 
     async def _agent_event(self, call_id, event):
+        await self._assert_current()
         action = event.get("event", "").removeprefix("session.")
         if action not in ("attached", "ready", "failed", "completed"):
             return False
@@ -111,6 +121,7 @@ class AdapterMediaRuntime:
         return True
 
     async def _hangup(self, call_id, code):
+        await self._assert_current()
         uow = self.uow_factory()
         try:
             call = uow.calls.get(call_id)
@@ -122,6 +133,7 @@ class AdapterMediaRuntime:
     async def fail_session(
         self, call_id, generation, agent_version, occurred_at, event_id, detail=None
     ):
+        await self._assert_current()
         uow = self.uow_factory()
         try:
             result = AgentSessionUseCase(uow, self.secret_codec, self.clock).prepare_failed(
@@ -138,6 +150,7 @@ class AdapterMediaRuntime:
         return {"event_id": event_id, "ack": "processed"}
 
     async def ensure_call_channel_stopped(self, call_id):
+        await self._assert_current()
         uow = self.uow_factory()
         try:
             call = uow.calls.get(call_id)
@@ -146,8 +159,10 @@ class AdapterMediaRuntime:
             uow.close()
         if not channel_uuid:
             return
+        await self._assert_current()
         if not await self.gateway.channel_exists(channel_uuid):
             return
+        await self._assert_current()
         await self.gateway.kill_channel(channel_uuid, "NORMAL_CLEARING")
         deadline = asyncio.get_running_loop().time() + 5
         while await self.gateway.channel_exists(channel_uuid):
@@ -155,9 +170,20 @@ class AdapterMediaRuntime:
                 raise RuntimeError("FreeSWITCH channel is still active after hangup")
             await asyncio.sleep(0.1)
 
-    async def run_call(self, call_id):
+    def _notify_claimed(self, event_id):
+        if event_id is None or self.on_claimed is None:
+            return
+        try:
+            self.on_claimed(event_id)
+        except Exception as error:
+            logger.warning("Media claim acknowledgement failed error=%s", type(error).__name__)
+
+    async def run_call(self, call_id, claim_event_id=None):
+        await self._assert_current()
         async with self._lock:
             if call_id in self._starting or call_id in self._pending:
+                if call_id in self._claimed:
+                    self._notify_claimed(claim_event_id)
                 return
             self._starting.add(call_id)
         claim_uow = self.uow_factory()
@@ -170,8 +196,12 @@ class AdapterMediaRuntime:
             raise
         else:
             claim_uow.close()
+        async with self._lock:
+            self._claimed.add(call_id)
+        self._notify_claimed(claim_event_id)
         generation = claim["claim_generation"]
         try:
+            await self._assert_current()
             agent_ws = await websockets.connect(
                 self.agent_ws_url,
                 additional_headers={"Authorization": f"Bearer {self.agent_token}"},
@@ -195,6 +225,7 @@ class AdapterMediaRuntime:
             uow = self.uow_factory()
             try:
                 call = uow.calls.get(call_id)
+                await self._assert_current()
                 await self.gateway.start_media(call.freeswitch_uuid, call_id, generation)
             finally:
                 uow.close()
@@ -226,6 +257,7 @@ class AdapterMediaRuntime:
             try:
                 call = stop_uow.calls.get(call_id)
                 if call and call.freeswitch_uuid:
+                    await self._assert_current()
                     await self.gateway.stop_media(call.freeswitch_uuid)
             except Exception as error:
                 logger.warning("Media stop failed call_id=%s error=%s", call_id, type(error).__name__)
@@ -236,6 +268,7 @@ class AdapterMediaRuntime:
                 self._pending.pop(call_id, None)
                 self._ready_futures.pop(call_id, None)
                 self._starting.discard(call_id)
+                self._claimed.discard(call_id)
 
     async def _stop_and_finalize(
         self, call_id, generation, result_code, message, termination_reason
@@ -255,6 +288,7 @@ class AdapterMediaRuntime:
             uow.close()
 
     async def _fail_call(self, call_id, generation, result_code, message):
+        await self._assert_current()
         uow = self.uow_factory()
         try:
             call = uow.calls.get(call_id)
@@ -274,6 +308,7 @@ class AdapterMediaRuntime:
         )
 
     async def fail_unready_sessions(self, current_boot_id):
+        await self._assert_current()
         uow = self.uow_factory()
         try:
             calls = uow.dispatch.list_unready_sessions(
@@ -282,18 +317,13 @@ class AdapterMediaRuntime:
         finally:
             uow.close()
         for call in calls:
-            try:
-                await self._fail_call(
-                    call.id, call.claim_generation, "AI_PROVIDER_FAILED",
-                    "Adapter restarted before the Agent Session became ready",
-                )
-            except Exception as error:
-                logger.error(
-                    "Unready Session cleanup failed call_id=%s error=%s",
-                    call.id, type(error).__name__,
-                )
+            await self._fail_call(
+                call.id, call.claim_generation, "AI_PROVIDER_FAILED",
+                "Adapter restarted before the Agent Session became ready",
+            )
 
     async def reconcile_pending_failures(self):
+        await self._assert_current()
         uow = self.uow_factory()
         try:
             calls = uow.dispatch.list_pending_media_failures(

@@ -39,8 +39,10 @@ class SqlAlchemyTelephonyRepository:
             raise RobotConfigError("CHANNEL_UUID_CONFLICT", "Channel UUID changed during the Call")
         return model.id
 
-    def lock_routed(self, call_id):
-        return self.aggregate.lock_routed(call_id)
+    def lock_routed(self, call_id, accepting=None, registration=None):
+        return self.aggregate.lock_routed(
+            call_id, accepting=accepting, registration=registration
+        )
 
     def restore_active(self, call_id, expected_state_version, now):
         task, contact, call = self.aggregate._lock_aggregate(call_id)

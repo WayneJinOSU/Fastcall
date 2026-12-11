@@ -16,7 +16,8 @@ async def up():
 @router.get("/state/ready")
 @router.get("/ready")
 async def ready(request: Request):
-    if not request.app.state.ready:
+    lifecycle = request.app.state.cell_lifecycle
+    if not request.app.state.ready or (lifecycle is not None and not lifecycle.accepting()):
         return JSONResponse(status_code=503, content={"status": "not_ready"})
     content = await AdapterHealthService(
         request.app.state.database,

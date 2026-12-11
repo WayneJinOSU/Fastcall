@@ -1,9 +1,11 @@
 import asyncio
 import json
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 from collection_agents.session_lifecycle import SessionFastAPIWebsocketTransport, SessionLifecycle
+from fastcall_adapter.application.cells import CellRegistrationError
 from fastcall_adapter.application.media import AdapterMediaRuntime, _PendingMedia
 from fastcall_adapter.application.media_bridge import (
     MAX_AUDIO_FRAMES,
@@ -193,6 +195,20 @@ class MediaTests(unittest.TestCase):
             )
             with self.assertRaises(AgentReadyTimeout):
                 await bridge._ready_watchdog()
+
+        asyncio.run(scenario())
+
+    def test_stale_registration_stops_media_hangup_before_esl(self):
+        async def scenario():
+            runtime = object.__new__(AdapterMediaRuntime)
+            runtime.cell_registration = SimpleNamespace(
+                assert_current=AsyncMock(side_effect=CellRegistrationError("stale"))
+            )
+            runtime.uow_factory = Mock()
+            runtime.gateway = Mock()
+            with self.assertRaises(CellRegistrationError):
+                await runtime._hangup("call_1", "NORMAL_CLEARING")
+            runtime.uow_factory.assert_not_called()
 
         asyncio.run(scenario())
 

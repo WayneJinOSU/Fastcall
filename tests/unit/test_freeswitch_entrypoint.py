@@ -117,6 +117,63 @@ class LocalUserTests(unittest.TestCase):
         chown.assert_any_call(run_directory, 999, 999, follow_symlinks=False)
 
 
+class CellNetworkTests(unittest.TestCase):
+    def test_statefulset_ordinal_selects_non_overlapping_ports_and_external_ip(self):
+        environment = {
+            "FASTCALL_CELL_PORT_OFFSET": "true",
+            "FASTCALL_CELL_NAME": "fastcall-cell",
+            "FREESWITCH_EXTERNAL_IPS": "203.0.113.10,203.0.113.11",
+            "FREESWITCH_RTP_PORTS_PER_CELL": "100",
+        }
+        with patch.dict(os.environ, environment, clear=True), patch(
+            "deploy.freeswitch.entrypoint.socket.gethostname", return_value="fastcall-cell-1"
+        ):
+            network = entrypoint.cell_network()
+        self.assertEqual(network, {
+            "LOCAL_SIP_PORT": 5081, "WSS_PORT": 7444,
+            "RTP_START_PORT": 16484, "RTP_END_PORT": 16583,
+            "EXTERNAL_IP": "203.0.113.11",
+        })
+
+    def test_compose_defaults_remain_ordinal_zero(self):
+        with patch.dict(os.environ, {
+            "FREESWITCH_EXTERNAL_IP": "203.0.113.10"
+        }, clear=True):
+            network = entrypoint.cell_network()
+        self.assertEqual(network["LOCAL_SIP_PORT"], 5080)
+        self.assertEqual(network["WSS_PORT"], 7443)
+        self.assertEqual(network["RTP_START_PORT"], 16384)
+        self.assertEqual(network["RTP_END_PORT"], 16483)
+
+    def test_explicit_base_ports_receive_ordinal_offset_once(self):
+        environment = {
+            "FASTCALL_CELL_PORT_OFFSET": "true",
+            "FREESWITCH_EXTERNAL_IPS": "203.0.113.10,203.0.113.11",
+            "FREESWITCH_LOCAL_SIP_PORT": "6000",
+            "FREESWITCH_WSS_PORT": "8000",
+            "FREESWITCH_RTP_START_PORT": "20000",
+            "FREESWITCH_RTP_END_PORT": "20099",
+        }
+        with patch.dict(os.environ, environment, clear=True), patch(
+            "deploy.freeswitch.entrypoint.socket.gethostname", return_value="fastcall-cell-1"
+        ):
+            network = entrypoint.cell_network()
+        self.assertEqual(network["LOCAL_SIP_PORT"], 6001)
+        self.assertEqual(network["WSS_PORT"], 8001)
+        self.assertEqual(network["RTP_START_PORT"], 20100)
+        self.assertEqual(network["RTP_END_PORT"], 20199)
+
+    def test_missing_external_ip_for_ordinal_is_rejected(self):
+        with patch.dict(os.environ, {
+            "FASTCALL_CELL_PORT_OFFSET": "true",
+            "FREESWITCH_EXTERNAL_IPS": "203.0.113.10",
+        }, clear=True), patch(
+            "deploy.freeswitch.entrypoint.socket.gethostname", return_value="fastcall-cell-1"
+        ):
+            with self.assertRaisesRegex(RuntimeError, "FREESWITCH_EXTERNAL_IPS"):
+                entrypoint.cell_network()
+
+
 class PackageLayoutTests(unittest.TestCase):
     def test_official_package_paths_are_explicit(self):
         self.assertEqual(entrypoint.CONF_DIR, Path("/etc/freeswitch"))

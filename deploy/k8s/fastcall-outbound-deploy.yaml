@@ -1,0 +1,57 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fastcall-scheduler
+  namespace: ${PROJECT}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: fastcall-scheduler
+  template:
+    metadata:
+      labels:
+        app: fastcall-scheduler
+    spec:
+      containers:
+        - name: fastcall-scheduler
+          image: ${FASTCALL_IMAGE}
+          command: ["python", "-m", "fastcall.scheduler_main"]
+          env:
+            - name: APP_ENV
+              value: ${APP_ENV}
+            - name: FASTCALL_CELL_STALE_SECONDS
+              value: ${FASTCALL_CELL_STALE_SECONDS}
+          envFrom:
+            - secretRef:
+                name: fastcall-secret
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fastcall-webhook-worker
+  namespace: ${PROJECT}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: fastcall-webhook-worker
+  template:
+    metadata:
+      labels:
+        app: fastcall-webhook-worker
+    spec:
+      containers:
+        - name: fastcall-webhook-worker
+          image: ${FASTCALL_IMAGE}
+          command: ["python", "-m", "fastcall.webhook_main"]
+          env:
+            - name: APP_ENV
+              value: ${APP_ENV}
+          envFrom:
+            - secretRef:
+                name: fastcall-secret

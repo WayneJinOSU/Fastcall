@@ -155,12 +155,13 @@ review 在 Adapter 中完成 gateway 检查、必要挂断、结果修订、事�
 - SIP 是唯一电话能力，`FASTCALL_SIP_ENABLED=false` 会拒绝启动。`APP_ENV=prod` 强制 `FREESWITCH_DIAL_MODE=gateway`。线路由 Console 登记入 DB，**DB 选路为唯一模式**（auto_routing 开关与 legacy 互斥分支已删除）；旧 `FREESWITCH_SIP_*`、`FASTCALL_SIP_INVENTORY_JSON`、`FASTCALL_SIP_CREDENTIALS_JSON` 不再使用。
 - 生产 originate 始终使用 Call 固定 Trunk 对应的 `sofia/gateway/{gateway}/{callee}`，不执行 registration lookup，也不接受 user/loopback；授权前失败只释放事实，由 Scheduler 决定是否重选。非生产保留已注册 App 和显式 user 测试路由。
 - 后台健康观测使用独立 ESL 连接，整体 ESL/模块故障不逐线计数。技术故障按 Call 去重，满足熔断条件后停止新授权；recovering 只允许 Scheduler CAS 占用一个探针，unknown 或过期 lease 不得促成重复放号。
+- Cell 生命周期 drain 与人工 `admin_status` 分离。内部 drain/status 接口使用 Adapter token；Scheduler、readiness 和最终授权共同拒绝 lifecycle drain。新注册清理旧 lifecycle drain、保留人工状态，并撤销其他 boot 的活动 Call lease；事件与挂断路径增加当前注册 fencing。preStop 和正常 SIGTERM 最多等待 `FASTCALL_CELL_DRAIN_TIMEOUT_SECONDS=240`，超时不伪造通道终态。
 - **TrunkProvisioner（每 Cell 单写者，2026-12 起）**：`main.py` 每 5 秒补建当前 Cell 缺失的健康行，再扫描 `apply_state != applied` 或 `applied_config_revision != config_revision` 的线路；读取 `sip_trunk_secret` 解密（AAD）→ 渲染唯一 gateway XML 模板 → 临时文件 fsync + 原子 rename 到本 Cell 配置卷（0640，chown 到目录属主，Adapter root 写入但 FreeSWITCH 降权用户可读）→ 已存在则 `killgw` → `rescan`（返回 `Reload XML [Success]\n+OK scan complete`，按包含 +OK 判定）→ `sofia status gateway` 验证 → 回写 applied。新文件写入、每个 ESL 命令和回写前均复核 Cell+incarnation+epoch；apply 使用含当前 `adapter_cell` 注册条件的 UPDATE，旧 writer 不能覆盖新注册的 pending。解密/渲染失败不删除旧文件，失败仅记 `apply_state=failed` + 脱敏错误码；Adapter 重启后自动收敛。Fastcall API 不写配置卷、不执行 ESL。
 - FreeSWITCH entrypoint 不再渲染或清空 Gateway，**零网关可冷启动**；新增/修改线路无需重启任何容器。
 - Fast-Call 控制面只校验自身 SIP 能力，不读取 gateway/host 或 dial mode。
 - readiness 检查共同依赖和 SIP。拨号授权额外要求 `apply_state=applied` 且双 revision 匹配（`ROUTE_CONFIG_STALE`），注册型 gateway 必须处于 `REGED`，IP-auth gateway 验证配置存在；SIP 故障返回 `SIP_UNAVAILABLE`，不得返回成功语义的 `not_authorized`。遗留 Mock origin 返回 `MOCK_CALL_DISABLED`，不发起拨号。
 - `deploy/Dockerfile-fastcall-adapter` 只复制 `fastcall_adapter` 和 `fastcall_core`，入口为 `python -m fastcall_adapter.main`。
-- Kubernetes 使用 `FASTCALL_ADAPTER_IMAGE`，单副本、单 worker、`Recreate`。
+- Kubernetes Cell 清单位于 `deploy/k8s/cell-deploy.yaml`，由 `scripts/render_cell_deploy.py` 生成；每个 Pod 为 FreeSWITCH 原生 sidecar + 单 Adapter，使用稳定 Pod DNS、loopback ESL/媒体、preStop drain 和有序滚动更新。渲染必须提供每 Cell 一个 `FREESWITCH_EXTERNAL_IPS`；每 ordinal 的 LoadBalancer Service 固定选择 Pod，SIP/WSS/RTP 端口 1:1 映射。旧 Adapter Deployment 应先 drain 再删除，不能与 StatefulSet 同时运行。清单解析和本地测试不构成真实集群或公网 SIP/RTP 验收。
 
 主要测试位于 `tests/unit/fastcall_adapter/`，覆盖 dispatch、Session、媒体、ESL、核查、review、挂断、API 认证与 `test_trunk_provisioning.py`（渲染/原子写/失败保留/缺失凭据）。共享事务另由 core 测试、架构测试和模拟 e2e 保护。
 

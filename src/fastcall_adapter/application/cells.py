@@ -1,3 +1,5 @@
+import asyncio
+
 from fastcall_core.application.call_results import FinalizeCallUseCase
 
 
@@ -18,6 +20,7 @@ class CellRegistrationService:
         self.adapter_boot_id = adapter_boot_id
         self.freeswitch_instance_id = None
         self.registration_epoch = 0
+        self.lifecycle_lock = asyncio.Lock()
 
     async def initialize(self):
         self.freeswitch_instance_id = await self.gateway.instance_id()

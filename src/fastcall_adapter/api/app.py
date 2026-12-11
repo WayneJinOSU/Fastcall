@@ -4,7 +4,7 @@ from functools import partial
 from fastapi import FastAPI
 
 from fastcall_adapter.api.errors import register_error_handlers
-from fastcall_adapter.api.routes import dispatch, hangup, health, media, review, sessions
+from fastcall_adapter.api.routes import dispatch, hangup, health, lifecycle, media, review, sessions
 from fastcall_adapter.infrastructure.crypto import phone_hmac_from_env, secret_codec_from_env
 from fastcall_adapter.infrastructure.database import Database
 from fastcall_adapter.infrastructure.uow import SqlAlchemyAdapterUnitOfWork
@@ -23,7 +23,7 @@ def create_app(
     settings=None, database=None, uow_factory=None, validate_startup=True,
     secret_codec=None, phone_hmac=None, freeswitch_gateway=None,
     media_runtime=None, dispatcher=None,
-    cell_id=DEFAULT_CELL_ID, freeswitch_instance_id=None,
+    cell_id=DEFAULT_CELL_ID, freeswitch_instance_id=None, cell_lifecycle=None,
 ):
     settings = settings or Settings.from_env()
 
@@ -57,10 +57,11 @@ def create_app(
     app.state.dispatcher = dispatcher
     app.state.cell_id = cell_id
     app.state.freeswitch_instance_id = freeswitch_instance_id
+    app.state.cell_lifecycle = cell_lifecycle
     app.state.uow_factory = uow_factory or partial(_default_uow_factory, app)
     register_error_handlers(app)
     routers = [
-        health.router, dispatch.router, sessions.router,
+        health.router, dispatch.router, sessions.router, lifecycle.router,
         media.router, review.router, hangup.router,
     ]
     for router in routers:

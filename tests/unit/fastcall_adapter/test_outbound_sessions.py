@@ -179,6 +179,53 @@ class AgentSessionTests(unittest.TestCase):
 
         asyncio.run(scenario())
 
+    def test_claim_acknowledgement_runs_only_after_persistent_claim(self):
+        async def scenario():
+            acknowledged = []
+            runtime = AdapterMediaRuntime(
+                lambda: self.uow, self.codec, None, "ws://unused", "token",
+                on_claimed=acknowledged.append,
+            )
+            with patch(
+                "fastcall_adapter.application.media.websockets.connect",
+                new_callable=AsyncMock, side_effect=ConnectionError("unavailable"),
+            ):
+                with self.assertRaises(ConnectionError):
+                    await runtime.run_call("call_1", claim_event_id="event-answer")
+            self.assertEqual(acknowledged, ["event-answer"])
+            self.assertEqual(self.uow.calls.get("call_1").claim_generation, 1)
+
+            other = AdapterMediaRuntime(
+                lambda: self.uow, self.codec, None, "ws://unused", "token",
+                on_claimed=acknowledged.append,
+            )
+            with patch(
+                "fastcall_adapter.application.media.AgentSessionUseCase.claim",
+                side_effect=RuntimeError("database unavailable"),
+            ):
+                with self.assertRaises(RuntimeError):
+                    await other.run_call("call_2", claim_event_id="event-failed")
+            self.assertNotIn("event-failed", acknowledged)
+
+        asyncio.run(scenario())
+
+    def test_unready_cleanup_failure_is_fail_fast_before_takeover(self):
+        async def scenario():
+            self.use_case.claim("call_1")
+            runtime = AdapterMediaRuntime(
+                lambda: self.uow, self.codec, None, "ws://unused", "token"
+            )
+            with patch.object(
+                runtime, "_fail_call", new_callable=AsyncMock,
+                side_effect=RuntimeError("database unavailable"),
+            ):
+                with self.assertRaises(RuntimeError):
+                    await runtime.fail_unready_sessions("current-boot")
+            self.assertIsNone(self.uow.calls.get("call_1").adapter_boot_id)
+            self.assertIsNone(self.uow.calls.get("call_1").session_ready_at)
+
+        asyncio.run(scenario())
+
     def test_connect_failure_finalizes_call_and_uses_retry_policy(self):
         async def scenario():
             self.uow.session.get(OutboundTaskModel, "task_1").retry_policy_json = {

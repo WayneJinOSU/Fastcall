@@ -18,9 +18,10 @@ logger = logging.getLogger(__name__)
 
 
 class FreeSwitchEventService:
-    def __init__(self, uow, clock=utcnow):
+    def __init__(self, uow, clock=utcnow, cell_registration=None):
         self.uow = uow
         self.clock = clock
+        self.cell_registration = cell_registration
 
     def handle(
         self, *, instance_id, stream_epoch, event_type, event_sequence,
@@ -162,6 +163,11 @@ class FreeSwitchEventService:
                     ),
                 )
             else:
+                if event_type == "CHANNEL_ANSWER":
+                    self.uow.commit()
+                    return {
+                        "event_id": event_id, "ack": "awaiting_media", "call_id": call_id
+                    }
                 self._mark_processed(event_row_id, owner_boot_id, owner_epoch, now)
                 self.uow.commit()
             return {"event_id": event_id, "ack": "processed", "call_id": call_id}
@@ -179,6 +185,13 @@ class FreeSwitchEventService:
         self, call, owner_boot_id, owner_epoch, cell_id, freeswitch_instance_id,
         event_instance_id,
     ):
+        if self.cell_registration is not None and not self.uow.cells.is_current(
+            self.cell_registration.cell_id,
+            self.cell_registration.adapter_boot_id,
+            self.cell_registration.registration_epoch,
+            self.cell_registration.freeswitch_instance_id,
+        ):
+            return False
         if (call.cell_id or DEFAULT_CELL_ID) != cell_id:
             return False
         expected_instance_id = call.freeswitch_instance_id or freeswitch_instance_id
@@ -205,7 +218,7 @@ class FreeSwitchEventService:
 class FreeSwitchEventPump:
     def __init__(
         self, uow_factory, adapter_boot_id, clock=utcnow, on_processed=None,
-        cell_id=DEFAULT_CELL_ID, freeswitch_instance_id=None,
+        cell_id=DEFAULT_CELL_ID, freeswitch_instance_id=None, cell_registration=None,
     ):
         self.uow_factory = uow_factory
         self.adapter_boot_id = adapter_boot_id
@@ -213,6 +226,7 @@ class FreeSwitchEventPump:
         self.on_processed = on_processed
         self.cell_id = cell_id
         self.freeswitch_instance_id = freeswitch_instance_id
+        self.cell_registration = cell_registration
 
     async def run_once(self):
         uow = self.uow_factory()
@@ -233,7 +247,9 @@ class FreeSwitchEventPump:
             payload = event.payload_json
             event_uow = self.uow_factory()
             try:
-                result = FreeSwitchEventService(event_uow, self.clock).handle(
+                result = FreeSwitchEventService(
+                    event_uow, self.clock, cell_registration=self.cell_registration
+                ).handle(
                     instance_id=payload["instance_id"],
                     stream_epoch=payload["stream_epoch"],
                     event_type=event.event_type,
@@ -250,10 +266,10 @@ class FreeSwitchEventPump:
                     cell_id=self.cell_id,
                     freeswitch_instance_id=self.freeswitch_instance_id,
                 )
-                if result["ack"] == "processed":
-                    processed.append(event.id)
+                if result["ack"] in {"processed", "awaiting_media"}:
                     if self.on_processed is not None:
                         await self.on_processed(event, result)
+                    processed.append(event.id)
             except Exception as error:
                 logger.warning(
                     "FreeSWITCH observed event application failed event_id=%s error=%s",

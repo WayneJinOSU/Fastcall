@@ -29,6 +29,8 @@ class AdapterCellModel(Base):
     registration_epoch = Column(BigInteger(), nullable=False, default=0)
     freeswitch_instance_id = Column(String(64), nullable=True)
     previous_freeswitch_instance_id = Column(String(64), nullable=True)
+    lifecycle_drain_epoch = Column(BigInteger(), nullable=True)
+    lifecycle_drain_boot_id = Column(String(40), nullable=True)
     last_heartbeat_at = Column(DateTime(6), nullable=True)
     created_at = Column(DateTime(6), nullable=False)
     updated_at = Column(DateTime(6), nullable=False)

@@ -24,7 +24,7 @@ from fastcall_adapter.infrastructure.telephony_repository import SqlAlchemyTelep
 from fastcall_adapter.settings import Settings, result_changed_events_enabled
 from fastcall_core.infrastructure.orm import Base, RobotAppModel, RobotAppVersionModel
 from fastcall_core.infrastructure.routing_orm import (
-    SipTrunkHealthModel, SipTrunkModel, TenantTrunkGrantModel,
+    AdapterCellModel, SipTrunkHealthModel, SipTrunkModel, TenantTrunkGrantModel,
 )
 from fastcall_core.infrastructure.outbound_orm import CallEventModel, OutboundCallModel, OutboundTaskModel
 from fastcall_core.infrastructure.outbound_orm import WebhookEndpointModel
@@ -132,7 +132,7 @@ class DispatchTests(unittest.TestCase):
         call = self.uow.session.get(OutboundCallModel, "call_1")
         call.check_deadline_at = NOW - datetime.timedelta(seconds=1)
         self.uow.commit()
-        CallCheckUseCase(self.uow).expire_checks()
+        asyncio.run(CallCheckUseCase(self.uow).expire_checks())
 
     def _revise_unknown_with_late_terminal(self):
         self._move_call_to_unknown()
@@ -590,8 +590,12 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(event.process_status, "observed")
 
         applied = service.handle(**{**arguments, "owner_boot_id": "boot-1"})
-        self.assertEqual(applied["ack"], "processed")
+        self.assertEqual(applied["ack"], "awaiting_media")
         self.assertEqual(self.uow.calls.get("call_1").status, "answered")
+        event = self.uow.telephony.get_call_event("freeswitch", applied["event_id"])
+        self.assertEqual(event.process_status, "observed")
+        self.uow.telephony.mark_event_processed(event.id, "boot-1", NOW)
+        self.uow.commit()
         duplicate = service.handle(**{**arguments, "owner_boot_id": "boot-3"})
         self.assertEqual(duplicate["ack"], "duplicate")
         self.assertEqual(
@@ -619,11 +623,26 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(event.process_attempts, 1)
         self.assertEqual(self.uow.calls.get("call_1").status, "dialing")
 
-        on_processed = AsyncMock()
+        factory = lambda: SqlAlchemyAdapterUnitOfWork(
+            self.sessions(), result_changed_enabled=result_changed_events_enabled
+        )
+        failed_callback = AsyncMock(side_effect=CellRegistrationError("lost"))
+        failing_pump = FreeSwitchEventPump(
+            factory, "boot-1", clock=lambda: NOW + datetime.timedelta(seconds=3),
+            on_processed=failed_callback,
+        )
+        self.assertEqual(asyncio.run(failing_pump.run_once()), [])
+        self.uow.session.expire_all()
+        self.assertEqual(event.process_status, "observed")
+
+        from fastcall_adapter.main import _mark_media_event_processed
+
+        async def acknowledge(event, result):
+            _mark_media_event_processed(factory, result["event_id"], "boot-1")
+
+        on_processed = AsyncMock(side_effect=acknowledge)
         pump = FreeSwitchEventPump(
-            lambda: SqlAlchemyAdapterUnitOfWork(
-                self.sessions(), result_changed_enabled=result_changed_events_enabled
-            ),
+            factory,
             "boot-1", clock=lambda: NOW + datetime.timedelta(seconds=3),
             on_processed=on_processed,
         )
@@ -682,6 +701,63 @@ class DispatchTests(unittest.TestCase):
 
         asyncio.run(scenario())
 
+    def test_lifecycle_drain_rejects_reserved_call_before_probe_or_originate(self):
+        gateway = FakeGateway()
+        dispatcher = self._service(gateway)
+        dispatcher.cell_registration = SimpleNamespace(
+            registration_epoch=1, lifecycle_lock=asyncio.Lock()
+        )
+        self.uow.session.add(AdapterCellModel(
+            id="cell-default", dispatch_url="http://adapter:8767", admin_status="enabled",
+            max_concurrent_calls=50, adapter_boot_id="boot-1", registration_epoch=1,
+            freeswitch_instance_id=None, lifecycle_drain_epoch=1,
+            lifecycle_drain_boot_id="boot-1", created_at=NOW, updated_at=NOW,
+        ))
+        self.uow.commit()
+
+        async def scenario():
+            with self.assertRaises(RobotConfigError) as caught:
+                await dispatcher.dispatch("call_1")
+            self.assertEqual(caught.exception.code, "CELL_NOT_ACCEPTING")
+
+        asyncio.run(scenario())
+        self.assertEqual(self.uow.calls.get("call_1").status, "cancelled")
+        self.assertIsNone(self.uow.calls.get("call_1").dial_requested_at)
+        self.assertEqual(self.uow.contacts.get("contact_1").status, "pending")
+        self.assertIsNone(self.uow.contacts.get("contact_1").active_call_id)
+        self.assertEqual(gateway.probe_calls, [])
+        self.assertEqual(gateway.originate_calls, [])
+
+    def test_originate_holds_lifecycle_lock_against_drain(self):
+        gateway = FakeGateway()
+        dispatcher = self._service(gateway)
+        dispatcher.cell_registration = SimpleNamespace(
+            registration_epoch=1, lifecycle_lock=asyncio.Lock(),
+            assert_current=AsyncMock(),
+        )
+        self.uow.session.add(AdapterCellModel(
+            id="cell-default", dispatch_url="http://adapter:8767", admin_status="enabled",
+            max_concurrent_calls=50, adapter_boot_id="boot-1", registration_epoch=1,
+            freeswitch_instance_id=None, created_at=NOW, updated_at=NOW,
+        ))
+        self.uow.commit()
+        dispatcher._assert_accepting(self.uow)
+        cell = self.uow.session.get(AdapterCellModel, "cell-default")
+        self.assertEqual(
+            (cell.adapter_boot_id, cell.registration_epoch, cell.freeswitch_instance_id),
+            (dispatcher.adapter_boot_id, 1, dispatcher.freeswitch_instance_id),
+        )
+        original = gateway.originate
+
+        async def originate(**kwargs):
+            self.assertTrue(dispatcher.cell_registration.lifecycle_lock.locked())
+            return await original(**kwargs)
+
+        gateway.originate = originate
+        result = asyncio.run(dispatcher.dispatch("call_1"))
+        self.assertEqual(result["dispatch"], "started")
+        self.assertFalse(dispatcher.cell_registration.lifecycle_lock.locked())
+
     def test_wrong_cell_dispatch_is_409_without_state_or_esl_side_effects(self):
         gateway = FakeGateway()
         dispatcher = self._service(gateway)
@@ -731,7 +807,8 @@ class DispatchTests(unittest.TestCase):
         gateway.kill_channel = AsyncMock()
         dispatcher = self._service(gateway)
         dispatcher.cell_registration = SimpleNamespace(
-            assert_current=AsyncMock(side_effect=CellRegistrationError("lost"))
+            assert_current=AsyncMock(side_effect=CellRegistrationError("lost")),
+            lifecycle_lock=asyncio.Lock(),
         )
 
         async def scenario():
@@ -754,7 +831,8 @@ class DispatchTests(unittest.TestCase):
         gateway.kill_channel = AsyncMock()
         dispatcher = self._service(gateway)
         dispatcher.cell_registration = SimpleNamespace(
-            assert_current=AsyncMock(side_effect=[None, CellRegistrationError("lost")])
+            assert_current=AsyncMock(side_effect=[None, CellRegistrationError("lost")]),
+            lifecycle_lock=asyncio.Lock(),
         )
 
         async def scenario():
@@ -783,7 +861,8 @@ class DispatchTests(unittest.TestCase):
         gateway.originate = originate_and_progress
         dispatcher = self._service(gateway)
         dispatcher.cell_registration = SimpleNamespace(
-            assert_current=AsyncMock(side_effect=[None, CellRegistrationError("lost")])
+            assert_current=AsyncMock(side_effect=[None, CellRegistrationError("lost")]),
+            lifecycle_lock=asyncio.Lock(),
         )
 
         async def scenario():
@@ -964,7 +1043,9 @@ class DispatchTests(unittest.TestCase):
         call_model.check_deadline_at = NOW - datetime.timedelta(seconds=1)
         self.uow.commit()
         with self.assertLogs("fastcall_adapter.application.call_checks", level="ERROR") as logs:
-            self.assertEqual(CallCheckUseCase(self.uow).expire_checks(), ["call_1"])
+            self.assertEqual(
+                asyncio.run(CallCheckUseCase(self.uow).expire_checks()), ["call_1"]
+            )
         self.assertIn("manual review required call_id=call_1", "\n".join(logs.output))
         call = self.uow.calls.get("call_1")
         contact = self.uow.contacts.get("contact_1")

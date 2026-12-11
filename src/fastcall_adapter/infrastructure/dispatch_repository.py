@@ -42,6 +42,7 @@ class SqlAlchemyDispatchRepository:
         self, call_id, expected_state_version, adapter_boot_id, now,
         hmac_versions, global_max_concurrent, global_calls_per_minute,
         destination=None, owner_lease_seconds=30, originate_deadline_seconds=15,
+        accepting=None,
     ):
         scheduler_state = SqlAlchemySchedulerStateRepository(self.session).initialize()
         ownership = SqlAlchemyOwnershipRepository(self.session)
@@ -66,7 +67,9 @@ class SqlAlchemyDispatchRepository:
             raise RobotConfigError(
                 "APP_QUOTA_REQUIRED", "App quota is required by this task"
             )
-        task, contact, call, trunk, grant, health = self.aggregate.lock_routed(call_id)
+        task, contact, call, trunk, grant, health = self.aggregate.lock_routed(
+            call_id, accepting=accepting
+        )
         if call.state_version != expected_state_version:
             raise RobotConfigError("STATE_VERSION_CONFLICT", "Call changed before dispatch")
         if call.status != CallStatus.RESERVED.value or call.dial_requested_at is not None:

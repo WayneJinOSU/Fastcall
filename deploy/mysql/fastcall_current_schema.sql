@@ -268,6 +268,8 @@ CREATE TABLE IF NOT EXISTS `adapter_cell` (
   `registration_epoch` bigint NOT NULL DEFAULT 0,
   `freeswitch_instance_id` varchar(64) DEFAULT NULL,
   `previous_freeswitch_instance_id` varchar(64) DEFAULT NULL,
+  `lifecycle_drain_epoch` bigint DEFAULT NULL,
+  `lifecycle_drain_boot_id` varchar(40) DEFAULT NULL,
   `last_heartbeat_at` datetime(6) DEFAULT NULL,
   `created_at` datetime(6) NOT NULL,
   `updated_at` datetime(6) NOT NULL,

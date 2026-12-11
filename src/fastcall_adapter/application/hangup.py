@@ -4,6 +4,7 @@ import uuid
 from fastcall_core.application.dto import utcnow
 from fastcall_core.domain.calls import CallStatus, DEFAULT_CELL_ID
 from fastcall_core.domain.errors import RobotConfigError
+from fastcall_adapter.application.cells import CellRegistrationError
 
 
 TERMINAL_HANGUP_STATUSES = {
@@ -15,12 +16,14 @@ TERMINAL_HANGUP_STATUSES = {
 
 class HangupCallUseCase:
     def __init__(
-        self, uow, gateway, cell_id=DEFAULT_CELL_ID, freeswitch_instance_id=None
+        self, uow, gateway, cell_id=DEFAULT_CELL_ID, freeswitch_instance_id=None,
+        cell_registration=None,
     ):
         self.uow = uow
         self.gateway = gateway
         self.cell_id = cell_id
         self.freeswitch_instance_id = freeswitch_instance_id
+        self.cell_registration = cell_registration
 
     def _validate_call_cell(self, call):
         if (call.cell_id or DEFAULT_CELL_ID) != self.cell_id:
@@ -43,6 +46,8 @@ class HangupCallUseCase:
             return {"call_id": call_id, "hangup": "already_terminal"}
         if not call.freeswitch_uuid:
             raise RobotConfigError("CALL_CHANNEL_UNAVAILABLE", "Call has no active channel UUID")
+        if self.cell_registration is not None:
+            await self.cell_registration.assert_current()
         await asyncio.wait_for(
             self.gateway.kill_channel(call.freeswitch_uuid, "NORMAL_CLEARING"),
             timeout=10,
@@ -53,7 +58,7 @@ class HangupCallUseCase:
 class ReconcileHangupsUseCase:
     def __init__(
         self, uow_factory, gateway, clock=utcnow, owner=None,
-        cell_id=DEFAULT_CELL_ID, freeswitch_instance_id=None,
+        cell_id=DEFAULT_CELL_ID, freeswitch_instance_id=None, cell_registration=None,
     ):
         self.uow_factory = uow_factory
         self.gateway = gateway
@@ -61,6 +66,7 @@ class ReconcileHangupsUseCase:
         self.owner = owner or uuid.uuid4().hex
         self.cell_id = cell_id
         self.freeswitch_instance_id = freeswitch_instance_id
+        self.cell_registration = cell_registration
 
     async def run_once(self):
         uow = self.uow_factory()
@@ -101,11 +107,15 @@ class ReconcileHangupsUseCase:
                     results.append((instruction.id, "stale"))
                     continue
                 await HangupCallUseCase(
-                    outcome, self.gateway, self.cell_id, self.freeswitch_instance_id
+                    outcome, self.gateway, self.cell_id, self.freeswitch_instance_id,
+                    cell_registration=self.cell_registration,
                 ).execute(call.id)
                 outcome.hangup.defer(instruction.id, self.owner, self.clock())
                 outcome.commit()
                 results.append((instruction.id, "waiting"))
+            except CellRegistrationError:
+                outcome.rollback()
+                raise
             except Exception as error:
                 outcome.rollback()
                 outcome.hangup.defer(

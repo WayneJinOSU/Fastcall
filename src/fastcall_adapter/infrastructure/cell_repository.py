@@ -1,6 +1,6 @@
 from sqlalchemy import func, or_, select, update
 
-from fastcall_core.domain.calls import CallStatus
+from fastcall_core.domain.calls import ACTIVE_CALL_STATUSES, CallStatus
 from fastcall_core.infrastructure.routing_orm import (
     AdapterCellModel, SipTrunkHealthModel, SipTrunkModel,
 )
@@ -61,9 +61,27 @@ class SqlAlchemyCellRepository:
             model.freeswitch_instance_id = freeswitch_instance_id
             model.last_heartbeat_at = now
             model.updated_at = now
+        model.lifecycle_drain_epoch = None
+        model.lifecycle_drain_boot_id = None
+        self._revoke_other_writers(model)
         self._ensure_trunk_states(model)
         self.session.flush()
         return model.registration_epoch
+
+    def _revoke_other_writers(self, cell):
+        self.session.execute(
+            update(OutboundCallModel)
+            .where(
+                func.coalesce(OutboundCallModel.cell_id, "cell-default") == cell.id,
+                OutboundCallModel.adapter_boot_id.is_not(None),
+                OutboundCallModel.adapter_boot_id != cell.adapter_boot_id,
+                OutboundCallModel.status.in_([
+                    status.value for status in ACTIVE_CALL_STATUSES
+                ]),
+            )
+            .values(adapter_owner_lease_until=SqlAlchemyOwnershipRepository(self.session).now())
+            .execution_options(synchronize_session=False)
+        )
 
     def ensure_trunk_states(
         self, cell_id, freeswitch_instance_id, registration_epoch
@@ -156,6 +174,51 @@ class SqlAlchemyCellRepository:
                 AdapterCellModel.freeswitch_instance_id == freeswitch_instance_id,
             )
         ).scalar_one_or_none() is not None
+
+    def set_lifecycle_drain(
+        self, cell_id, adapter_boot_id, registration_epoch, freeswitch_instance_id
+    ):
+        result = self.session.execute(
+            update(AdapterCellModel)
+            .where(
+                AdapterCellModel.id == cell_id,
+                AdapterCellModel.adapter_boot_id == adapter_boot_id,
+                AdapterCellModel.registration_epoch == registration_epoch,
+                AdapterCellModel.freeswitch_instance_id == freeswitch_instance_id,
+            )
+            .values(
+                lifecycle_drain_epoch=registration_epoch,
+                lifecycle_drain_boot_id=adapter_boot_id,
+                updated_at=SqlAlchemyOwnershipRepository(self.session).now(),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        self.session.flush()
+        return result.rowcount == 1
+
+    def is_accepting(
+        self, cell_id, adapter_boot_id, registration_epoch, freeswitch_instance_id
+    ):
+        return self.session.execute(
+            select(AdapterCellModel.id).where(
+                AdapterCellModel.id == cell_id,
+                AdapterCellModel.adapter_boot_id == adapter_boot_id,
+                AdapterCellModel.registration_epoch == registration_epoch,
+                AdapterCellModel.freeswitch_instance_id == freeswitch_instance_id,
+                AdapterCellModel.admin_status == "enabled",
+                AdapterCellModel.lifecycle_drain_epoch.is_(None),
+            )
+        ).scalar_one_or_none() is not None
+
+    def count_active(self, cell_id):
+        return self.session.execute(
+            select(func.count(OutboundCallModel.id)).where(
+                func.coalesce(OutboundCallModel.cell_id, "cell-default") == cell_id,
+                OutboundCallModel.status.in_([
+                    status.value for status in ACTIVE_CALL_STATUSES
+                ]),
+            )
+        ).scalar_one()
 
     def list_old_incarnation_calls(
         self, cell_id, freeswitch_instance_id, previous_instance_id

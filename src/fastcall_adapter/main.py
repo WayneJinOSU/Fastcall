@@ -9,6 +9,7 @@ from dotenv import load_dotenv
 
 from fastcall_adapter.api.app import create_app
 from fastcall_adapter.application.call_checks import CallCheckUseCase
+from fastcall_adapter.application.cell_lifecycle import CellLifecycleService
 from fastcall_adapter.application.cells import CellRegistrationError, CellRegistrationService
 from fastcall_adapter.application.dispatch import DispatchService
 from fastcall_adapter.application.hangup import ReconcileHangupsUseCase
@@ -52,6 +53,37 @@ def _event_occurred_at(event):
         return utcnow()
 
 
+async def _drain_until_stopped(lifecycle, media_tasks, timeout_seconds):
+    await lifecycle.drain()
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_seconds
+    while True:
+        active_calls = lifecycle.status()["active_calls"]
+        if active_calls == 0:
+            break
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            logger.warning("Cell drain deadline exceeded; continuing process shutdown")
+            return False
+        await asyncio.sleep(min(2, remaining))
+    if media_tasks:
+        await asyncio.wait(
+            set(media_tasks), timeout=max(0, deadline - loop.time())
+        )
+    return True
+
+
+def _mark_media_event_processed(uow_factory, event_id, process_owner):
+    uow = uow_factory()
+    try:
+        event = uow.telephony.get_call_event("freeswitch", event_id)
+        if event is not None and event.process_status == "observed":
+            uow.telephony.mark_event_processed(event.id, process_owner, utcnow())
+            uow.commit()
+    finally:
+        uow.close()
+
+
 async def _handle_event_result(
     event_name, result, dispatcher, media, media_tasks, media_done,
     gateway=None, channel_uuid=None,
@@ -66,9 +98,12 @@ async def _handle_event_result(
             await gateway.record_call(channel_uuid, call_id)
         except Exception as error:
             logger.warning("Call recording failed for %s: %s", call_id, type(error).__name__)
-        task = asyncio.create_task(media.run_call(call_id))
+        task = asyncio.create_task(
+            media.run_call(call_id, claim_event_id=result["event_id"])
+        )
         media_tasks.add(task)
         task.add_done_callback(media_done)
+
 
 
 async def run_adapter():
@@ -108,11 +143,16 @@ async def run_adapter():
     )
     await cell_registration.initialize()
     await cell_registration.assert_current()
+    cell_lifecycle = CellLifecycleService(uow_factory, cell_registration)
     dispatcher.freeswitch_instance_id = cell_registration.freeswitch_instance_id
     media = AdapterMediaRuntime(
         uow_factory, codec, gateway, settings.collection_agent_ws_url, settings.agent_token,
         cell_id=settings.cell_id,
         freeswitch_instance_id=cell_registration.freeswitch_instance_id,
+        cell_registration=cell_registration,
+        on_claimed=lambda event_id: _mark_media_event_processed(
+            uow_factory, event_id, adapter_boot_id
+        ),
     )
     trunk_health = TrunkHealthService(
         uow_factory, gateway, cell_registration=cell_registration
@@ -128,6 +168,7 @@ async def run_adapter():
         dispatcher=dispatcher,
         cell_id=settings.cell_id,
         freeswitch_instance_id=cell_registration.freeswitch_instance_id,
+        cell_lifecycle=cell_lifecycle,
     )
     ownership = AdapterOwnershipService(
         uow_factory, dispatcher.adapter_boot_id,
@@ -135,10 +176,10 @@ async def run_adapter():
         cell_id=settings.cell_id,
         freeswitch_instance_id=cell_registration.freeswitch_instance_id,
     )
+    await media.fail_unready_sessions(dispatcher.adapter_boot_id)
     ownership.initialize()
     await cell_registration.assert_current()
     dispatcher.recover_unacknowledged()
-    await media.fail_unready_sessions(dispatcher.adapter_boot_id)
     await cell_registration.assert_current()
     media_tasks = set()
 
@@ -151,6 +192,7 @@ async def run_adapter():
             )
 
     async def on_processed(event, result):
+        await cell_registration.assert_current()
         await _handle_event_result(
             event.event_type, result, dispatcher, media, media_tasks, media_done,
             gateway=gateway, channel_uuid=event.payload_json["channel_uuid"],
@@ -160,6 +202,7 @@ async def run_adapter():
         uow_factory, dispatcher.adapter_boot_id, on_processed=on_processed,
         cell_id=settings.cell_id,
         freeswitch_instance_id=cell_registration.freeswitch_instance_id,
+        cell_registration=cell_registration,
     )
     await event_pump.run_once()
 
@@ -171,7 +214,9 @@ async def run_adapter():
             return
         event_uow = uow_factory()
         try:
-            result = FreeSwitchEventService(event_uow).handle(
+            result = FreeSwitchEventService(
+                event_uow, cell_registration=cell_registration
+            ).handle(
                 instance_id=event.get("Core-UUID") or os.getenv("FREESWITCH_INSTANCE_ID", "default"),
                 stream_epoch=event.get("Core-UUID") or os.getenv("FREESWITCH_INSTANCE_ID", "default"),
                 event_type=event["Event-Name"],
@@ -187,6 +232,7 @@ async def run_adapter():
                 raw_hangup_cause=event.get("Hangup-Cause"),
                 raw_sip_status=event.get("variable_sip_term_status"),
             )
+            await cell_registration.assert_current()
             await _handle_event_result(
                 event["Event-Name"], result, dispatcher, media, media_tasks, media_done,
                 gateway=gateway, channel_uuid=event.get("Unique-ID"),
@@ -199,6 +245,7 @@ async def run_adapter():
     hangups = ReconcileHangupsUseCase(
         uow_factory, gateway, cell_id=settings.cell_id,
         freeswitch_instance_id=cell_registration.freeswitch_instance_id,
+        cell_registration=cell_registration,
     )
 
     async def heartbeat_cell():
@@ -208,6 +255,7 @@ async def run_adapter():
 
     async def check_expired():
         while True:
+            await cell_registration.assert_current()
             uow = uow_factory()
             try:
                 ownership.run_once()
@@ -215,12 +263,16 @@ async def run_adapter():
                 checks = CallCheckUseCase(
                     uow, gateway, cell_id=settings.cell_id,
                     freeswitch_instance_id=cell_registration.freeswitch_instance_id,
+                    cell_registration=cell_registration,
                 )
                 await checks.restore_answered_channels()
-                checks.expire_checks()
+                await checks.expire_checks()
                 await media.fail_unready_sessions(dispatcher.adapter_boot_id)
                 await media.reconcile_pending_failures()
                 await hangups.run_once()
+            except CellRegistrationError:
+                uow.rollback()
+                raise
             except Exception as error:
                 uow.rollback()
                 logger.warning("Call check loop iteration failed: %s", type(error).__name__)
@@ -255,8 +307,9 @@ async def run_adapter():
     server = uvicorn.Server(uvicorn.Config(
         app, host="0.0.0.0", port=int(os.getenv("FASTCALL_ADAPTER_PORT", "8767")), log_level="info"
     ))
+    server_task = asyncio.create_task(server.serve())
     tasks = [
-        asyncio.create_task(server.serve()),
+        server_task,
         asyncio.create_task(gateway.listen_events(on_event)),
         asyncio.create_task(heartbeat_cell()),
         asyncio.create_task(check_expired()),
@@ -264,6 +317,10 @@ async def run_adapter():
         asyncio.create_task(provision_trunks()),
     ]
     done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    if server_task in done:
+        await _drain_until_stopped(
+            cell_lifecycle, media_tasks, settings.cell_drain_timeout_seconds
+        )
     server.should_exit = True
     for task in pending:
         task.cancel()

@@ -59,6 +59,7 @@ REQUIRED_COLUMNS = {
     "call_blacklist": {"organization_id", "tenant_id"},
     "outbound_call_analysis": {"business_result"},
     "console_user": {"id", "email", "password_hash", "display_name", "role", "status", "auth_version", "created_at", "updated_at"},
+    "adapter_cell": {"lifecycle_drain_epoch", "lifecycle_drain_boot_id"},
     "sip_trunk_health": {"cell_id", "freeswitch_instance_id", "registration_epoch"},
     "tenant_membership": {"active_user_id"},
     "api_credential": {"token_ciphertext", "token_key_version", "token_suffix", "active_main_tenant_id"},

@@ -12,18 +12,20 @@ from fastcall_core.application.outbound_ports import CallEventRecord, WebhookDel
 from fastcall_core.application.views import call_view
 from fastcall_core.domain.errors import RobotConfigError
 from fastcall_core.domain.calls import DEFAULT_CELL_ID
+from fastcall_adapter.application.cells import CellRegistrationError
 
 
 class CallCheckUseCase:
     def __init__(
         self, uow, gateway=None, clock=utcnow,
-        cell_id=DEFAULT_CELL_ID, freeswitch_instance_id=None,
+        cell_id=DEFAULT_CELL_ID, freeswitch_instance_id=None, cell_registration=None,
     ):
         self.uow = uow
         self.gateway = gateway
         self.clock = clock
         self.cell_id = cell_id
         self.freeswitch_instance_id = freeswitch_instance_id
+        self.cell_registration = cell_registration
 
     def _validate_call_cell(self, call):
         if (call.cell_id or DEFAULT_CELL_ID) != self.cell_id:
@@ -37,7 +39,22 @@ class CallCheckUseCase:
                 "CALL_CELL_MISMATCH", "Call belongs to another FreeSWITCH incarnation"
             )
 
+    def _lock_current_registration(self, call_id):
+        if self.cell_registration is None:
+            return
+        self.uow.telephony.lock_routed(
+            call_id,
+            registration=(
+                self.cell_registration.cell_id,
+                self.cell_registration.adapter_boot_id,
+                self.cell_registration.registration_epoch,
+                self.cell_registration.freeswitch_instance_id,
+            ),
+        )
+
     async def restore_answered_channels(self):
+        if self.cell_registration is not None:
+            await self.cell_registration.assert_current()
         if self.gateway is None:
             return []
         restored = []
@@ -49,10 +66,14 @@ class CallCheckUseCase:
                     call.answered_at is not None and call.freeswitch_uuid
                     and await self.gateway.channel_exists(call.freeswitch_uuid)
                 ):
+                    self._lock_current_registration(call.id)
                     self.uow.telephony.restore_active(call.id, call.state_version, self.clock())
                     self.uow.commit()
                     restored.append(call.id)
                     logger.info("Restored answered channel after dispatch check call_id=%s", call.id)
+            except CellRegistrationError:
+                self.uow.rollback()
+                raise
             except Exception as error:
                 self.uow.rollback()
                 logger.warning("Call restore failed call_id=%s error=%s", call.id, type(error).__name__)
@@ -60,13 +81,16 @@ class CallCheckUseCase:
             self.uow.commit()
         return restored
 
-    def expire_checks(self):
+    async def expire_checks(self):
+        if self.cell_registration is not None:
+            await self.cell_registration.assert_current()
         now = self.clock()
         expired = []
         for call in self.uow.dispatch.list_expired_checks(
             now, self.cell_id, self.freeswitch_instance_id
         ):
             try:
+                self._lock_current_registration(call.id)
                 FinalizeCallUseCase(self.uow, self.clock).execute(
                     call.id, "unknown", "CALL_CHECK_TIMEOUT", "unknown",
                     failure_code="CALL_CHECK_TIMEOUT", termination_reason="CHECK_DEADLINE_EXCEEDED",
@@ -76,12 +100,17 @@ class CallCheckUseCase:
                     "Call check timed out; manual review required call_id=%s",
                     call.id,
                 )
+            except CellRegistrationError:
+                self.uow.rollback()
+                raise
             except Exception as error:
                 self.uow.rollback()
                 logger.warning("Call check failed call_id=%s error=%s", call.id, type(error).__name__)
         return expired
 
     async def review(self, call_id, request, actor):
+        if self.cell_registration is not None:
+            await self.cell_registration.assert_current()
         now = self.clock()
         call = self.uow.calls.get(call_id)
         if call is None:
@@ -96,10 +125,14 @@ class CallCheckUseCase:
         if request["expected_state_version"] != call.state_version:
             raise RobotConfigError("STATE_VERSION_CONFLICT", "Call state version does not match")
         if self.gateway and call.freeswitch_uuid:
+            if self.cell_registration is not None:
+                await self.cell_registration.assert_current()
             active = await self.gateway.channel_exists(call.freeswitch_uuid)
             if active and request["resolution"] != "restore_active":
                 if not request.get("force_release"):
                     raise RobotConfigError("CHANNEL_STILL_ACTIVE", "Active channel requires force_release")
+                if self.cell_registration is not None:
+                    await self.cell_registration.assert_current()
                 await self.gateway.kill_channel(call.freeswitch_uuid, "NORMAL_CLEARING")
                 raise RobotConfigError(
                     "CHANNEL_STILL_ACTIVE", "Channel hangup was requested; review after its terminal event"
@@ -107,6 +140,7 @@ class CallCheckUseCase:
         if request["resolution"] == "restore_active":
             if call.status != "checking" or not await self.gateway.channel_exists(call.freeswitch_uuid):
                 raise RobotConfigError("CALL_NOT_RESTORABLE", "No active channel can be restored")
+            self._lock_current_registration(call_id)
             call = self.uow.telephony.restore_active(
                 call_id, request["expected_state_version"], now
             )
@@ -117,6 +151,7 @@ class CallCheckUseCase:
         if not request.get("result_code"):
             raise RobotConfigError("INVALID_REVIEW_RESOLUTION", "result_code is required")
         previous_result = call.result_code
+        self._lock_current_registration(call_id)
         result = FinalizeCallUseCase(self.uow, self.clock).execute(
             call_id, request["resolution"], request["result_code"], request["resolution"],
             expected_state_version=request["expected_state_version"],

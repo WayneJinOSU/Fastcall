@@ -38,6 +38,7 @@ class Settings:
     cell_dispatch_url: str = "http://127.0.0.1:8767"
     cell_max_concurrent: int = 50
     cell_heartbeat_seconds: int = 5
+    cell_drain_timeout_seconds: int = 240
 
     @classmethod
     def from_env(cls):
@@ -70,6 +71,7 @@ class Settings:
                 "FASTCALL_CELL_MAX_CONCURRENT", os.getenv("FASTCALL_GLOBAL_MAX_CONCURRENT", "50")
             )),
             cell_heartbeat_seconds=int(os.getenv("FASTCALL_CELL_HEARTBEAT_SECONDS", "5")),
+            cell_drain_timeout_seconds=int(os.getenv("FASTCALL_CELL_DRAIN_TIMEOUT_SECONDS", "240")),
         )
 
     def validate(self):
@@ -94,6 +96,8 @@ class Settings:
             raise RuntimeError("FASTCALL_CELL_DISPATCH_URL must be a valid HTTP URL")
         if self.cell_max_concurrent <= 0 or self.cell_heartbeat_seconds <= 0:
             raise RuntimeError("Cell capacity and heartbeat interval must be positive")
+        if self.cell_drain_timeout_seconds <= 0:
+            raise RuntimeError("FASTCALL_CELL_DRAIN_TIMEOUT_SECONDS must be positive")
 
 
 def result_changed_events_enabled():

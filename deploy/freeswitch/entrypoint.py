@@ -5,6 +5,7 @@ import pwd
 import re
 import secrets
 import shutil
+import socket
 import sys
 from xml.sax.saxutils import escape as xml_escape
 
@@ -45,11 +46,50 @@ def write_rendered(name, values, destination):
     destination.chmod(0o600)
 
 
-def port(name, default):
-    value = int(os.getenv(name, str(default)))
+def port(name, default, offset=0):
+    value = int(os.getenv(name, str(default))) + offset
     if not 1 <= value <= 65535:
         raise RuntimeError(f"{name} must be a valid TCP/UDP port")
     return value
+
+
+def cell_network():
+    ordinal = 0
+    if env_bool("FASTCALL_CELL_PORT_OFFSET", False):
+        name = re.escape(os.getenv("FASTCALL_CELL_NAME", "fastcall-cell"))
+        match = re.fullmatch(rf"{name}-([0-9]+)", socket.gethostname())
+        if match is None:
+            raise RuntimeError("StatefulSet hostname must end in the Cell ordinal")
+        ordinal = int(match.group(1))
+    ports_per_cell = int(os.getenv("FREESWITCH_RTP_PORTS_PER_CELL", "100"))
+    if ports_per_cell <= 0:
+        raise RuntimeError("FREESWITCH_RTP_PORTS_PER_CELL must be positive")
+    rtp_start = port(
+        "FREESWITCH_RTP_START_PORT", 16384, ordinal * ports_per_cell
+    )
+    rtp_end = port(
+        "FREESWITCH_RTP_END_PORT", 16384 + ports_per_cell - 1,
+        ordinal * ports_per_cell,
+    )
+    if rtp_end < rtp_start:
+        raise RuntimeError("FREESWITCH_RTP_END_PORT must not be smaller than FREESWITCH_RTP_START_PORT")
+    external_ips = os.getenv("FREESWITCH_EXTERNAL_IPS", "").split(",")
+    if external_ips != [""] and ordinal >= len(external_ips):
+        raise RuntimeError("FREESWITCH_EXTERNAL_IPS must contain an address for each Cell")
+    external_ip = (
+        external_ips[ordinal].strip()
+        if external_ips != [""] else os.getenv("FREESWITCH_EXTERNAL_IP", "").strip()
+    )
+    if not external_ip:
+        raise RuntimeError("FREESWITCH_EXTERNAL_IP is required when SIP is enabled")
+    ipaddress.ip_address(external_ip)
+    return {
+        "LOCAL_SIP_PORT": port("FREESWITCH_LOCAL_SIP_PORT", 5080, ordinal),
+        "WSS_PORT": port("FREESWITCH_WSS_PORT", 7443, ordinal),
+        "RTP_START_PORT": rtp_start,
+        "RTP_END_PORT": rtp_end,
+        "EXTERNAL_IP": external_ip,
+    }
 
 
 def configure_local_user():
@@ -118,10 +158,7 @@ def main():
         raise RuntimeError("FREESWITCH_ESL_PASSWORD must be a non-default value of at least 16 characters")
     esl_cidr = str(ipaddress.ip_network(os.getenv("FREESWITCH_ESL_ALLOWED_CIDR", "127.0.0.1/32")))
 
-    rtp_start = port("FREESWITCH_RTP_START_PORT", 16384)
-    rtp_end = port("FREESWITCH_RTP_END_PORT", 16483)
-    if rtp_end < rtp_start:
-        raise RuntimeError("FREESWITCH_RTP_END_PORT must not be smaller than FREESWITCH_RTP_START_PORT")
+    network = cell_network()
 
     write_rendered("event_socket.conf.xml", {
         "ESL_PASSWORD": esl_password,
@@ -129,22 +166,17 @@ def main():
     }, CONF_DIR / "autoload_configs/event_socket.conf.xml")
     write_rendered("acl.conf.xml", {"ESL_CIDR": esl_cidr}, CONF_DIR / "autoload_configs/acl.conf.xml")
     write_rendered("switch.conf.xml", {
-        "RTP_START_PORT": rtp_start,
-        "RTP_END_PORT": rtp_end,
+        "RTP_START_PORT": network["RTP_START_PORT"],
+        "RTP_END_PORT": network["RTP_END_PORT"],
     }, CONF_DIR / "autoload_configs/switch.conf.xml")
 
-    external_ip = os.getenv("FREESWITCH_EXTERNAL_IP", "").strip()
     if sip_enabled:
-        if not external_ip:
-            raise RuntimeError("FREESWITCH_EXTERNAL_IP is required when SIP is enabled")
-        ipaddress.ip_address(external_ip)
         configure_local_user()
-    else:
-        external_ip = "$${local_ip_v4}"
     prepare_tls_certificates()
     write_rendered("external.xml", {
-        "LOCAL_SIP_PORT": port("FREESWITCH_LOCAL_SIP_PORT", 5080),
-        "EXTERNAL_IP": external_ip,
+        "LOCAL_SIP_PORT": network["LOCAL_SIP_PORT"],
+        "WSS_PORT": network["WSS_PORT"],
+        "EXTERNAL_IP": network["EXTERNAL_IP"],
     }, CONF_DIR / "sip_profiles/external.xml")
 
     gateway_dir = CONF_DIR / "sip_profiles/external"

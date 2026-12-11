@@ -11,6 +11,7 @@ from fastcall.infrastructure.hangup_client import AdapterHangupClient
 from fastcall.infrastructure.review_client import AdapterReviewClient
 from fastcall.infrastructure.unit_of_work import SqlAlchemyUnitOfWork
 from fastcall_core.infrastructure.orm import Base
+from fastcall_core.infrastructure.outbound_orm import OutboundCallModel
 from fastcall_core.infrastructure.routing_orm import AdapterCellModel
 from tests.unit.fastcall.test_outbound_repositories import NOW, contact_record, task_record
 
@@ -63,6 +64,29 @@ class CellRouterTests(unittest.IsolatedAsyncioTestCase):
             "http://cell-a:8767/internal/v1/calls/call_1/hangup",
             "http://cell-a:8767/adminapi/v1/calls/call_1/review",
         ])
+
+    async def test_bound_call_missing_cell_fails_closed(self):
+        engine = create_engine("sqlite://")
+        Base.metadata.create_all(engine)
+        sessions = sessionmaker(engine, expire_on_commit=False)
+        try:
+            uow = SqlAlchemyUnitOfWork(sessions())
+            uow.tasks.add(task_record())
+            uow.contacts.add(contact_record())
+            uow.calls.reserve("contact_1", "call_1", "origin_1", NOW, NOW)
+            uow.session.get(OutboundCallModel, "call_1").cell_id = "cell-missing"
+            uow.commit()
+            router = CellAdapterRouter(
+                lambda: SqlAlchemyUnitOfWork(sessions()), "http://shared:8767"
+            )
+            with self.assertRaises(Exception) as caught:
+                router.url_for_call("call_1")
+            self.assertEqual(
+                caught.exception.code, "CALL_CELL_DISPATCH_UNRESOLVED"
+            )
+            uow.close()
+        finally:
+            engine.dispose()
 
     async def test_null_legacy_call_resolves_default_cell(self):
         engine = create_engine("sqlite://")

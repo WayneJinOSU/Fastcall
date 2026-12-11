@@ -46,6 +46,7 @@ REQUIRED_COLUMNS = {
     "webhook_delivery": {"organization_id", "tenant_id"},
     "call_blacklist": {"organization_id", "tenant_id"},
     "outbound_call_analysis": {"business_result"},
+    "adapter_cell": {"lifecycle_drain_epoch", "lifecycle_drain_boot_id"},
     "sip_trunk_health": {"cell_id", "freeswitch_instance_id", "registration_epoch"},
 }
 

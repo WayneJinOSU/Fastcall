@@ -1,4 +1,5 @@
 import unittest
+import datetime
 from dataclasses import replace
 from unittest.mock import AsyncMock
 
@@ -8,6 +9,7 @@ from sqlalchemy.orm import sessionmaker
 from fastcall_adapter.application.cells import CellRegistrationService
 from fastcall_adapter.infrastructure.uow import SqlAlchemyAdapterUnitOfWork
 from fastcall_adapter.settings import Settings
+from fastcall_core.application.dto import utcnow
 from fastcall_core.infrastructure.orm import Base
 from fastcall_core.infrastructure.routing_orm import AdapterCellModel, SipTrunkHealthModel, SipTrunkModel
 from fastcall_core.infrastructure.outbound_orm import CallEventModel, OutboundCallModel
@@ -138,6 +140,28 @@ class CellRegistrationTests(unittest.IsolatedAsyncioTestCase):
         await self.service(gateway, "boot-a").initialize()
         self.assertEqual(self.cell().admin_status, "enabled")
         self.assertEqual(self.cell().registration_epoch, 1)
+
+    async def test_registration_revokes_other_boot_active_leases(self):
+        uow = SqlAlchemyUnitOfWork(self.sessions())
+        uow.tasks.add(task_record())
+        uow.contacts.add(contact_record())
+        uow.calls.reserve("contact_1", "call_1", "origin_1", NOW, NOW)
+        call = uow.session.get(OutboundCallModel, "call_1")
+        call.status = "talking"
+        call.dial_requested_at = NOW
+        call.cell_id = "cell-default"
+        call.freeswitch_instance_id = "fs-a"
+        call.adapter_boot_id = "boot-old"
+        call.adapter_owner_epoch = 1
+        call.adapter_owner_lease_until = utcnow() + datetime.timedelta(days=1)
+        uow.commit()
+        uow.close()
+        gateway = AsyncMock()
+        gateway.instance_id.return_value = "fs-a"
+        await self.service(gateway, "boot-new").initialize()
+        with self.sessions() as session:
+            lease = session.get(OutboundCallModel, "call_1").adapter_owner_lease_until
+            self.assertLessEqual(lease, utcnow())
 
     async def test_registration_creates_and_resets_cell_trunk_state(self):
         uow = SqlAlchemyAdapterUnitOfWork(self.sessions())

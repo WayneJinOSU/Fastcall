@@ -21,7 +21,13 @@ def _use_case(uow, codec):
 
 
 @router.post("/calls/{call_id}/session-claim")
-def claim_session(call_id: str, uow=Depends(get_uow), codec=Depends(get_secret_codec), _=Depends(adapter_auth)):
+async def claim_session(
+    call_id: str, request: Request, uow=Depends(get_uow),
+    codec=Depends(get_secret_codec), _=Depends(adapter_auth),
+):
+    lifecycle = request.app.state.cell_lifecycle
+    if lifecycle is not None:
+        await lifecycle.registration.assert_current()
     return _use_case(uow, codec).claim(call_id)
 
 
@@ -35,6 +41,9 @@ async def session_event(
     _=Depends(agent_auth),
 ):
     occurred_at = payload.occurred_at.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+    lifecycle = request.app.state.cell_lifecycle
+    if lifecycle is not None:
+        await lifecycle.registration.assert_current()
     if action == "failed":
         return await request.app.state.media_runtime.fail_session(
             call_id, payload.claim_generation, payload.agent_version, occurred_at,
