@@ -2,6 +2,7 @@ import asyncio
 import datetime
 import os
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
@@ -12,6 +13,7 @@ from sqlalchemy.pool import StaticPool
 
 from fastcall_adapter.api.app import create_app
 from fastcall_adapter.application.call_checks import CallCheckUseCase
+from fastcall_adapter.application.cells import CellRegistrationError
 from fastcall_core.application.call_events import AgentSessionUseCase
 from fastcall_adapter.application.dispatch import DispatchService
 from fastcall_adapter.application.ownership import AdapterOwnershipService
@@ -235,6 +237,30 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(renewed["renewed"], 1)
         self.assertEqual(call.adapter_owner_epoch, 2)
         self.assertEqual(call.state_version, 7)
+
+    def test_owner_recovery_is_scoped_to_cell_and_freeswitch_incarnation(self):
+        call = self.uow.session.get(OutboundCallModel, "call_1")
+        values = {column.name: getattr(call, column.name) for column in OutboundCallModel.__table__.columns}
+        values.update(
+            id="call-other", origination_uuid="origin-other", call_no=2,
+            cell_id="cell-b", freeswitch_instance_id="fs-b",
+        )
+        call.status = "talking"
+        call.dial_requested_at = NOW
+        call.adapter_owner_epoch = 0
+        call.freeswitch_instance_id = "fs-a"
+        self.uow.session.add(OutboundCallModel(**values))
+        self.uow.commit()
+        service = AdapterOwnershipService(
+            lambda: SqlAlchemyAdapterUnitOfWork(self.sessions()), "new-boot",
+            cell_id="cell-default", freeswitch_instance_id="fs-a",
+        )
+
+        result = service.initialize()
+        self.assertEqual(result["adopted"], ["call_1"])
+        other = self.uow.session.get(OutboundCallModel, "call-other")
+        self.assertEqual(other.adapter_owner_epoch, 0)
+        self.assertEqual(other.adapter_boot_id, None)
 
     def test_app_quota_allows_last_slot_and_advances_pacing_once(self):
         app = self.uow.session.get(RobotAppModel, "app_1")
@@ -521,6 +547,30 @@ class DispatchTests(unittest.TestCase):
                 self.assertEqual(first["ack"], "processed")
                 self.assertEqual(replay["ack"], "duplicate")
 
+    def test_event_from_another_freeswitch_incarnation_is_observed_not_applied(self):
+        async def scenario():
+            service = self._service(FakeGateway())
+            service.freeswitch_instance_id = "fs-a"
+            await service.dispatch("call_1")
+
+        asyncio.run(scenario())
+        call = self.uow.session.get(OutboundCallModel, "call_1")
+        call.cell_id = "cell-default"
+        call.freeswitch_instance_id = "fs-a"
+        self.uow.commit()
+        result = FreeSwitchEventService(self.uow, clock=lambda: NOW).handle(
+            instance_id="fs-b", stream_epoch="fs-b", channel_uuid="origin_1",
+            origination_uuid="origin_1", fastcall_call_id="call_1", occurred_at=NOW,
+            event_type="CHANNEL_ANSWER", event_sequence=1, source_timestamp="1",
+            owner_boot_id="boot-1", cell_id="cell-default", freeswitch_instance_id="fs-a",
+        )
+        self.assertEqual(result["ack"], "observed")
+        self.uow.session.expire_all()
+        call = self.uow.session.get(OutboundCallModel, "call_1")
+        self.assertEqual(call.status, "dialing")
+        event = self.uow.telephony.get_call_event("freeswitch", result["event_id"])
+        self.assertEqual(event.process_status, "observed")
+
     def test_non_owner_observes_and_owner_applies_duplicate_with_stable_identity(self):
         async def scenario():
             await self._service(FakeGateway()).dispatch("call_1")
@@ -631,6 +681,119 @@ class DispatchTests(unittest.TestCase):
             self.assertNotIn("call_1", service._contexts)
 
         asyncio.run(scenario())
+
+    def test_wrong_cell_dispatch_is_409_without_state_or_esl_side_effects(self):
+        gateway = FakeGateway()
+        dispatcher = self._service(gateway)
+        dispatcher.cell_id = "cell-b"
+        dispatcher.freeswitch_instance_id = "fs-b"
+        call = self.uow.session.get(OutboundCallModel, "call_1")
+        call.cell_id = "cell-a"
+        call.freeswitch_instance_id = "fs-a"
+        self.uow.commit()
+        settings = Settings(
+            "test", "mysql+pymysql://unused:unused@localhost/unused",
+            admin_token="admin-token", adapter_token="adapter-token",
+            agent_token="agent-token", media_token="media-token",
+        )
+        app = create_app(
+            settings=settings,
+            uow_factory=lambda: SqlAlchemyAdapterUnitOfWork(
+                self.sessions(), result_changed_enabled=result_changed_events_enabled
+            ),
+            secret_codec=self.codec, phone_hmac=self.hmac,
+            freeswitch_gateway=gateway, validate_startup=False, dispatcher=dispatcher,
+        )
+        client = TestClient(app)
+        for status in ("reserved", "dialing"):
+            with self.subTest(status=status):
+                call = self.uow.session.get(OutboundCallModel, "call_1")
+                call.status = status
+                call.dial_requested_at = NOW if status == "dialing" else None
+                self.uow.commit()
+                expected_version = call.state_version
+                response = client.post(
+                    "/internal/v1/calls/call_1/dispatch",
+                    headers={"Authorization": "Bearer adapter-token"},
+                )
+                self.assertEqual(response.status_code, 409, response.text)
+                self.assertEqual(response.json()["error"]["code"], "CALL_CELL_MISMATCH")
+                self.uow.session.expire_all()
+                unchanged = self.uow.session.get(OutboundCallModel, "call_1")
+                self.assertEqual(unchanged.status, status)
+                self.assertEqual(unchanged.state_version, expected_version)
+                self.assertEqual(self.uow.contacts.get("contact_1").active_call_id, "call_1")
+                self.assertEqual(gateway.originate_calls, [])
+                self.assertEqual(gateway.probe_calls, [])
+
+    def test_cell_loss_before_originate_fails_without_unknown_or_channel(self):
+        gateway = FakeGateway()
+        gateway.kill_channel = AsyncMock()
+        dispatcher = self._service(gateway)
+        dispatcher.cell_registration = SimpleNamespace(
+            assert_current=AsyncMock(side_effect=CellRegistrationError("lost"))
+        )
+
+        async def scenario():
+            with self.assertRaises(RobotConfigError) as caught:
+                await dispatcher.dispatch("call_1")
+            self.assertEqual(caught.exception.code, "CALL_NOT_OWNER")
+
+        asyncio.run(scenario())
+        self.assertEqual(gateway.originate_calls, [])
+        gateway.kill_channel.assert_not_called()
+        call = self.uow.calls.get("call_1")
+        contact = self.uow.contacts.get("contact_1")
+        self.assertEqual(call.status, "failed")
+        self.assertEqual(call.result_code, "ADAPTER_CELL_LOST")
+        self.assertEqual(contact.status, "failed")
+        self.assertIsNone(contact.active_call_id)
+
+    def test_cell_loss_after_originate_stops_channel_and_enters_checking(self):
+        gateway = FakeGateway()
+        gateway.kill_channel = AsyncMock()
+        dispatcher = self._service(gateway)
+        dispatcher.cell_registration = SimpleNamespace(
+            assert_current=AsyncMock(side_effect=[None, CellRegistrationError("lost")])
+        )
+
+        async def scenario():
+            result = await dispatcher.dispatch("call_1")
+            self.assertEqual(result["dispatch"], "checking")
+
+        asyncio.run(scenario())
+        self.assertEqual(len(gateway.originate_calls), 1)
+        gateway.kill_channel.assert_awaited_once_with("origin_1", "NORMAL_CLEARING")
+        self.assertEqual(self.uow.calls.get("call_1").status, "checking")
+        self.assertEqual(self.uow.contacts.get("contact_1").active_call_id, "call_1")
+
+    def test_cell_loss_after_ringing_does_not_regress_or_raise(self):
+        gateway = FakeGateway()
+        gateway.kill_channel = AsyncMock()
+        original_originate = gateway.originate
+
+        async def originate_and_progress(**kwargs):
+            response = await original_originate(**kwargs)
+            with self.sessions() as session:
+                call = session.get(OutboundCallModel, "call_1")
+                call.status = "ringing"
+                session.commit()
+            return response
+
+        gateway.originate = originate_and_progress
+        dispatcher = self._service(gateway)
+        dispatcher.cell_registration = SimpleNamespace(
+            assert_current=AsyncMock(side_effect=[None, CellRegistrationError("lost")])
+        )
+
+        async def scenario():
+            result = await dispatcher.dispatch("call_1")
+            self.assertEqual(result["dispatch"], "checking")
+
+        asyncio.run(scenario())
+        gateway.kill_channel.assert_awaited_once_with("origin_1", "NORMAL_CLEARING")
+        self.assertEqual(self.uow.calls.get("call_1").status, "ringing")
+        self.assertEqual(self.uow.contacts.get("contact_1").active_call_id, "call_1")
 
     def test_sip_disabled_rejects_formal_dispatch_before_originate(self):
         async def scenario():

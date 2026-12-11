@@ -4,6 +4,7 @@ from fastcall_adapter.infrastructure.health_repository import SqlAlchemyTrunkHea
 from fastcall_adapter.infrastructure.dispatch_repository import SqlAlchemyDispatchRepository
 from fastcall_adapter.infrastructure.telephony_repository import SqlAlchemyTelephonyRepository
 from fastcall_adapter.infrastructure.ownership_repository import SqlAlchemyOwnershipRepository
+from fastcall_adapter.infrastructure.cell_repository import SqlAlchemyCellRepository
 
 
 class SqlAlchemyAdapterUnitOfWork(SqlAlchemyOutboundUnitOfWork):
@@ -14,3 +15,4 @@ class SqlAlchemyAdapterUnitOfWork(SqlAlchemyOutboundUnitOfWork):
         self.hangup = SqlAlchemyHangupRepository(session)
         self.health = SqlAlchemyTrunkHealthRepository(session)
         self.ownership = SqlAlchemyOwnershipRepository(session)
+        self.cells = SqlAlchemyCellRepository(session)

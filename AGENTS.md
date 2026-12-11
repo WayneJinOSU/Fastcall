@@ -9,7 +9,7 @@
    - `docs/modules/FASTCALL_ADAPTER.md`：电话运行面（拨号栅栏、ESL、TrunkProvisioner、Agent Session、媒体）。
    - `docs/modules/FASTCALL_CORE.md`：共享内核（状态机、事务用例、ORM/DAO/UOW、事件 fan-out）。
    - `docs/modules/COLLECTION_AGENT.md`：AI 语音 Agent（Pipecat bots、Provider、独立落库、分析回传）。
-2. 一通电话主链路：`api/console|openapi/outbound.py` 创建任务 → `application/scheduler.py` 预留（DB 选路）→ `fastcall_adapter/application/dispatch.py` 授权 + originate → `telephony_events.py`/`call_events.py` 推进状态 → `fastcall_core/application/call_results.py` 终态 + `webhook_events.enqueue_event` fan-out → `fastcall/application/webhooks.py` Worker 投递。
+2. 一通电话主链路：`api/console|openapi/outbound.py` 创建任务 → `application/scheduler.py` 预留（默认 Cell + DB 选路）→ `CellAdapterRouter` 按 Call 路由 → `fastcall_adapter/application/dispatch.py` 授权 + originate → `telephony_events.py`/`call_events.py` 推进状态 → `fastcall_core/application/call_results.py` 终态 + `webhook_events.enqueue_event` fan-out → `fastcall/application/webhooks.py` Worker 投递。
 
 ## 边界硬约束
 

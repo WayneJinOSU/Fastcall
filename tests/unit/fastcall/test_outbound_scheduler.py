@@ -25,7 +25,7 @@ from fastcall_core.infrastructure.outbound_orm import (
     WebhookDeliveryModel,
 )
 from fastcall_core.infrastructure.routing_orm import (
-    SipTrunkHealthModel, SipTrunkModel, TenantTrunkGrantModel,
+    SipTrunkHealthModel, SipTrunkModel, TenantTrunkGrantModel, AdapterCellModel,
 )
 from fastcall.infrastructure.security import PhoneHmac, SecretCodec
 from fastcall.infrastructure.unit_of_work import SqlAlchemyUnitOfWork
@@ -93,6 +93,12 @@ class SchedulerTests(unittest.TestCase):
         self.uow.session.add(TenantModel(
             id="tenant_default", organization_id="org_default", code="default",
             name="Default", status="active", created_at=NOW, updated_at=NOW,
+        ))
+        self.uow.session.add(AdapterCellModel(
+            id="cell-default", dispatch_url="http://adapter:8767", admin_status="enabled",
+            max_concurrent_calls=50, adapter_boot_id="boot-cell", registration_epoch=1,
+            freeswitch_instance_id="fs-default", last_heartbeat_at=NOW,
+            created_at=NOW, updated_at=NOW,
         ))
         self.codec = SecretCodec({"v1": b"k" * 32}, "v1")
         self.hmac = PhoneHmac({"v1": b"h" * 32}, "v1")
@@ -273,6 +279,53 @@ class SchedulerTests(unittest.TestCase):
             self.assertEqual(call.trunk_id, "trunk-a")
             self.assertEqual(call.organization_id, "org_default")
             self.assertEqual(call.tenant_id, "tenant_default")
+            self.assertEqual(call.cell_id, "cell-default")
+            self.assertEqual(call.freeswitch_instance_id, "fs-default")
+
+        asyncio.run(scenario())
+
+    def test_additional_enabled_cell_is_not_used_in_phase_one(self):
+        self.uow.session.add(AdapterCellModel(
+            id="cell-b", dispatch_url="http://adapter-b:8767", admin_status="enabled",
+            max_concurrent_calls=50, adapter_boot_id="boot-b", registration_epoch=1,
+            freeswitch_instance_id="fs-b", last_heartbeat_at=NOW,
+            created_at=NOW, updated_at=NOW,
+        ))
+        self.uow.commit()
+
+        async def scenario():
+            created = await self._scheduler(FakeDispatcher()).scan_once()
+            call = self.uow.calls.get(created[0])
+            self.assertEqual(call.cell_id, "cell-default")
+            self.assertEqual(call.freeswitch_instance_id, "fs-default")
+
+        asyncio.run(scenario())
+
+    def test_locked_cell_recheck_refreshes_previously_loaded_identity(self):
+        self.uow.session.get(AdapterCellModel, "cell-default")
+        with self.sessions() as other:
+            cell = other.get(AdapterCellModel, "cell-default")
+            cell.admin_status = "disabled"
+            cell.freeswitch_instance_id = "fs-b"
+            other.commit()
+
+        call = self.uow.calls.reserve(
+            "contact_1", "call-new", "origin-new", NOW, NOW,
+            trunk_selector=lambda task, contact: "trunk-zz-default",
+        )
+        self.assertIsNone(call)
+        self.assertIsNone(self.uow.session.get(OutboundCallModel, "call-new"))
+        self.assertEqual(self.uow.contacts.get("contact_1").status, "pending")
+
+    def test_stale_default_cell_leaves_contact_pending(self):
+        cell = self.uow.session.get(AdapterCellModel, "cell-default")
+        cell.last_heartbeat_at = NOW - datetime.timedelta(seconds=31)
+        self.uow.commit()
+
+        async def scenario():
+            self.assertEqual(await self._scheduler(FakeDispatcher()).scan_once(), [])
+            self.assertEqual(self.uow.contacts.get("contact_1").status, "pending")
+            self.assertEqual(self.uow.session.query(OutboundCallModel).count(), 0)
 
         asyncio.run(scenario())
 

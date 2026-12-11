@@ -2,12 +2,14 @@ import asyncio
 import datetime
 import logging
 import os
+import uuid
 
 import uvicorn
 from dotenv import load_dotenv
 
 from fastcall_adapter.api.app import create_app
 from fastcall_adapter.application.call_checks import CallCheckUseCase
+from fastcall_adapter.application.cells import CellRegistrationService
 from fastcall_adapter.application.dispatch import DispatchService
 from fastcall_adapter.application.hangup import ReconcileHangupsUseCase
 from fastcall_adapter.application.media import AdapterMediaRuntime
@@ -91,14 +93,26 @@ async def run_adapter():
         production=settings.app_env == "prod",
         echo_cancel_tail_samples=settings.freeswitch_echo_cancel_tail_samples,
     )
+    adapter_boot_id = uuid.uuid4().hex
+    cell_registration = CellRegistrationService(
+        uow_factory, gateway, settings.cell_id, settings.cell_dispatch_url,
+        settings.cell_max_concurrent, adapter_boot_id,
+    )
     dispatcher = DispatchService(
         uow_factory, gateway, codec, hmac_keys,
         global_max_concurrent=int(os.getenv("FASTCALL_GLOBAL_MAX_CONCURRENT", "50")),
         global_calls_per_minute=int(os.getenv("FASTCALL_GLOBAL_CALLS_PER_MINUTE", "60")),
         sip_enabled=settings.sip_enabled,
+        cell_id=settings.cell_id, adapter_boot_id=adapter_boot_id,
+        cell_registration=cell_registration,
     )
+    await cell_registration.initialize()
+    await cell_registration.assert_current()
+    dispatcher.freeswitch_instance_id = cell_registration.freeswitch_instance_id
     media = AdapterMediaRuntime(
         uow_factory, codec, gateway, settings.collection_agent_ws_url, settings.agent_token,
+        cell_id=settings.cell_id,
+        freeswitch_instance_id=cell_registration.freeswitch_instance_id,
     )
     trunk_health = TrunkHealthService(uow_factory, gateway)
     provisioner = TrunkProvisioner(
@@ -109,14 +123,20 @@ async def run_adapter():
         settings=settings, database=database, secret_codec=codec, phone_hmac=hmac_keys,
         uow_factory=uow_factory, freeswitch_gateway=gateway, media_runtime=media,
         dispatcher=dispatcher,
+        cell_id=settings.cell_id,
+        freeswitch_instance_id=cell_registration.freeswitch_instance_id,
     )
-    dispatcher.recover_unacknowledged()
-    await media.fail_unready_sessions(dispatcher.adapter_boot_id)
     ownership = AdapterOwnershipService(
         uow_factory, dispatcher.adapter_boot_id,
         lease_seconds=dispatcher.owner_lease_seconds,
+        cell_id=settings.cell_id,
+        freeswitch_instance_id=cell_registration.freeswitch_instance_id,
     )
     ownership.initialize()
+    await cell_registration.assert_current()
+    dispatcher.recover_unacknowledged()
+    await media.fail_unready_sessions(dispatcher.adapter_boot_id)
+    await cell_registration.assert_current()
     media_tasks = set()
 
     def media_done(task):
@@ -134,7 +154,9 @@ async def run_adapter():
         )
 
     event_pump = FreeSwitchEventPump(
-        uow_factory, dispatcher.adapter_boot_id, on_processed=on_processed
+        uow_factory, dispatcher.adapter_boot_id, on_processed=on_processed,
+        cell_id=settings.cell_id,
+        freeswitch_instance_id=cell_registration.freeswitch_instance_id,
     )
     await event_pump.run_once()
 
@@ -157,6 +179,8 @@ async def run_adapter():
                 occurred_at=_event_occurred_at(event),
                 source_timestamp=_event_source_timestamp(event),
                 owner_boot_id=dispatcher.adapter_boot_id,
+                cell_id=settings.cell_id,
+                freeswitch_instance_id=cell_registration.freeswitch_instance_id,
                 raw_hangup_cause=event.get("Hangup-Cause"),
                 raw_sip_status=event.get("variable_sip_term_status"),
             )
@@ -169,7 +193,15 @@ async def run_adapter():
         finally:
             event_uow.close()
 
-    hangups = ReconcileHangupsUseCase(uow_factory, gateway)
+    hangups = ReconcileHangupsUseCase(
+        uow_factory, gateway, cell_id=settings.cell_id,
+        freeswitch_instance_id=cell_registration.freeswitch_instance_id,
+    )
+
+    async def heartbeat_cell():
+        while True:
+            await cell_registration.run_once()
+            await asyncio.sleep(settings.cell_heartbeat_seconds)
 
     async def check_expired():
         while True:
@@ -177,7 +209,10 @@ async def run_adapter():
             try:
                 ownership.run_once()
                 await event_pump.run_once()
-                checks = CallCheckUseCase(uow, gateway)
+                checks = CallCheckUseCase(
+                    uow, gateway, cell_id=settings.cell_id,
+                    freeswitch_instance_id=cell_registration.freeswitch_instance_id,
+                )
                 await checks.restore_answered_channels()
                 checks.expire_checks()
                 await media.fail_unready_sessions(dispatcher.adapter_boot_id)
@@ -216,6 +251,7 @@ async def run_adapter():
     tasks = [
         asyncio.create_task(server.serve()),
         asyncio.create_task(gateway.listen_events(on_event)),
+        asyncio.create_task(heartbeat_cell()),
         asyncio.create_task(check_expired()),
         asyncio.create_task(probe_trunks()),
         asyncio.create_task(provision_trunks()),

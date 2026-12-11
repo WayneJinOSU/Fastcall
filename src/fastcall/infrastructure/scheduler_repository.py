@@ -5,7 +5,9 @@ from sqlalchemy import and_, func, or_, select, update
 import datetime
 
 from fastcall_core.domain.calling_windows import is_within_calling_window
-from fastcall_core.domain.calls import CallStatus, DialPhase, SessionState
+from fastcall_core.domain.calls import (
+    ACTIVE_CALL_STATUSES, CallStatus, DialPhase, SessionState, DEFAULT_CELL_ID,
+)
 from fastcall_core.domain.errors import RobotConfigError
 from fastcall_core.domain.outbound_tasks import (
     ContactStatus,
@@ -13,6 +15,7 @@ from fastcall_core.domain.outbound_tasks import (
     TaskStatus,
 )
 from fastcall_core.infrastructure.orm import RobotAppModel
+from fastcall_core.infrastructure.routing_orm import AdapterCellModel
 from fastcall_core.infrastructure.outbound_orm import (
     OutboundCallModel,
     OutboundTaskModel,
@@ -163,6 +166,7 @@ class SqlAlchemySchedulerRepository:
         self, contact_id, call_id, origination_uuid, now, reserved_until,
         hmac_versions, global_max_concurrent, global_calls_per_minute,
         auto_route=False, phone=None, excluded_trunk_id=None,
+        cell_stale_seconds=30,
     ):
         state = SqlAlchemySchedulerStateRepository(self.session).initialize()
         existing = self.contacts.get(contact_id)
@@ -229,9 +233,20 @@ class SqlAlchemySchedulerRepository:
             selector = lambda task, locked_contact: self.routing.select_route_for_reservation(
                 task, locked_contact, phone, now, excluded_trunk_id, call_id=call_id,
             )
+        cell = self.session.get(AdapterCellModel, DEFAULT_CELL_ID)
+        if (
+            cell is None
+            or cell.admin_status != "enabled"
+            or not cell.freeswitch_instance_id
+            or cell.last_heartbeat_at is None
+            or now - cell.last_heartbeat_at > datetime.timedelta(seconds=cell_stale_seconds)
+            or self.calls.count_active_by_cell(DEFAULT_CELL_ID) >= cell.max_concurrent_calls
+        ):
+            return ReservationResult(None, "no_eligible_cell")
         call = self.calls.reserve(
             contact_id, call_id, origination_uuid, now, reserved_until,
             trunk_selector=selector, failover_parent_id=failover_parent_id,
+            cell_stale_seconds=cell_stale_seconds,
         )
         if call is None:
             return ReservationResult(None, "no_eligible_route")
@@ -261,9 +276,20 @@ class SqlAlchemySchedulingContactRepository(SqlAlchemyTaskContactRepository):
 
 
 class SqlAlchemySchedulingCallRepository(SqlAlchemyOutboundCallRepository):
+    def count_active_by_cell(self, cell_id):
+        return self.session.execute(
+            select(func.count(OutboundCallModel.id)).where(
+                func.coalesce(OutboundCallModel.cell_id, DEFAULT_CELL_ID) == cell_id,
+                OutboundCallModel.status.in_([
+                    status.value for status in ACTIVE_CALL_STATUSES
+                ]),
+            )
+        ).scalar_one()
+
     def reserve(
         self, contact_id, call_id, origination_uuid, now, reserved_until,
         trunk_selector=None, failover_parent_id=None,
+        cell_id=DEFAULT_CELL_ID, cell_stale_seconds=30,
     ):
         existing = self.contacts.get(contact_id)
         if existing is None:
@@ -280,6 +306,19 @@ class SqlAlchemySchedulingCallRepository(SqlAlchemyOutboundCallRepository):
             or contact.tenant_id != task.tenant_id
         ):
             raise RobotConfigError("CONTACT_OWNERSHIP_MISMATCH", "Task and Contact ownership differ")
+        cell = self.session.execute(
+            select(AdapterCellModel).where(
+                AdapterCellModel.id == cell_id,
+            ).with_for_update().execution_options(populate_existing=True)
+        ).scalar_one_or_none()
+        if cell is not None and (
+            cell.admin_status != "enabled"
+            or not cell.freeswitch_instance_id
+            or cell.last_heartbeat_at is None
+            or now - cell.last_heartbeat_at > datetime.timedelta(seconds=cell_stale_seconds)
+            or self.count_active_by_cell(cell_id) >= cell.max_concurrent_calls
+        ):
+            return None
         if not task.robot_version_id or not task.config_hash:
             raise RobotConfigError("ROBOT_VERSION_NOT_PINNED", "Task Robot version is not pinned")
         parent = None
@@ -320,6 +359,8 @@ class SqlAlchemySchedulingCallRepository(SqlAlchemyOutboundCallRepository):
             task_id=task.id,
             contact_id=contact.id,
             trunk_id=trunk_id,
+            cell_id=cell.id if cell is not None else None,
+            freeswitch_instance_id=cell.freeswitch_instance_id if cell is not None else None,
             failover_from_call_id=failover_parent_id,
             route_attempt_no=2 if parent is not None else 1,
             call_no=call_no + 1,

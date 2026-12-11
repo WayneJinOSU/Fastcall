@@ -1,34 +1,44 @@
 import datetime
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 
 from fastcall_core.domain.errors import RobotConfigError
-from fastcall_core.infrastructure.outbound_orm import CallEventModel
+from fastcall_core.domain.calls import DEFAULT_CELL_ID
+from fastcall_core.infrastructure.outbound_orm import CallEventModel, OutboundCallModel
 
 
 class SqlAlchemyHangupRepository:
     def __init__(self, session):
         self.session = session
 
-    def claim_due(self, now, owner, lease_seconds=30, limit=20):
-        models = self.session.execute(
-            select(CallEventModel)
-            .where(
-                CallEventModel.event_type == "call.hangup_requested",
-                or_(
-                    CallEventModel.process_status.in_(["pending", "retrying"]),
-                    (CallEventModel.process_status == "processing")
-                    & (CallEventModel.process_lease_until <= now),
-                ),
-                or_(
-                    CallEventModel.next_process_at.is_(None),
-                    CallEventModel.next_process_at <= now,
-                ),
-            )
-            .order_by(CallEventModel.received_at, CallEventModel.id)
-            .limit(limit)
-            .with_for_update()
-        ).scalars().all()
+    def claim_due(
+        self, now, owner, cell_id=DEFAULT_CELL_ID, freeswitch_instance_id=None,
+        lease_seconds=30, limit=20,
+    ):
+        conditions = [
+            CallEventModel.event_type == "call.hangup_requested",
+            func.coalesce(OutboundCallModel.cell_id, DEFAULT_CELL_ID) == cell_id,
+            or_(
+                CallEventModel.process_status.in_(["pending", "retrying"]),
+                (CallEventModel.process_status == "processing")
+                & (CallEventModel.process_lease_until <= now),
+            ),
+            or_(
+                CallEventModel.next_process_at.is_(None),
+                CallEventModel.next_process_at <= now,
+            ),
+        ]
+        if freeswitch_instance_id is not None:
+            conditions.append(or_(
+                OutboundCallModel.freeswitch_instance_id == freeswitch_instance_id,
+                OutboundCallModel.freeswitch_instance_id.is_(None),
+            ))
+        statement = select(CallEventModel).join(
+            OutboundCallModel, OutboundCallModel.id == CallEventModel.call_id
+        ).where(*conditions).order_by(
+            CallEventModel.received_at, CallEventModel.id
+        ).limit(limit).with_for_update()
+        models = self.session.execute(statement).scalars().all()
         for model in models:
             model.process_status = "processing"
             model.process_owner = owner

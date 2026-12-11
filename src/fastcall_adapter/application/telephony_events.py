@@ -5,7 +5,7 @@ import logging
 from fastcall_core.application.call_results import FinalizeCallUseCase
 from fastcall_core.application.dto import new_id, utcnow
 from fastcall_core.application.outbound_ports import CallEventRecord
-from fastcall_core.domain.calls import CallStatus
+from fastcall_core.domain.calls import CallStatus, DEFAULT_CELL_ID
 from fastcall_core.domain.telephony_results import SUCCESS_RESULTS, map_channel_hangup
 from fastcall_core.domain.route_failover import route_failover_reason, technical_failure_reason
 from fastcall_adapter.application.trunk_health import (
@@ -27,6 +27,7 @@ class FreeSwitchEventService:
         channel_uuid, origination_uuid, fastcall_call_id,
         occurred_at, raw_hangup_cause=None, raw_sip_status=None,
         source_timestamp=None, owner_boot_id=None, owner_epoch=None,
+        cell_id=DEFAULT_CELL_ID, freeswitch_instance_id=None,
     ):
         stable_parts = [
             instance_id, stream_epoch, channel_uuid, event_type,
@@ -66,7 +67,10 @@ class FreeSwitchEventService:
             owner_epoch = (
                 owner_epoch if owner_epoch is not None else call.adapter_owner_epoch
             )
-            can_apply = self._can_apply(call, owner_boot_id, owner_epoch)
+            can_apply = self._can_apply(
+                call, owner_boot_id, owner_epoch, cell_id, freeswitch_instance_id,
+                instance_id,
+            )
             inserted = self.uow.call_events.enqueue(CallEventRecord(
                 id=new_id("evt"), source="freeswitch", event_id=event_id,
                 event_type=event_type, task_id=call.task_id, contact_id=call.contact_id,
@@ -171,7 +175,15 @@ class FreeSwitchEventService:
                     self.uow.rollback()
             raise
 
-    def _can_apply(self, call, owner_boot_id, owner_epoch):
+    def _can_apply(
+        self, call, owner_boot_id, owner_epoch, cell_id, freeswitch_instance_id,
+        event_instance_id,
+    ):
+        if (call.cell_id or DEFAULT_CELL_ID) != cell_id:
+            return False
+        expected_instance_id = call.freeswitch_instance_id or freeswitch_instance_id
+        if expected_instance_id is not None and event_instance_id != expected_instance_id:
+            return False
         if (
             owner_boot_id != call.adapter_boot_id
             or owner_epoch != call.adapter_owner_epoch
@@ -180,7 +192,7 @@ class FreeSwitchEventService:
         if call.adapter_owner_epoch == 0:
             return True
         return self.uow.ownership.is_owner(
-            call.id, owner_boot_id, owner_epoch
+            call.id, owner_boot_id, owner_epoch, cell_id, freeswitch_instance_id
         )
 
     def _mark_processed(self, event_row_id, owner_boot_id, owner_epoch, now):
@@ -191,17 +203,22 @@ class FreeSwitchEventService:
 
 
 class FreeSwitchEventPump:
-    def __init__(self, uow_factory, adapter_boot_id, clock=utcnow, on_processed=None):
+    def __init__(
+        self, uow_factory, adapter_boot_id, clock=utcnow, on_processed=None,
+        cell_id=DEFAULT_CELL_ID, freeswitch_instance_id=None,
+    ):
         self.uow_factory = uow_factory
         self.adapter_boot_id = adapter_boot_id
         self.clock = clock
         self.on_processed = on_processed
+        self.cell_id = cell_id
+        self.freeswitch_instance_id = freeswitch_instance_id
 
     async def run_once(self):
         uow = self.uow_factory()
         try:
             events = uow.telephony.list_observed_for_owner(
-                self.adapter_boot_id, self.clock()
+                self.adapter_boot_id, self.clock(), self.cell_id, self.freeswitch_instance_id
             )
         finally:
             uow.close()
@@ -230,6 +247,8 @@ class FreeSwitchEventPump:
                     source_timestamp=payload["source_timestamp"],
                     owner_boot_id=self.adapter_boot_id,
                     owner_epoch=owner_epoch,
+                    cell_id=self.cell_id,
+                    freeswitch_instance_id=self.freeswitch_instance_id,
                 )
                 if result["ack"] == "processed":
                     processed.append(event.id)

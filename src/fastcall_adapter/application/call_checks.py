@@ -11,19 +11,39 @@ from fastcall_core.application.dto import isoformat, new_id, utcnow
 from fastcall_core.application.outbound_ports import CallEventRecord, WebhookDeliveryRecord
 from fastcall_core.application.views import call_view
 from fastcall_core.domain.errors import RobotConfigError
+from fastcall_core.domain.calls import DEFAULT_CELL_ID
 
 
 class CallCheckUseCase:
-    def __init__(self, uow, gateway=None, clock=utcnow):
+    def __init__(
+        self, uow, gateway=None, clock=utcnow,
+        cell_id=DEFAULT_CELL_ID, freeswitch_instance_id=None,
+    ):
         self.uow = uow
         self.gateway = gateway
         self.clock = clock
+        self.cell_id = cell_id
+        self.freeswitch_instance_id = freeswitch_instance_id
+
+    def _validate_call_cell(self, call):
+        if (call.cell_id or DEFAULT_CELL_ID) != self.cell_id:
+            raise RobotConfigError("CALL_CELL_MISMATCH", "Call belongs to another Adapter Cell")
+        if (
+            self.freeswitch_instance_id is not None
+            and call.freeswitch_instance_id is not None
+            and call.freeswitch_instance_id != self.freeswitch_instance_id
+        ):
+            raise RobotConfigError(
+                "CALL_CELL_MISMATCH", "Call belongs to another FreeSWITCH incarnation"
+            )
 
     async def restore_answered_channels(self):
         if self.gateway is None:
             return []
         restored = []
-        for call in self.uow.dispatch.list_checking():
+        for call in self.uow.dispatch.list_checking(
+            self.cell_id, self.freeswitch_instance_id
+        ):
             try:
                 if (
                     call.answered_at is not None and call.freeswitch_uuid
@@ -43,7 +63,9 @@ class CallCheckUseCase:
     def expire_checks(self):
         now = self.clock()
         expired = []
-        for call in self.uow.dispatch.list_expired_checks(now):
+        for call in self.uow.dispatch.list_expired_checks(
+            now, self.cell_id, self.freeswitch_instance_id
+        ):
             try:
                 FinalizeCallUseCase(self.uow, self.clock).execute(
                     call.id, "unknown", "CALL_CHECK_TIMEOUT", "unknown",
@@ -64,6 +86,7 @@ class CallCheckUseCase:
         call = self.uow.calls.get(call_id)
         if call is None:
             raise RobotConfigError("OUTBOUND_CALL_NOT_FOUND", "Outbound call not found")
+        self._validate_call_cell(call)
         if call.status not in ("checking", "unknown"):
             raise RobotConfigError("CALL_NOT_REVIEWABLE", "Only checking or unknown Calls can be reviewed")
         if self.gateway is None:

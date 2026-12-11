@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 from fastcall.application.scheduler import DialScheduler
 from fastcall.infrastructure.database import Database
 from fastcall.infrastructure.dispatch_client import AdapterDispatchClient
+from fastcall.infrastructure.cell_router import CellAdapterRouter
 from fastcall.infrastructure.security import phone_hmac_from_env, secret_codec_from_env
 from fastcall.infrastructure.unit_of_work import SqlAlchemyUnitOfWork
 from fastcall.settings import Settings
@@ -20,13 +21,16 @@ async def run_scheduler():
     database = Database.create(settings.database_url)
     database.verify()
     uow_factory = lambda: SqlAlchemyUnitOfWork(database.session_factory())
+    adapter_url = os.environ["FASTCALL_ADAPTER_INTERNAL_URL"]
     dispatcher = AdapterDispatchClient(
-        os.environ["FASTCALL_ADAPTER_INTERNAL_URL"], settings.adapter_token
+        adapter_url, settings.adapter_token,
+        CellAdapterRouter(uow_factory, adapter_url),
     )
     scheduler = DialScheduler(
         uow_factory, dispatcher, secret_codec_from_env(), phone_hmac_from_env(),
         global_max_concurrent=int(os.getenv("FASTCALL_GLOBAL_MAX_CONCURRENT", "50")),
         global_calls_per_minute=int(os.getenv("FASTCALL_GLOBAL_CALLS_PER_MINUTE", "60")),
+        cell_stale_seconds=int(os.getenv("FASTCALL_CELL_STALE_SECONDS", "30")),
     )
     try:
         await scheduler.run()

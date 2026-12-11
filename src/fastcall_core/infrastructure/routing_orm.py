@@ -18,6 +18,22 @@ def trunk_password_aad(trunk_id):
     return f"sip_trunk_secret:{trunk_id}:password"
 
 
+class AdapterCellModel(Base):
+    __tablename__ = "adapter_cell"
+
+    id = Column(String(64), primary_key=True)
+    dispatch_url = Column(String(255), nullable=False)
+    admin_status = Column(String(16), nullable=False, default="enabled")
+    max_concurrent_calls = Column(Integer(), nullable=False)
+    adapter_boot_id = Column(String(40), nullable=True)
+    registration_epoch = Column(BigInteger(), nullable=False, default=0)
+    freeswitch_instance_id = Column(String(64), nullable=True)
+    previous_freeswitch_instance_id = Column(String(64), nullable=True)
+    last_heartbeat_at = Column(DateTime(6), nullable=True)
+    created_at = Column(DateTime(6), nullable=False)
+    updated_at = Column(DateTime(6), nullable=False)
+
+
 class SipTrunkModel(Base):
     __tablename__ = "sip_trunk"
     __table_args__ = (

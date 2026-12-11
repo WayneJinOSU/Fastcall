@@ -1,12 +1,12 @@
 import datetime
 
-from fastcall_core.domain.calls import CallStatus, validate_call_transition
+from fastcall_core.domain.calls import CallStatus, validate_call_transition, DEFAULT_CELL_ID
 from fastcall_core.domain.errors import RobotConfigError
 from fastcall_core.infrastructure.outbound_orm import CallEventModel, OutboundCallModel
 from fastcall_adapter.infrastructure.ownership_repository import SqlAlchemyOwnershipRepository
 from fastcall_core.infrastructure.outbound_repositories import _compare_and_set
 from fastcall_core.infrastructure.session_repository import SqlAlchemyAgentSessionRepository
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 
 
 class SqlAlchemyTelephonyRepository:
@@ -140,20 +140,27 @@ class SqlAlchemyTelephonyRepository:
         )
         self.session.flush()
 
-    def list_observed_for_owner(self, adapter_boot_id, now):
+    def list_observed_for_owner(
+        self, adapter_boot_id, now, cell_id=DEFAULT_CELL_ID, freeswitch_instance_id=None
+    ):
         ownership = SqlAlchemyOwnershipRepository(self.session)
-        rows = self.session.execute(
-            select(CallEventModel, OutboundCallModel.adapter_owner_epoch)
-            .join(OutboundCallModel, OutboundCallModel.id == CallEventModel.call_id)
-            .where(
-                CallEventModel.source == "freeswitch",
-                CallEventModel.process_status == "observed",
-                OutboundCallModel.adapter_boot_id == adapter_boot_id,
-                OutboundCallModel.adapter_owner_lease_until > ownership.now(),
-                or_(
-                    CallEventModel.next_process_at.is_(None),
-                    CallEventModel.next_process_at <= now,
-                ),
-            )
-        ).all()
+        statement = select(CallEventModel, OutboundCallModel.adapter_owner_epoch).join(
+            OutboundCallModel, OutboundCallModel.id == CallEventModel.call_id
+        ).where(
+            CallEventModel.source == "freeswitch",
+            CallEventModel.process_status == "observed",
+            OutboundCallModel.adapter_boot_id == adapter_boot_id,
+            OutboundCallModel.adapter_owner_lease_until > ownership.now(),
+            func.coalesce(OutboundCallModel.cell_id, DEFAULT_CELL_ID) == cell_id,
+            or_(
+                CallEventModel.next_process_at.is_(None),
+                CallEventModel.next_process_at <= now,
+            ),
+        )
+        if freeswitch_instance_id is not None:
+            statement = statement.where(or_(
+                OutboundCallModel.freeswitch_instance_id == freeswitch_instance_id,
+                OutboundCallModel.freeswitch_instance_id.is_(None),
+            ))
+        rows = self.session.execute(statement).all()
         return [(event, owner_epoch) for event, owner_epoch in rows]

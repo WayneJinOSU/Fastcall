@@ -236,11 +236,12 @@ reserved → dialing → ringing → answered → talking
 | 表 | 职责与关键约束 |
 |---|---|
 | `organization`、`tenant`、membership | 固定 default 归属、账号与 Organization/Tenant 角色关系 |
-| `sip_trunk`、`sip_trunk_secret`、`tenant_trunk_grant`、`sip_trunk_health` | 公司级线路（含接入参数与 config_revision）、加密密码、Tenant 保障额度、健康/熔断/恢复探测与 apply 状态 |
+| `adapter_cell` | Cell 固定 dispatch 地址、启停、容量、注册代际、当前 Adapter boot 和 FreeSWITCH incarnation；第一阶段仅 `cell-default` |
+| `sip_trunk`、`sip_trunk_secret`、`tenant_trunk_grant`、`sip_trunk_health` | 公司级线路（含接入参数与 config_revision）、加密密码、Tenant 保障额度、健康/熔断/恢复探测与 apply 状态；多 Cell 维度拆分属于后续阶段 |
 | `robot_app` | 稳定应用归属、启停、草稿，以及可选共享并发/CPM、pacing 和独立 quota_version；额度不进入发布版本 |
 | `outbound_task` | 不可变归属、固定 Robot 版本、时区、窗口、`quota_mode=task/app`、历史 Task 容量/速率、状态/结果版本；app 模式旧额度字段为 NULL；回调字段已移除 |
 | `task_contact` | 加密号码/变量、HMAC、重试、活动 Call、最终结果；同任务客户 ID、号码和导入序号唯一 |
-| `outbound_call` | 每次呼叫的不可变归属与固定 Trunk、父子 failover、授权、通道、Session、核查、原始 Q.850/SIP 事实和状态版本 |
+| `outbound_call` | 每次呼叫的不可变归属与固定 Cell/FreeSWITCH incarnation/Trunk、父子 failover、授权、通道、Session、核查、原始 Q.850/SIP 事实和状态版本 |
 | `call_event` | 来源稳定事件 ID、脱敏 payload/hash、处理租约；同来源 ID 唯一，同 ID 不同 hash 为冲突 |
 | `call_blacklist` | 加密号码与 HMAC 版本、来源、有效期；首次/重试和最终栅栏均检查 |
 | `webhook_endpoint`、`webhook_credential` | Tenant 回调地址（软删除）与加密签名密钥；端点模型在 core，密钥模型在控制面 |

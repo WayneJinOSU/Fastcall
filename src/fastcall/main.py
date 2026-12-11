@@ -18,6 +18,7 @@ from fastcall.infrastructure.agent_report_client import AgentReportClient
 from fastcall.infrastructure.database import Database
 from fastcall.infrastructure.hangup_client import AdapterHangupClient
 from fastcall.infrastructure.review_client import AdapterReviewClient
+from fastcall.infrastructure.cell_router import CellAdapterRouter
 from fastcall.infrastructure.security import phone_hmac_from_env, secret_codec_from_env
 from fastcall.infrastructure.unit_of_work import SqlAlchemyUnitOfWork
 from fastcall.settings import Settings
@@ -94,16 +95,17 @@ def create_app(
     app.state.phone_hmac = phone_hmac
     app.state.freeswitch_gateway = freeswitch_gateway
     app.state.dispatcher = dispatcher
+    app.state.uow_factory = uow_factory or partial(_default_uow_factory, app)
+    cell_router = CellAdapterRouter(app.state.uow_factory, settings.adapter_internal_url)
     app.state.hangup_client = hangup_client or AdapterHangupClient(
-        settings.adapter_internal_url, settings.adapter_token
+        settings.adapter_internal_url, settings.adapter_token, cell_router
     )
     app.state.review_client = review_client or AdapterReviewClient(
-        settings.adapter_internal_url, settings.admin_token
+        settings.adapter_internal_url, settings.admin_token, cell_router
     )
     app.state.agent_report_client = agent_report_client or AgentReportClient(
         settings.collection_agent_http_url, settings.agent_token
     )
-    app.state.uow_factory = uow_factory or partial(_default_uow_factory, app)
     register_error_handlers(app)
     register_routes(app)
     register_console_static(app, console_static_dir)

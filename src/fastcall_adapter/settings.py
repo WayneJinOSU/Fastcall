@@ -1,6 +1,8 @@
 import os
 from dataclasses import dataclass
 
+from fastcall_core.domain.calls import DEFAULT_CELL_ID
+
 
 SUPPORTED_ENVIRONMENTS = {"dev", "test", "prod"}
 
@@ -30,6 +32,10 @@ class Settings:
     freeswitch_dial_mode: str = "gateway"
     freeswitch_echo_cancel_tail_samples: int = 1600
     sip_enabled: bool = True
+    cell_id: str = DEFAULT_CELL_ID
+    cell_dispatch_url: str = "http://127.0.0.1:8767"
+    cell_max_concurrent: int = 50
+    cell_heartbeat_seconds: int = 5
 
     @classmethod
     def from_env(cls):
@@ -54,6 +60,14 @@ class Settings:
                 os.getenv("FREESWITCH_ECHO_CANCEL_TAIL_SAMPLES", "1600")
             ),
             sip_enabled=_env_bool("FASTCALL_SIP_ENABLED", True),
+            cell_id=os.getenv("FASTCALL_CELL_ID", DEFAULT_CELL_ID).strip(),
+            cell_dispatch_url=os.getenv(
+                "FASTCALL_CELL_DISPATCH_URL", "http://127.0.0.1:8767"
+            ).strip().rstrip("/"),
+            cell_max_concurrent=int(os.getenv(
+                "FASTCALL_CELL_MAX_CONCURRENT", os.getenv("FASTCALL_GLOBAL_MAX_CONCURRENT", "50")
+            )),
+            cell_heartbeat_seconds=int(os.getenv("FASTCALL_CELL_HEARTBEAT_SECONDS", "5")),
         )
 
     def validate(self):
@@ -72,6 +86,12 @@ class Settings:
             raise RuntimeError("FREESWITCH_ECHO_CANCEL_TAIL_SAMPLES must be non-negative")
         if self.app_env == "prod" and self.freeswitch_dial_mode != "gateway":
             raise RuntimeError("FREESWITCH_DIAL_MODE must be gateway when APP_ENV=prod")
+        if self.cell_id != DEFAULT_CELL_ID:
+            raise RuntimeError("Only FASTCALL_CELL_ID=cell-default is supported in Cell phase 1")
+        if not self.cell_dispatch_url.startswith(("http://", "https://")):
+            raise RuntimeError("FASTCALL_CELL_DISPATCH_URL must be an HTTP URL")
+        if self.cell_max_concurrent <= 0 or self.cell_heartbeat_seconds <= 0:
+            raise RuntimeError("Cell capacity and heartbeat interval must be positive")
 
 
 def result_changed_events_enabled():

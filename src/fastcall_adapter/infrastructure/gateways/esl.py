@@ -193,6 +193,13 @@ class FreeSwitchESL:
         if "+OK" not in response.get("Reply-Text", ""):
             raise ESLError("Unable to rescan FreeSWITCH external profile")
 
+    async def instance_id(self):
+        response = await self.commands.command("api eval ${core_uuid}")
+        value = response.get("Reply-Text", "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value):
+            raise ESLError("FreeSWITCH Core-UUID is unavailable")
+        return value
+
     async def originate(
         self, call_id, origination_uuid, callee, task_id, contact_id, gateway=None
     ):

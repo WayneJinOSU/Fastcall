@@ -10,5 +10,6 @@ router = APIRouter(prefix="/internal/v1", tags=["outbound-hangup"])
 @router.post("/calls/{call_id}/hangup")
 async def hangup(call_id: str, request: Request, uow=Depends(get_uow), _=Depends(adapter_auth)):
     return await HangupCallUseCase(
-        uow, request.app.state.freeswitch_gateway
+        uow, request.app.state.freeswitch_gateway,
+        request.app.state.cell_id, request.app.state.freeswitch_instance_id,
     ).execute(call_id)

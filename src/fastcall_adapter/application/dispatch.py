@@ -13,7 +13,9 @@ from fastcall_core.application.reservations import ReleaseUnauthorizedReservatio
 from fastcall_core.application.dto import new_id, utcnow
 from fastcall_core.application.outbound_ports import CallEventRecord
 from fastcall_core.domain.errors import RobotConfigError
+from fastcall_core.domain.calls import DEFAULT_CELL_ID
 from fastcall_adapter.application.dial_numbers import dial_callee, validate_callee
+from fastcall_adapter.application.cells import CellRegistrationError
 
 
 logger = logging.getLogger(__name__)
@@ -31,6 +33,7 @@ class DispatchService:
         global_max_concurrent=50, global_calls_per_minute=60, clock=utcnow,
         adapter_boot_id=None, sip_enabled=True,
         owner_lease_seconds=30, originate_deadline_seconds=15,
+        cell_id=DEFAULT_CELL_ID, freeswitch_instance_id=None, cell_registration=None,
     ):
         self.uow_factory = uow_factory
         self.gateway = gateway
@@ -43,6 +46,9 @@ class DispatchService:
         self.sip_enabled = sip_enabled
         self.owner_lease_seconds = owner_lease_seconds
         self.originate_deadline_seconds = originate_deadline_seconds
+        self.cell_id = cell_id
+        self.freeswitch_instance_id = freeswitch_instance_id
+        self.cell_registration = cell_registration
         self._contexts = {}
         self._contexts_lock = asyncio.Lock()
 
@@ -66,6 +72,18 @@ class DispatchService:
 
     def _hmac_versions(self, uow, call, phone=None):
         return self.phone_hmac.all_versions(phone or self._phone(uow, call))
+
+    def _validate_call_cell(self, call):
+        if (call.cell_id or DEFAULT_CELL_ID) != self.cell_id:
+            raise RobotConfigError("CALL_CELL_MISMATCH", "Call belongs to another Adapter Cell")
+        if (
+            self.freeswitch_instance_id is not None
+            and call.freeswitch_instance_id is not None
+            and call.freeswitch_instance_id != self.freeswitch_instance_id
+        ):
+            raise RobotConfigError(
+                "CALL_CELL_MISMATCH", "Call belongs to another FreeSWITCH incarnation"
+            )
 
     async def _check_capability(self, uow, call):
         try:
@@ -100,6 +118,7 @@ class DispatchService:
             call = uow.calls.get(call_id)
             if call is None:
                 raise RobotConfigError("OUTBOUND_CALL_NOT_FOUND", "Outbound call not found")
+            self._validate_call_cell(call)
             if call.dial_requested_at is not None or call.status != "reserved":
                 return self._checking(uow, call_id)
             task = uow.tasks.get(call.task_id)
@@ -124,7 +143,8 @@ class DispatchService:
             uow.commit()
         except RobotConfigError as error:
             uow.rollback()
-            self._release_or_fail(uow, call_id, error.code)
+            if error.code != "CALL_CELL_MISMATCH":
+                self._release_or_fail(uow, call_id, error.code)
             raise
         except OperationalError as error:
             uow.rollback()
@@ -147,6 +167,7 @@ class DispatchService:
             call = uow.calls.get(call_id)
             if call is None:
                 raise RobotConfigError("OUTBOUND_CALL_NOT_FOUND", "Outbound call not found")
+            self._validate_call_cell(call)
             if call.dial_requested_at is None and call.status == "reserved":
                 ReleaseUnauthorizedReservationUseCase(uow, self.clock).execute(call_id)
                 return {"call_id": call_id, "dispatch": "not_authorized"}
@@ -161,8 +182,10 @@ class DispatchService:
 
     def _checking(self, uow, call_id):
         try:
-            uow.dispatch.mark_checking(call_id, self.clock())
-            uow.commit()
+            call = uow.calls.get(call_id)
+            if call.status in ("reserved", "dialing"):
+                uow.dispatch.mark_checking(call_id, self.clock())
+                uow.commit()
             logger.warning(
                 "Dispatch outcome is unknown; Call requires channel reconciliation call_id=%s",
                 call_id,
@@ -197,10 +220,13 @@ class DispatchService:
             return {"call_id": call_id, "dispatch": "already_started"}
         context.state = "STARTED"
         uow = self.uow_factory()
+        response = None
         try:
             call = uow.calls.get(call_id)
+            self._validate_call_cell(call)
             if not uow.ownership.is_owner(
-                call_id, self.adapter_boot_id, call.adapter_owner_epoch
+                call_id, self.adapter_boot_id, call.adapter_owner_epoch,
+                self.cell_id, self.freeswitch_instance_id,
             ):
                 raise RobotConfigError("CALL_NOT_OWNER", "Call ownership is not current")
             contact = uow.contacts.get(call.contact_id)
@@ -213,6 +239,8 @@ class DispatchService:
                 ),
                 trunk.outbound_plus_replacement,
             )
+            if self.cell_registration is not None:
+                await self.cell_registration.assert_current()
             response = await self.gateway.originate(
                 call_id=call.id,
                 origination_uuid=call.origination_uuid,
@@ -221,6 +249,8 @@ class DispatchService:
                 contact_id=call.contact_id,
                 gateway=trunk.code,
             )
+            if self.cell_registration is not None:
+                await self.cell_registration.assert_current()
             now = self.clock()
             payload = {"call_id": call_id, "job_uuid": response.get("job_uuid")}
             uow.call_events.enqueue(CallEventRecord(
@@ -241,6 +271,39 @@ class DispatchService:
             )
             uow.commit()
             return {"call_id": call_id, "dispatch": "started", "job_uuid": response.get("job_uuid")}
+        except CellRegistrationError as error:
+            uow.rollback()
+            if response is not None:
+                try:
+                    await self.gateway.kill_channel(
+                        response.get("uuid") or call.origination_uuid, "NORMAL_CLEARING"
+                    )
+                except Exception as kill_error:
+                    logger.warning(
+                        "Failed to stop originated Call after Cell fencing loss call_id=%s error=%s",
+                        call_id, type(kill_error).__name__,
+                    )
+            uow.close()
+            if response is None:
+                failure_uow = self.uow_factory()
+                try:
+                    FinalizeCallUseCase(failure_uow, self.clock).execute(
+                        call_id, "failed", "ADAPTER_CELL_LOST", "failed",
+                        failure_code="ADAPTER_CELL_LOST",
+                        termination_reason="CELL_REGISTRATION_LOST_BEFORE_ORIGINATE",
+                    )
+                finally:
+                    failure_uow.close()
+                raise RobotConfigError("CALL_NOT_OWNER", "Adapter Cell ownership was lost") from error
+            checking_uow = self.uow_factory()
+            return self._checking(checking_uow, call_id)
+        except RobotConfigError as error:
+            uow.rollback()
+            if error.code == "CALL_CELL_MISMATCH":
+                raise
+            uow.close()
+            checking_uow = self.uow_factory()
+            return self._checking(checking_uow, call_id)
         except Exception:
             uow.rollback()
             uow.close()
@@ -255,7 +318,9 @@ class DispatchService:
         uow = self.uow_factory()
         try:
             recovered = []
-            for call in uow.dispatch.list_unacknowledged():
+            for call in uow.dispatch.list_unacknowledged(
+                self.cell_id, self.freeswitch_instance_id
+            ):
                 uow.dispatch.mark_checking(call.id, self.clock())
                 recovered.append(call.id)
             uow.commit()

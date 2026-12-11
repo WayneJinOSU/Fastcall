@@ -17,6 +17,7 @@ REQUIRED_TABLES = {
     "sip_trunk_health",
     "scheduler_state",
     "outbound_call_analysis",
+    "adapter_cell",
 }
 REQUIRED_NULLABLE_COLUMNS = {
     "robot_app": {"max_concurrent_calls", "calls_per_minute", "next_dial_at"},
@@ -40,6 +41,7 @@ REQUIRED_COLUMNS = {
         "mock_browser_uuid", "claim_generation", "dial_phase", "organization_id", "tenant_id",
         "trunk_id", "failover_from_call_id", "route_attempt_no", "failover_reason", "raw_sip_status",
         "adapter_owner_epoch", "adapter_owner_lease_until", "originate_deadline_at",
+        "cell_id", "freeswitch_instance_id",
     },
     "webhook_delivery": {"organization_id", "tenant_id"},
     "call_blacklist": {"organization_id", "tenant_id"},

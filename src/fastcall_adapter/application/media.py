@@ -31,7 +31,7 @@ class _PendingMedia:
 class AdapterMediaRuntime:
     def __init__(
         self, uow_factory, secret_codec, gateway, agent_ws_url, agent_token,
-        clock=utcnow,
+        clock=utcnow, cell_id="cell-default", freeswitch_instance_id=None,
     ):
         self.uow_factory = uow_factory
         self.secret_codec = secret_codec
@@ -39,6 +39,8 @@ class AdapterMediaRuntime:
         self.agent_ws_url = agent_ws_url
         self.agent_token = agent_token
         self.clock = clock
+        self.cell_id = cell_id
+        self.freeswitch_instance_id = freeswitch_instance_id
         self._pending = {}
         self._ready_futures = {}
         self._starting = set()
@@ -274,7 +276,9 @@ class AdapterMediaRuntime:
     async def fail_unready_sessions(self, current_boot_id):
         uow = self.uow_factory()
         try:
-            calls = uow.dispatch.list_unready_sessions(current_boot_id)
+            calls = uow.dispatch.list_unready_sessions(
+                current_boot_id, self.cell_id, self.freeswitch_instance_id
+            )
         finally:
             uow.close()
         for call in calls:
@@ -292,7 +296,9 @@ class AdapterMediaRuntime:
     async def reconcile_pending_failures(self):
         uow = self.uow_factory()
         try:
-            calls = uow.dispatch.list_pending_media_failures()
+            calls = uow.dispatch.list_pending_media_failures(
+                self.cell_id, self.freeswitch_instance_id
+            )
         finally:
             uow.close()
         for call in calls:

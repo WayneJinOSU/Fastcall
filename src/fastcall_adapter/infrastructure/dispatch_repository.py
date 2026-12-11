@@ -3,7 +3,7 @@ import datetime
 from sqlalchemy import func, or_, select
 
 from fastcall_core.domain.calling_windows import is_within_calling_window
-from fastcall_core.domain.calls import CallStatus, DialPhase
+from fastcall_core.domain.calls import CallStatus, DialPhase, DEFAULT_CELL_ID
 from fastcall_core.domain.errors import RobotConfigError
 from fastcall_core.domain.outbound_tasks import TaskStatus
 from fastcall_core.infrastructure.orm import RobotAppModel
@@ -19,6 +19,18 @@ from fastcall_core.infrastructure.outbound_repositories import (
 )
 from fastcall_core.infrastructure.session_repository import SqlAlchemyAgentSessionRepository
 from fastcall_adapter.infrastructure.ownership_repository import SqlAlchemyOwnershipRepository
+
+
+def _cell_scope(statement, cell_id, freeswitch_instance_id):
+    statement = statement.where(
+        func.coalesce(OutboundCallModel.cell_id, DEFAULT_CELL_ID) == cell_id
+    )
+    if freeswitch_instance_id is not None:
+        statement = statement.where(or_(
+            OutboundCallModel.freeswitch_instance_id == freeswitch_instance_id,
+            OutboundCallModel.freeswitch_instance_id.is_(None),
+        ))
+    return statement
 
 
 class SqlAlchemyDispatchRepository:
@@ -239,61 +251,74 @@ class SqlAlchemyDispatchRepository:
         self.session.flush()
         return self.aggregate.calls.get(call_id)
 
-    def list_unready_sessions(self, current_boot_id):
+    def list_unready_sessions(
+        self, current_boot_id, cell_id=DEFAULT_CELL_ID, freeswitch_instance_id=None
+    ):
+        statement = select(OutboundCallModel).join(
+            OutboundTaskModel, OutboundTaskModel.id == OutboundCallModel.task_id
+        ).where(
+            OutboundCallModel.status == CallStatus.ANSWERED.value,
+            OutboundCallModel.session_ready_at.is_(None),
+            OutboundCallModel.session_state.in_(["claimed", "attached"]),
+            or_(
+                OutboundCallModel.adapter_boot_id.is_(None),
+                OutboundCallModel.adapter_boot_id != current_boot_id,
+            ),
+            OutboundTaskModel.origin != "mock_call",
+        )
         models = self.session.execute(
-            select(OutboundCallModel)
-            .join(OutboundTaskModel, OutboundTaskModel.id == OutboundCallModel.task_id)
-            .where(
-                OutboundCallModel.status == CallStatus.ANSWERED.value,
-                OutboundCallModel.session_ready_at.is_(None),
-                OutboundCallModel.session_state.in_(["claimed", "attached"]),
-                or_(
-                    OutboundCallModel.adapter_boot_id.is_(None),
-                    OutboundCallModel.adapter_boot_id != current_boot_id,
-                ),
-                OutboundTaskModel.origin != "mock_call",
-            )
+            _cell_scope(statement, cell_id, freeswitch_instance_id)
         ).scalars().all()
         return [self.aggregate.calls.get(model.id) for model in models]
 
-    def list_pending_media_failures(self):
+    def list_pending_media_failures(
+        self, cell_id=DEFAULT_CELL_ID, freeswitch_instance_id=None
+    ):
+        statement = select(OutboundCallModel).where(
+            OutboundCallModel.status.in_([CallStatus.ANSWERED.value, CallStatus.TALKING.value]),
+            OutboundCallModel.termination_reason.in_([
+                "AGENT_SESSION_FAILED", "ADAPTER_MEDIA_FAILED",
+            ]),
+            OutboundCallModel.failure_code.is_not(None),
+        )
         models = self.session.execute(
-            select(OutboundCallModel).where(
-                OutboundCallModel.status.in_([CallStatus.ANSWERED.value, CallStatus.TALKING.value]),
-                OutboundCallModel.termination_reason.in_([
-                    "AGENT_SESSION_FAILED", "ADAPTER_MEDIA_FAILED",
-                ]),
-                OutboundCallModel.failure_code.is_not(None),
-            )
+            _cell_scope(statement, cell_id, freeswitch_instance_id)
         ).scalars().all()
         return [self.aggregate.calls.get(model.id) for model in models]
 
-    def list_checking(self):
+    def list_checking(self, cell_id=DEFAULT_CELL_ID, freeswitch_instance_id=None):
+        statement = select(OutboundCallModel).where(
+            OutboundCallModel.status == CallStatus.CHECKING.value
+        )
         models = self.session.execute(
-            select(OutboundCallModel).where(OutboundCallModel.status == CallStatus.CHECKING.value)
+            _cell_scope(statement, cell_id, freeswitch_instance_id)
         ).scalars().all()
         return [self.aggregate.calls.get(model.id) for model in models]
 
-    def list_expired_checks(self, now):
+    def list_expired_checks(
+        self, now, cell_id=DEFAULT_CELL_ID, freeswitch_instance_id=None
+    ):
+        statement = select(OutboundCallModel).where(
+            OutboundCallModel.status == CallStatus.CHECKING.value,
+            OutboundCallModel.check_deadline_at <= now,
+        )
         models = self.session.execute(
-            select(OutboundCallModel).where(
-                OutboundCallModel.status == CallStatus.CHECKING.value,
-                OutboundCallModel.check_deadline_at <= now,
-            )
+            _cell_scope(statement, cell_id, freeswitch_instance_id)
         ).scalars().all()
         return [self.aggregate.calls.get(model.id) for model in models]
 
-    def list_unacknowledged(self):
+    def list_unacknowledged(self, cell_id=DEFAULT_CELL_ID, freeswitch_instance_id=None):
+        statement = select(OutboundCallModel).where(
+            OutboundCallModel.dial_requested_at.is_not(None),
+            OutboundCallModel.dial_phase.in_([
+                DialPhase.ORIGINATING.value, DialPhase.DIAL_REQUESTED.value, DialPhase.UNKNOWN.value
+            ]),
+            OutboundCallModel.status.in_([
+                CallStatus.DIALING.value, CallStatus.CHECKING.value
+            ]),
+        )
         models = self.session.execute(
-            select(OutboundCallModel).where(
-                OutboundCallModel.dial_requested_at.is_not(None),
-                OutboundCallModel.dial_phase.in_([
-                    DialPhase.ORIGINATING.value, DialPhase.DIAL_REQUESTED.value, DialPhase.UNKNOWN.value
-                ]),
-                OutboundCallModel.status.in_([
-                    CallStatus.DIALING.value, CallStatus.CHECKING.value
-                ]),
-            )
+            _cell_scope(statement, cell_id, freeswitch_instance_id)
         ).scalars().all()
         return [self.aggregate.calls.get(model.id) for model in models]
 

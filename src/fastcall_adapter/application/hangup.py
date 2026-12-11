@@ -2,7 +2,7 @@ import asyncio
 import uuid
 
 from fastcall_core.application.dto import utcnow
-from fastcall_core.domain.calls import CallStatus
+from fastcall_core.domain.calls import CallStatus, DEFAULT_CELL_ID
 from fastcall_core.domain.errors import RobotConfigError
 
 
@@ -14,14 +14,31 @@ TERMINAL_HANGUP_STATUSES = {
 
 
 class HangupCallUseCase:
-    def __init__(self, uow, gateway):
+    def __init__(
+        self, uow, gateway, cell_id=DEFAULT_CELL_ID, freeswitch_instance_id=None
+    ):
         self.uow = uow
         self.gateway = gateway
+        self.cell_id = cell_id
+        self.freeswitch_instance_id = freeswitch_instance_id
+
+    def _validate_call_cell(self, call):
+        if (call.cell_id or DEFAULT_CELL_ID) != self.cell_id:
+            raise RobotConfigError("CALL_CELL_MISMATCH", "Call belongs to another Adapter Cell")
+        if (
+            self.freeswitch_instance_id is not None
+            and call.freeswitch_instance_id is not None
+            and call.freeswitch_instance_id != self.freeswitch_instance_id
+        ):
+            raise RobotConfigError(
+                "CALL_CELL_MISMATCH", "Call belongs to another FreeSWITCH incarnation"
+            )
 
     async def execute(self, call_id):
         call = self.uow.calls.get(call_id)
         if call is None:
             raise RobotConfigError("OUTBOUND_CALL_NOT_FOUND", "Outbound call not found")
+        self._validate_call_cell(call)
         if call.status in TERMINAL_HANGUP_STATUSES:
             return {"call_id": call_id, "hangup": "already_terminal"}
         if not call.freeswitch_uuid:
@@ -34,16 +51,23 @@ class HangupCallUseCase:
 
 
 class ReconcileHangupsUseCase:
-    def __init__(self, uow_factory, gateway, clock=utcnow, owner=None):
+    def __init__(
+        self, uow_factory, gateway, clock=utcnow, owner=None,
+        cell_id=DEFAULT_CELL_ID, freeswitch_instance_id=None,
+    ):
         self.uow_factory = uow_factory
         self.gateway = gateway
         self.clock = clock
         self.owner = owner or uuid.uuid4().hex
+        self.cell_id = cell_id
+        self.freeswitch_instance_id = freeswitch_instance_id
 
     async def run_once(self):
         uow = self.uow_factory()
         try:
-            instructions = uow.hangup.claim_due(self.clock(), self.owner)
+            instructions = uow.hangup.claim_due(
+                self.clock(), self.owner, self.cell_id, self.freeswitch_instance_id
+            )
             uow.commit()
         finally:
             uow.close()
@@ -76,7 +100,9 @@ class ReconcileHangupsUseCase:
                     outcome.commit()
                     results.append((instruction.id, "stale"))
                     continue
-                await HangupCallUseCase(outcome, self.gateway).execute(call.id)
+                await HangupCallUseCase(
+                    outcome, self.gateway, self.cell_id, self.freeswitch_instance_id
+                ).execute(call.id)
                 outcome.hangup.defer(instruction.id, self.owner, self.clock())
                 outcome.commit()
                 results.append((instruction.id, "waiting"))

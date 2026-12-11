@@ -3,6 +3,9 @@ from enum import Enum
 from fastcall_core.domain.errors import RobotConfigError
 
 
+DEFAULT_CELL_ID = "cell-default"
+
+
 class CallStatus(str, Enum):
     RESERVED = "reserved"
     DIALING = "dialing"

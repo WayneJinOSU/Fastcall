@@ -13,6 +13,8 @@ async def review_call(
     call_id: str, data: ReviewRequest, request: Request,
     uow=Depends(get_uow), actor=Depends(admin_actor),
 ):
-    return await CallCheckUseCase(uow, request.app.state.freeswitch_gateway).review(
-        call_id, data.model_dump(), actor
-    )
+    return await CallCheckUseCase(
+        uow, request.app.state.freeswitch_gateway,
+        cell_id=request.app.state.cell_id,
+        freeswitch_instance_id=request.app.state.freeswitch_instance_id,
+    ).review(call_id, data.model_dump(), actor)

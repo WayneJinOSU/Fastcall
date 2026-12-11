@@ -259,6 +259,21 @@ CREATE TABLE IF NOT EXISTS `task_contact` (
   CONSTRAINT `task_contact_ibfk_1` FOREIGN KEY (`task_id`) REFERENCES `outbound_task` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
+CREATE TABLE IF NOT EXISTS `adapter_cell` (
+  `id` varchar(64) NOT NULL,
+  `dispatch_url` varchar(255) NOT NULL,
+  `admin_status` varchar(16) NOT NULL DEFAULT 'enabled',
+  `max_concurrent_calls` int NOT NULL,
+  `adapter_boot_id` varchar(40) DEFAULT NULL,
+  `registration_epoch` bigint NOT NULL DEFAULT 0,
+  `freeswitch_instance_id` varchar(64) DEFAULT NULL,
+  `previous_freeswitch_instance_id` varchar(64) DEFAULT NULL,
+  `last_heartbeat_at` datetime(6) DEFAULT NULL,
+  `created_at` datetime(6) NOT NULL,
+  `updated_at` datetime(6) NOT NULL,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
 CREATE TABLE IF NOT EXISTS `outbound_call` (
   `id` varchar(40) NOT NULL,
   `organization_id` varchar(40) NOT NULL DEFAULT 'org_default',
@@ -275,6 +290,8 @@ CREATE TABLE IF NOT EXISTS `outbound_call` (
   `retryable` tinyint(1) DEFAULT NULL,
   `robot_version_id` varchar(40) NOT NULL,
   `config_hash` varchar(71) NOT NULL,
+  `cell_id` varchar(64) DEFAULT NULL,
+  `freeswitch_instance_id` varchar(64) DEFAULT NULL,
   `adapter_boot_id` varchar(40) DEFAULT NULL,
   `adapter_owner_epoch` bigint NOT NULL DEFAULT 0,
   `adapter_owner_lease_until` datetime(6) DEFAULT NULL,
@@ -325,6 +342,7 @@ CREATE TABLE IF NOT EXISTS `outbound_call` (
   KEY `ix_call_tenant_created_id` (`tenant_id`,`created_at`,`id`),
   KEY `ix_call_owner_renew` (`adapter_boot_id`,`adapter_owner_epoch`,`adapter_owner_lease_until`),
   KEY `ix_call_owner_expiry` (`adapter_owner_lease_until`,`status`,`id`),
+  KEY `ix_call_cell_status` (`cell_id`,`status`,`id`),
   CONSTRAINT `outbound_call_ibfk_1` FOREIGN KEY (`task_id`) REFERENCES `outbound_task` (`id`),
   CONSTRAINT `outbound_call_ibfk_2` FOREIGN KEY (`contact_id`) REFERENCES `task_contact` (`id`),
   CONSTRAINT `outbound_call_ibfk_3` FOREIGN KEY (`robot_version_id`) REFERENCES `robot_app_version` (`id`)

@@ -34,6 +34,7 @@ src/fastcall_adapter/
 │       └── hangup.py
 ├── application/
 │   ├── dispatch.py               # 拨号栅栏与单次发送上下文
+│   ├── cells.py                  # 默认 Cell 注册、心跳和 incarnation fencing
 │   ├── media.py                  # Agent/FreeSWITCH 会话和媒体编排
 │   ├── media_bridge.py           # PCM 组帧、队列、背压和事件协调
 │   ├── telephony_events.py       # 电话事件、原始 SIP/Q.850 事实与状态推进
@@ -46,6 +47,7 @@ src/fastcall_adapter/
 │   ├── dispatch_repository.py    # 授权、acknowledge、checking
 │   ├── telephony_repository.py   # 通道关联与状态更新
 │   ├── hangup_repository.py      # 专用事件领取、租约与完成状态
+│   ├── cell_repository.py        # Cell 注册代际和心跳持久化
 │   ├── gateways/esl.py           # FreeSWITCH ESL Gateway 与按 Trunk originate
 │   ├── health_repository.py    # 返回完整 SipTrunkModel（含 register/config_revision）
 │   ├── database.py               # Adapter 所需 schema 启动检查
@@ -97,10 +99,12 @@ Adapter 使用 `fastcall_adapter.api.app.create_app()`，不 import 控制面应
 - originate 失败、超时或进程崩溃不自动补发。
 - 无通道不能单独证明未拨号；进入 checking/unknown 核查。
 
-### 4.3 单副本 owner 与事件基础（2026-12-11）
+### 4.3 默认 Cell、owner 与事件基础（2026-12-11）
 
-- 初始授权写 `adapter_owner_epoch=1`、owner lease 和 originate deadline；ESL originate 前复核 boot+epoch+lease。续租只更新 lease，不增加业务 `state_version`，存量活动 Call 初始化和过期自接管使用 MySQL 时间。当前仍只允许单副本，尚未开放跨 worker 接管。
-- FreeSWITCH 原始事件先写 `observed`，当前 owner 应用后在同一事务标 `processed`；非 owner 只保留事实。应用失败保留 `observed` 并由不超过 1 秒的 owner 事件泵重试，最多 10 次后进入 `dead` 并告警；通用 EventWorker 不领取这些状态。多节点媒体/Agent fencing 和 controller 分离按 `docs/adapter-multi-node-refactor-plan.md` 后续实施。
+- 当前阶段只允许 `FASTCALL_CELL_ID=cell-default`，不是多 Cell 可用声明。Adapter 启动读取 FreeSWITCH Core-UUID，注册 `adapter_cell` 的 dispatch 地址、容量、registration epoch 和 incarnation，并按独立周期任务心跳；registration 失租或 incarnation 改变会终止进程以便重建。incarnation 改变时，注册后以不带 Cell 行锁的独立事务将旧实例的已授权活动 Call 按 `FREESWITCH_RESTARTED` 收口且不自动重试/failover，同时吸收遗留 `observed` 事件；originate 前后均复核注册和 Core-UUID，命令发出后失租会尽力停止通道并进入 checking，尚未发出时以 `ADAPTER_CELL_LOST` 失败且不伪装成结果未知。
+- 新 Call 持久化 `cell_id/freeswitch_instance_id`。dispatch、hangup、review 和持久化挂断均按 Cell 路由或过滤；错误 Cell/incarnation 在状态写入和 ESL 副作用前返回 `409 CALL_CELL_MISMATCH`。
+- 初始授权写 `adapter_owner_epoch=1`、owner lease 和 originate deadline；ESL originate 前复核 Cell+incarnation+boot+epoch+lease。续租只更新 lease，不增加业务 `state_version`；adopt/takeover/renew、恢复扫描和事件泵均限制在当前 Cell/incarnation。
+- FreeSWITCH 原始事件先写 `observed`，当前 owner 应用后在同一事务标 `processed`；非 owner 只保留事实。应用失败保留 `observed` 并由不超过 1 秒的 owner 事件泵重试，最多 10 次后进入 `dead` 并告警；通用 EventWorker 不领取这些状态。Cell 级 Trunk 状态、多 Cell 选路和 StatefulSet 生命周期按 `docs/adapter-multi-node-refactor-plan.md` 后续实施。
 
 ## 5. Agent Session 与媒体
 

@@ -118,6 +118,8 @@ class OutboundCallRecord:
     adapter_owner_epoch: int = 0
     adapter_owner_lease_until: datetime.datetime | None = None
     originate_deadline_at: datetime.datetime | None = None
+    cell_id: str | None = None
+    freeswitch_instance_id: str | None = None
 
 
 @dataclass

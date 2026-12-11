@@ -115,6 +115,22 @@ class HangupFlowTests(unittest.TestCase):
         self.assertEqual(len(gateway.killed), 1)
         self.assertEqual(self._instructions()[0].process_status, "processed")
 
+    def test_other_cell_hangup_instruction_is_not_claimed(self):
+        self._cancel(FakeHangupClient(fail=True))
+        call = self.uow.session.get(OutboundCallModel, "call_1")
+        call.cell_id = "cell-b"
+        call.freeswitch_instance_id = "fs-b"
+        self.uow.commit()
+        gateway = FakeGateway()
+        reconcile = ReconcileHangupsUseCase(
+            lambda: SqlAlchemyAdapterUnitOfWork(self.sessions()), gateway,
+            clock=lambda: NOW, owner="adapter-1",
+        )
+
+        self.assertEqual(asyncio.run(reconcile.run_once()), [])
+        self.assertEqual(gateway.killed, [])
+        self.assertEqual(self._instructions()[0].process_status, "pending")
+
     def _enqueue_watchdog_instruction(self, observed_status, expected_version):
         import hashlib
         import json

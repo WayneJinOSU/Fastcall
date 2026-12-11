@@ -28,6 +28,7 @@ class DialScheduler:
         deadline_grace_sec=600,
         watchdog_pre_answer_timeout_sec=300, watchdog_answered_timeout_sec=600,
         watchdog_talking_timeout_sec=3600, watchdog_grace_sec=120, watchdog_batch_limit=50,
+        cell_stale_seconds=30,
     ):
         self.uow_factory = uow_factory
         self.dispatcher = dispatcher
@@ -44,6 +45,7 @@ class DialScheduler:
         self.watchdog_talking_timeout_sec = watchdog_talking_timeout_sec
         self.watchdog_grace_sec = watchdog_grace_sec
         self.watchdog_batch_limit = watchdog_batch_limit
+        self.cell_stale_seconds = cell_stale_seconds
 
     def _phone(self, contact):
         return self.secret_codec.decrypt(
@@ -235,6 +237,7 @@ class DialScheduler:
                 self.global_calls_per_minute,
                 auto_route=True,
                 phone=phone,
+                cell_stale_seconds=self.cell_stale_seconds,
             )
             if reservation.call is None:
                 contact = uow.contacts.get(contact.id)

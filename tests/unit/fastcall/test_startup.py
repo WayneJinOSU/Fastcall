@@ -148,7 +148,7 @@ class SchemaStartupTests(unittest.TestCase):
             "sip_trunk_health", "robot_app", "robot_app_version", "robot_release",
             "robot_config_audit_log", "outbound_task", "task_contact",
             "outbound_call", "call_event", "call_blacklist", "webhook_delivery",
-            "scheduler_state", "outbound_call_analysis", "console_user",
+            "scheduler_state", "outbound_call_analysis", "console_user", "adapter_cell",
         ]
         with patch("fastcall.infrastructure.database.inspect") as inspector:
             inspector.return_value.get_table_names.return_value = tables
@@ -164,13 +164,14 @@ class SchemaStartupTests(unittest.TestCase):
             "sip_trunk_health", "robot_app", "robot_app_version", "robot_release",
             "robot_config_audit_log", "outbound_task", "task_contact",
             "outbound_call", "call_event", "call_blacklist", "webhook_delivery",
-            "scheduler_state", "outbound_call_analysis", "console_user",
+            "scheduler_state", "outbound_call_analysis", "console_user", "adapter_cell",
         ]
         columns = {
             "origin", "mock_browser_uuid", "claim_generation", "dial_phase",
             "organization_id", "tenant_id", "trunk_id", "failover_from_call_id",
             "route_attempt_no", "failover_reason", "raw_sip_status",
             "adapter_owner_epoch", "adapter_owner_lease_until", "originate_deadline_at",
+            "cell_id", "freeswitch_instance_id",
             "pending_failover_from_call_id", "business_result", "active_user_id",
             "token_ciphertext", "token_key_version", "token_suffix", "active_main_tenant_id",
             "email", "password_hash", "display_name", "role", "status", "auth_version", "id", "created_at", "updated_at",

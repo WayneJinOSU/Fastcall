@@ -1,214 +1,251 @@
-# Adapter 多节点改造技术设计（实施计划）
+# Fastcall Cell 多 FreeSWITCH 技术设计
 
-> 状态：实施中。本文是改造计划与验收契约，不代表当前已经支持多副本。
-> 当前实现事实仍以 `docs/modules/` 为准；每阶段完成后再同步正式模块文档，并更新本文状态。
-> 评审：已经过两轮 Codex 方案评审；本文将评审要求的闭环条件落实到字段、状态、事务和验收。
+> 状态：设计评审后分阶段实施。本文是改造计划与验收契约，不代表当前已经支持多 Cell。
+> 当前实现事实以 `docs/modules/` 为准。每阶段完成后同步模块文档和本文状态，未执行的数据库、K8s、FreeSWITCH 或 PSTN 验证不得写成通过。
 
-## 1. 背景与目标
+## 1. 背景与决策
 
-当前 Adapter 的拨号上下文、Agent Session、媒体 registry 和 ESL 事件处理均与单进程绑定，`adapter_boot_id != current_boot` 还被用于识别遗留 Session。直接将 Deployment 改为多副本会产生非所有者清理、媒体误路由、重复事件应用和 Gateway 多写。
+当前 Adapter 的拨号上下文、Agent Session、媒体 registry 和 ESL 事件处理均与单进程绑定。`badcf16` 已加入 Call owner、owner lease、稳定 FreeSWITCH 事件身份和 `observed` 事件泵，但其原计划是多个 Adapter worker 共享一个 FreeSWITCH。
 
-目标是在保持单 FreeSWITCH、共享 MySQL、现有多 Trunk 选路和公共业务接口的前提下，支持多个 Adapter worker：
+本次调整为 **Cell 分区**：每个 Cell 包含一个 FreeSWITCH 和一个 Adapter，二者在 K8s 中共处一个 Pod。Call 在拨号前固定 Cell 和 Trunk，通话期间不改变 Cell。
 
-- 新 Call 可由任一健康 worker 接收，数据库授权胜者成为唯一 owner。
-- 每个 Call 的 Agent、媒体、电话事件应用和恢复只由当前 owner 执行。
-- owner 失联后由其他 worker 接管核查和停止，不迁移媒体、不补发 originate。
-- Trunk 配置与周期健康探测继续由专属单写者负责。
+选择该方案的原因：
 
-非目标：Redis Leader、FreeSWITCH 热备、媒体跨 Pod 迁移、旧 Agent Session 恢复、多 FreeSWITCH 分区。
+- 保留现有 Adapter 的媒体 registry、Agent 连接和 ESL 单消费者模型；
+- 每个 FreeSWITCH 的事件、媒体和 Gateway 配置只有本 Cell 的 Adapter 处理；
+- 水平扩展由控制面的 Cell 选路完成，不需要 Redis Leader、消息队列或媒体迁移；
+- Cell 故障只影响本 Cell 的在途 Call，新 Call 可分配给其他健康 Cell。
 
-## 2. 不可变量
+已提交的事件/媒体正确性修复必须保留。owner epoch/lease 重新定位为 **Cell 内新旧 Adapter Pod 的 fencing**，不是多个 worker 共享同一 FreeSWITCH 的依据。
 
-1. 同一 Call 最多一次 originate；接管、恢复、review 和事件重放均无补发权限。
-2. 只有完成授权、持有本地发送上下文并仍持有同一 owner epoch 的进程可 originate。
-3. 非 owner 不得改变 Call/Contact、启动媒体、执行 Agent hangup 或应用电话事件。
-4. 需要停止并允许重试/failover 的 Contact 只能在 CHANNEL_DESTROY 或完整核查后的可靠停止证据下释放；ESL 不可达不等于通道停止。现有 `session.completed` 的业务成功终态不重试，保持原语义，不在本改造中改变。
-5. 多 Trunk 一次 route failover、普通业务重试、Webhook Outbox 和 UOW/DAO 锁顺序不变。
-6. owner lost 本期不自动 route failover、不自动产生第二个 Call。
-7. 所有 worker 连接同一个 FreeSWITCH 和同一 Core-UUID 事件流；多 FreeSWITCH 需另设 `freeswitch_instance_id`，不在本期实现。
+## 2. 目标与非目标
 
-## 3. 总体运行边界
+### 目标
+
+- 多 Task 的 Contact 可按容量分配到不同 Cell；同一 Task 不绑定 Cell。
+- 每个 Call 持久化 `cell_id` 和 `trunk_id`，同一次呼叫始终固定。
+- Cell 注册、健康、容量、drain 和 dispatch 路由有明确契约。
+- Trunk 的配置应用和健康观测能够区分不同 Cell。
+- Cell 替换时，旧 Adapter epoch 不得继续执行状态写入或外部命令。
+- 保留现有多 Trunk 选路、一次 route failover、业务重试、Webhook Outbox 和公共 API。
+
+### 非目标
+
+- 在途媒体跨 Pod/Cell 迁移；
+- FreeSWITCH 热备或旧 Agent Session 恢复；
+- Redis Leader、Kafka、通用 Service Mesh 或自研 Operator；
+- 第一阶段开放多 Cell、HPA 或自动缩容；
+- 为 Cell 拆分 Fastcall 与 Agent 数据库；
+- 改变客户 Open API、Console 任务接口或 Webhook payload。
+
+## 3. 核心不变量
+
+1. 同一 Call 最多一次 originate；接管、恢复、核查和 review 均无补发权限。
+2. 一个 Call 在其整个生命周期内只属于一个 Cell；重试和 failover 必须创建新 Call。
+3. 一个 Cell 同时只有一个有效 Adapter owner epoch；旧 epoch 不得写 Call、应用事件、挂断或操作媒体。
+4. 一个 FreeSWITCH 只有一个 Adapter 事件消费者和一个 Gateway 配置写者。
+5. Contact 只有在可靠通道终态后才能释放重试/failover；`CHANNEL_HANGUP_COMPLETE` 只记录事实。
+6. Cell 失联不代表通道已经停止，不能把“未观察到”写成 `CONFIRMED_NOT_DIALED`。
+7. owner lost 本期不自动 route failover、不自动产生第二个 Call。
+8. 未授权预留仍由 Scheduler 过期释放，不消耗业务重试。
+9. 数据库回滚不能撤销 originate、运营商计次、录音或已发送 Webhook。
+
+## 4. 目标架构与调用关系
 
 ```text
-Scheduler ──新 reserved Call──> Adapter Service ──> 任一 worker
-                                      │
-                                      └─ DB 授权胜者 = Call owner
+Open API / Console
+        │
+        ▼
+Scheduler ──扫描所有 running Task──> 为 Contact 选择 Cell + Trunk
+        │                              创建 reserved Call
+        ▼
+CellDispatcher ──按 cell_id 固定上游──> 对应 Adapter
+                                          │ Pod 内 ESL
+                                          ▼
+                                      本 Cell FreeSWITCH
+                                          │ 本 Call 固定 Gateway
+                                          ▼
+                                       运营商
 
-FreeSWITCH ──事件──> 所有 worker 写 observed 事实
-                         │
-                         └─ 当前 owner + epoch 应用并标 processed
-
-owner Adapter Pod <──现有 WebSocket 控制事件/媒体──> 独立 Agent Service
-Agent ──analysis──> 稳定 Adapter Service（owner 无关、幂等）
-
-controller（单副本）──> Gateway XML / killgw / rescan / 周期 health probe
+FreeSWITCH ──ESL──> 本 Cell Adapter
+FreeSWITCH ──媒体──> 本 Cell Adapter ──Agent WS──> 共享 Agent 集群
+Adapter ──共享 Core/UOW──> Fastcall MySQL ──Outbox──> Webhook Worker
 ```
 
-worker 与 controller 使用同一镜像和包，但使用不同组合入口。worker 不运行 provisioning 或周期 health probe。每通电话的技术故障和恢复证据仍由 Call owner 写入，不搬到 controller。
+- Task 不绑定 Cell；一个 Cell 可承载多个 Task。
+- Agent 不需要按 Cell 部署；Agent Session 由 Call 所属 Adapter 建立。
+- Cell 故障后旧 Call 不迁移；新 Call 使用其他健康 Cell。
+- 授权前失败的新 Call 可重新选择 Cell + Trunk。
+- 技术 failover 子 Call 必须换 Trunk，可选择另一个健康 Cell。
+- `unknown` 不自动换 Trunk 或 Cell。
 
-## 4. 数据契约
+## 5. 数据契约
 
-### 4.1 `outbound_call` 扩展
+### 5.1 `adapter_cell`
+
+第一阶段新增：
 
 | 字段 | 类型 | 语义 |
 |---|---|---|
-| `adapter_owner_epoch` | `BIGINT NOT NULL DEFAULT 0` | 初始授权、接管、终态 review 时递增；拒绝同一进程的旧在途命令 |
-| `adapter_owner_lease_until` | `DATETIME(6) NULL` | 当前 owner 租约；NULL 表示从未持有或尚未迁移的遗留记录 |
-| `originate_deadline_at` | `DATETIME(6) NULL` | 授权时持久化的 originate 结果未知核查边界 |
+| `id` | `VARCHAR(64)` PK | 稳定 Cell ID，如 `cell-default`、`fastcall-cell-0` |
+| `dispatch_url` | `VARCHAR(255)` | Scheduler 使用的固定 Adapter 内部地址 |
+| `admin_status` | `VARCHAR(16)` | `enabled/draining/disabled` |
+| `max_concurrent_calls` | `INT` | 经压验的 Cell 容量，不是 K8s CPU 指标 |
+| `adapter_boot_id` | `VARCHAR(40) NULL` | 当前注册进程 |
+| `registration_epoch` | `BIGINT NOT NULL DEFAULT 0` | Cell 注册代际，心跳和状态回写的 fencing |
+| `freeswitch_instance_id` | `VARCHAR(64) NULL` | 当前 FreeSWITCH Core-UUID/incarnation |
+| `previous_freeswitch_instance_id` | `VARCHAR(64) NULL` | 注册变化前的 incarnation；收口完成后的重启仍能识别 NULL legacy |
+| `last_heartbeat_at` | `DATETIME(6) NULL` | Adapter 周期心跳 |
+| `created_at/updated_at` | `DATETIME(6)` | 审计和注册时间 |
 
-不增加重复的 `owner_state` 或 `media_owner_epoch`。现有 `status/dial_phase/session_state/termination_reason` 继续表达业务状态。
+不持久化实时 `active_calls`，统一由活动 Call 聚合派生。`draining/disabled` 不接新 Call，不影响在途 Call 的事件和清理。
 
-索引至少覆盖：
+### 5.2 `outbound_call.cell_id` 与 FreeSWITCH incarnation
 
-- owner 续租：`(adapter_boot_id, adapter_owner_epoch, adapter_owner_lease_until)`。
-- 过期扫描：`(adapter_owner_lease_until, status, id)`。
+第一阶段增加 `cell_id` 和 `freeswitch_instance_id`，均允许 NULL 以兼容旧库升级窗口：
 
-### 4.2 时间、续租与接管
+- 新 Call 在预留事务中同时写入当前 Cell 和该 Cell 当前 FreeSWITCH incarnation；默认单 Cell 使用 `cell-default`；
+- 增加 `(cell_id, status, id)` 索引，支持容量和恢复扫描；
+- 终态后保留归属，不随 owner 接管改变；
+- 第一阶段暂不向公共 Call DTO 暴露，避免无意扩大外部契约；
+- 存量 NULL 只允许在一次性单 Cell 升级窗口归一化为默认 Cell/当前 incarnation，前提是运维确认仍是同一 FreeSWITCH；后续新 Call 不得再写 NULL。
 
-所有 owner 比较和 deadline 使用 MySQL `UTC_TIMESTAMP(6)`，不比较 Pod 应用时钟。
+Cell 重建产生新的 Core-UUID 后，旧 Call 的 incarnation 不匹配，不能使用新 FreeSWITCH 的通道证据、启动媒体或恢复 Agent。注册新 incarnation 后，以不带 Cell 行锁的独立事务将旧 incarnation 的已授权活动 Call 按 `failed/FREESWITCH_RESTARTED` 收口，不自动重试或 failover，并吸收其遗留 `observed` 事件；失败或崩溃时下次启动重试，未授权 reserved 仍由 Scheduler 正常过期释放。注册事务与收口事务分开，避免 Cell→Task/Contact 与 Scheduler 的 Task/Contact→Cell 锁序反转。新 Call 绑定新 incarnation。
 
-owner 写入统一携带：
+### 5.3 Cell 级 Trunk 状态
 
-```sql
-WHERE id = :call_id
-  AND adapter_boot_id = :boot_id
-  AND adapter_owner_epoch = :expected_epoch
-  AND adapter_owner_lease_until > UTC_TIMESTAMP(6)
-```
+目标阶段将 `sip_trunk_health` 的事实键从单独 `trunk_id` 扩展为 `(cell_id, trunk_id)`，包含：
 
-初始授权将 epoch 从 0 变为 1，并写入 lease 和 originate deadline。续租只更新 lease，不增加业务 `state_version`，且要求旧 lease 尚未过期。
+- `apply_state/applied_config_revision/apply_error`；
+- `health_state/registration_state/observed_at`；
+- `health_observed_config_revision`；
+- 技术故障计数、恢复探针和 probe lease。
 
-接管只能在 `lease_until IS NULL OR lease_until <= UTC_TIMESTAMP(6)` 时通过一次条件更新完成：
+Trunk 的目的地覆盖、全局并发、全局 CPM 和 Tenant grant 仍由现有 `sip_trunk/tenant_trunk_grant` 表达。不同 Cell 的注册和配置状态不得互相覆盖。
+
+第一阶段继续使用现有单 Cell 健康表，第二阶段完成扩展、回填和 Console 聚合后，才允许注册多个 enabled Cell。不得用另一个 Cell 的 `applied` 证明本 Cell 已配置。
+
+### 5.4 Cell 内 owner
+
+沿用：
+
+- `adapter_boot_id`：当前 Adapter 进程；
+- `adapter_owner_epoch`：Cell 内单调递增的 fencing epoch；
+- `adapter_owner_lease_until`：当前进程租约；
+- `originate_deadline_at`：originate 结果未知的核查边界。
+
+所有 adopt、takeover、renew、恢复扫描和 owner 事件泵必须以 `cell_id + freeswitch_instance_id + adapter_boot_id` 为作用域。新 Pod 只接管本 Cell、本 FreeSWITCH incarnation 的过期 Call，不扫描其他 Cell，也不接管旧 incarnation 的 Call。Cell 注册和心跳使用 `registration_epoch` 防止旧写者回写。
+
+## 6. 选路与事务
+
+目标预留事务保持同一 UOW/Session，顺序为：
 
 ```text
-epoch + 1 → 新 boot → 新 lease → ADAPTER_OWNER_LOST 停止意图
+scheduler_state
+→ App
+→ Task
+→ Contact
+→ Cell
+→ Tenant
+→ Trunk
+→ Grant
+→ CellTrunkHealth
+→ Call
 ```
 
-初始建议 5 秒续租、30 秒租约；正式值根据 MySQL P99、event-loop 暂停和断网故障注入调整。首次续租失败只停止新 dispatch；lease 到期后本地 watchdog 停止媒体/Agent，其他 worker 才可接管。
+不在网络调用期间持有数据库事务。全局 `scheduler_state`、App/Task/Trunk/Grant 锁序不得因 Cell 选路形成反向锁。
 
-升级兼容必须在 `observed` 入口启用前完成：先按旧规则清理 `owner_epoch=0` 的遗留未确认/未 ready Call，再为其余活动 Call 原子初始化 owner、epoch=1 和新 lease。阶段 1 的单副本过期 lease 自接管只恢复事件消费，不提前启用多节点 owner-lost 终态策略；多节点接管和 owner-lost 停止仍在后续阶段启用。
+候选必须同时满足：
 
-### 4.3 `call_event` 状态
+- Cell `enabled`、心跳新鲜、活动 Call 数小于 Cell 容量；
+- Trunk/Grant 的目的地、启停、全局容量和速率合格；
+- 本 Cell 的 Trunk 配置双 revision 匹配且健康新鲜；
+- recovering Cell+Trunk 最多占用一个探针。
 
-原始 FreeSWITCH 事件先写 `observed`，不能写 `pending`，因为现有通用 EventWorker 会领取 `pending/retrying`。
+排序优先健康、Cell/Trunk 当前负载和最早未服务时间，保持稳定 tie-break。选定后锁行复核并写入 `cell_id/trunk_id`。failover 继续排除父 Trunk，不递归第二跳。
 
-```text
-observed --当前 owner 应用成功--> processed
-   └────应用失败，保留 observed + last_error/next_process_at
-```
+Adapter 最终授权复核 Call 的 Cell/incarnation 与本进程一致，并检查本 Cell 的 Trunk 状态。校验发生在状态推进、Gateway 探测和任何释放逻辑之前；错误请求返回稳定 `409 CALL_CELL_MISMATCH`，不授权、不 checking、不 originate、不释放 Contact。dispatch、即时 hangup、review restore/force-release 都经 CellDispatcher 路由；持久化 hangup 队列也只由对应 Cell 领取。analysis 不受 owner-control 限制。
 
-事件、Call 状态推进和 `processed` 必须同一事务提交。`process_owner/process_attempts` 可记录应用诊断，不另建事件表。
+## 7. 事件、媒体与恢复
 
-每个事件最多应用 10 次，退避后仍失败则标记 `dead` 并告警，进入人工恢复。同一 Call 的后续事件可按确定顺序继续，终态状态机必须吸收迟到的非终态事件；`CHANNEL_DESTROY` 自身为 `dead` 时不得释放 Contact，必须保持活动关系并告警。跳过 `dead` 非终态事件不得让旧 PROGRESS 覆盖后续的 ANSWERED/TALKING。
+- FreeSWITCH 事件身份使用 Core-UUID/实例 ID、Channel UUID、事件类型、Event-Sequence 和 Event-Date-Timestamp；不依赖 Adapter boot。
+- 所有原始事件继续先写 `observed`，只有 Call 的 Cell/incarnation 与当前进程匹配且 owner 有效时才应用，并在同一事务标 `processed`。
+- 媒体和 Agent 始终由 Call 所属 Cell 的当前 owner 处理。
+- Cell 内媒体和 ESL 使用 Pod 地址，不经过全局 Adapter Service 随机负载均衡。
+- `analysis` 仍走稳定 Service，按现有幂等键保存，不属于 owner-control。
+- `draining` 只停止新 Call；在途事件、挂断、分析和 Webhook 必须继续。
+- Cell 消失且通道结果未知时保持活动关系，等待证据或 review，不自动重拨。
 
-## 5. 拨号契约
+## 8. 配置与部署契约
 
-新 reserved Call 可派给任一 worker。有效 lease 的非 owner 返回 `409 CALL_OWNED_ELSEWHERE`，不 checking、不 originate、不释放 reservation。lease 过期时返回 `recovery_pending`，后台接管，仍禁止 originate。
+新增配置：
 
-同一 owner 且本地发送上下文已 STARTED 时保留 `already_started`。owner 相同但本地无发送上下文时沿用核查语义，不因进程内锁缺失而获得补发权限。
+| 配置 | 默认值 | 用途 |
+|---|---|---|
+| `FASTCALL_CELL_ID` | `cell-default` | 稳定 Cell 标识 |
+| `FASTCALL_CELL_DISPATCH_URL` | 现有 Adapter 地址 | Cell 注册和 Scheduler 路由 |
+| `FASTCALL_CELL_MAX_CONCURRENT` | Adapter 全局容量的单 Cell 默认值 | Cell 新 Call 容量 |
+| `FASTCALL_CELL_HEARTBEAT_SECONDS` | `5` | 注册和心跳周期 |
+| `FASTCALL_CELL_STALE_SECONDS` | `30` | Scheduler 健康新鲜度 |
 
-授权事务写入 owner、epoch、lease、`ORIGINATING` 和 `originate_deadline_at`。ESL 调用前再次以 boot+epoch+lease 校验。originate deadline 必须覆盖 ESL 总超时和核查宽限；接管者遇到 dialing/unknown 只等待与核查，不能因一次 `uuid_exists=false` 判定未拨号。
+Compose 保留单 Cell，默认配置不改变现有调用方。阶段 1 强制 `FASTCALL_CELL_ID=cell-default`，其他值拒绝启动；Scheduler 只路由默认 Cell，即使数据库被人为加入第二个 enabled Cell 也不会使用。K8s 阶段使用 StatefulSet 稳定名称和每 Pod 配置卷；同 Pod 运行 FreeSWITCH 与 Adapter。
 
-`originate_deadline_at` 只决定何时允许接受“同实例、连续多次无通道”的停止证据，不直接触发状态变化。`check_deadline_at` 继续是现有 900 秒检查上限，只能由当前 owner 执行 `expire_checks` 并转为 unknown；非 owner 的全局扫描不得推进它。若 originate deadline 已过但仍无可靠证据，保持 checking 直至 check deadline 或人工 review。
+扩容流程：Pod 启动 → 本 Cell Gateway 下发/健康就绪 → 注册/心跳 → Scheduler 接新 Call。
 
-## 6. FreeSWITCH 事件契约
+drain 流程：标记 draining → 停止新 Call → 在途自然结束或按明确策略停止 → 清理完成后缩容。HPA 和自动缩容不在初期启用。
 
-### 6.1 身份与持久化
+## 9. 分阶段实施与验收
 
-事件 ID 使用 FreeSWITCH 稳定坐标：Core-UUID/实例 ID、Channel UUID、Event-Name、Event-Sequence、Event-Date-Timestamp。缺序号时使用稳定事实 hash，不包含 Adapter boot、owner epoch 或本地接收时间。同 ID 不同 hash 为冲突告警，不得覆盖事实。
+### 阶段 0：保留已验证修正
 
-所有 worker 可插入 `observed`。非 owner 遇到重复 `observed` 只保留；owner 遇到其他 worker 已写入但尚未 `processed` 的重复事件，仍必须应用。
+- 保留 `badcf16` 中事件终态、原始事实、技术计数、非法 Agent 代际和事件幂等修复。
+- 保留单副本 owner 基础，但不继续共享 FreeSWITCH 多 worker 路线。
 
-### 6.2 owner 事件泵
+### 阶段 1：默认 Cell 数据与单 Cell 兼容（本轮编码）
 
-owner 在启动、取得 epoch 和不超过 1 秒的周期中，主动查询并应用其 Call 的 `observed` 事件。不能只依赖接管时重放，否则 owner 漏接事件但仍正常续租时，事件会永久停留。
+- 新增 `adapter_cell`、`outbound_call.cell_id/freeswitch_instance_id`、Cell registration epoch 和升级 SQL。
+- Adapter 读取本 Cell FreeSWITCH Core-UUID，注册/更新 `cell-default` 及 incarnation；incarnation 改变时以独立事务收口旧活动 Call 并吸收遗留事件。Scheduler 通过 CellDispatcher 路由默认 Cell。
+- 新预留写入默认 Cell 和当前 incarnation；存量 NULL 仅在声明的一次性升级兼容路径归一化。
+- owner adopt/takeover/renew 和 Adapter 周期清理增加 Cell+incarnation 作用域。
+- dispatch、hangup、review 和持久化挂断队列都经过 Cell 路由/过滤；错误 Cell/incarnation 在 ESL 或状态写入前返回 409。
+- 保持现有单 Cell 健康模型和全部公共接口；非默认 Cell 拒绝启动，额外 enabled Cell 不参与路由。
 
-应用顺序为源事件时间、Event-Sequence、稳定 event ID；缺时间或序号时使用确定性 ID 兜底。状态必须单调：迟到 PROGRESS 不得回退 ANSWERED/TALKING，终态保持吸收性。
+验收：SQLite 行为测试、独立 MySQL schema/事务测试、全量单元回归；覆盖 reserved/dialing 错误 Cell 零副作用、事件自身 incarnation 错配不应用、NULL 默认归一化、额外 enabled Cell 不被使用、锁内 Cell 强制刷新、incarnation 改变时旧 Call/事件收口、originate 前后注册 fencing，以及新旧 Call 均只 originate 一次。第一阶段仍只运行一个 enabled Cell。
 
-接管后重放该 Call 全部未处理事件。HANGUP_COMPLETE 仍只保存事实；DESTROY 才终态化、释放 Contact 和更新每 Call 技术证据。
+### 阶段 2：Cell 级 Trunk 状态与多 Cell 选路
 
-## 7. Agent 与媒体契约
+- 扩展 `(cell_id,trunk_id)` 状态、回填、Console 聚合和 Adapter 本地写回；状态记录并校验 FreeSWITCH incarnation，apply/health 回写同时受 Cell registration epoch fencing。
+- Scheduler 完成 Cell+Trunk 联合候选、锁内复核和容量派生。
+- 双 Cell 测试不同注册、配置 revision、熔断和恢复探针。
 
-Agent 是独立远端服务，不运行在 owner Pod。owner Adapter Pod 持有该 Call 的 Agent WebSocket、媒体 registry 和会话状态。Kubernetes 通过 Downward API 注入 `POD_IP`，FreeSWITCH 媒体地址为 `ws://$(POD_IP):8767/internal/media/{call_id}/{owner_epoch}`，attach 拒绝旧 epoch。
+验收前不得同时启用多个 Cell。
 
-start payload 增加 `adapterOwnerEpoch`。现有 Agent 生命周期事件继续通过同一 WebSocket 返回，并在每个事件中回显 `call_id + claim_generation + adapterOwnerEpoch`；处理任何停止或终态操作前以 boot+epoch+有效 lease 校验。旧 epoch 事件必须发送带 `stale_owner` 结果的匹配 ACK 后关闭旧连接，不能静默不 ACK 而让 Agent 永久重发，也不得 kill、start/stop media 或 finalize。若其他 owner-only HTTP 端点仍被调用，则返回稳定 409，不新增一套生命周期 HTTP 回调协议。
+### 阶段 3：StatefulSet 与生命周期
 
-analysis 不是 owner-control 操作，继续走稳定 Service，按 `call_id + claim_generation + analysis_id/version` 幂等，避免 owner Pod 消失造成分析丢失。
+- 提供 Cell StatefulSet、稳定身份、每 Pod 配置卷和 SIP/RTP 网络契约。
+- 实现 readiness、心跳、drain 和有序发布。
+- 验证扩容、Cell 替换、缩容和滚动升级；替换后验证旧 incarnation 的 Call 不被新 FreeSWITCH 接管或误用通道证据，不直接杀有通话的 Cell。
 
-owner 失租时本地 watchdog 取消媒体任务、关闭 Agent 并尝试停止媒体；新 owner 不 Claim、不 start_media、不恢复旧 Agent。
+### 阶段 4：双 Cell 真实验收
 
-## 8. owner lost 与停止矩阵
+- 多 Task 并发分配，同一 Call 的 originate、事件、媒体、Agent 和录音均在固定 Cell。
+- Cell A 在授权前、originate 中、ringing、answered、talking 故障，Cell B 只承接新 Call。
+- 不重复 originate、不误释放 Contact、不产生跨 Cell 媒体或双 Agent。
+- 多 Trunk failover、Transcript、分析、Webhook、录音和运营商计次一致。
+- 分别验证扩容、drain、缩容和滚动发布时间。
 
-| 场景 | 处理 |
-|---|---|
-| 未授权 reserved | Scheduler 正常过期释放 |
-| 已授权未 originate | 仅核查，不补发 |
-| originate 中失租 | 等 originate deadline 并多轮核查；一次 false 不足以释放 |
-| ringing/answered/talking | 先写 `ADAPTER_OWNER_LOST` 停止意图，再停止旧通道 |
-| 后续 DESTROY | 必须沿用 `ADAPTER_OWNER_LOST`，不得改写为 USER_HANGUP 或运营商故障 |
-| 已确认建立且停止 | Call/Contact failed=`ADAPTER_OWNER_LOST`，本期不自动重试、不 failover |
-| 停止未知/FS 不可达 | 保持 checking/unknown 和活动关系，等待证据或 review |
+## 10. 兼容与回滚
 
-`AGENT_SESSION_FAILED`、`ADAPTER_MEDIA_FAILED`、`ADAPTER_OWNER_LOST` 都是持久化停止意图，均优先于普通挂机原因；owner lost 不进入 Trunk 技术故障计数。`session.completed` 继续按现有业务成功语义处理且不自动重试，不与上述失败/停止路径混用。
+- 数据库只扩展，第一阶段不删除旧字段或旧状态表。
+- 新二进制先兼容 NULL/default Cell；旧二进制是否可运行必须在升级文档中明确，不假设自动向前兼容。
+- 多 Cell 缩回前必须 drain；不能通过直接删除 Pod 回滚。
+- 回滚代码前必须排空/接管 `observed` 事件和在途 owner 操作。
+- Git 回退不撤销外部副作用；数据库已升级时采用向前修正，不假装数据库随 Git 回滚。
 
-普通人工/看门狗 `uuid_kill` 是单调停止，可由任意健康 worker 执行；Agent hangup 仍 owner-only。reconcile 一次领取一条，或让租约覆盖整批最坏耗时。
+## 11. 当前状态
 
-多副本禁用 `review restore_active`。终态 review 通过 epoch 递增取得临时 review 所有权，先写停止意图，再核查、停止和终态；停止失败不得 finalize。
-
-## 9. Trunk controller
-
-controller 使用同镜像独立入口，负责 Gateway XML、killgw/rescan 和周期 health probe。保持专属单写者和 Recreate，不做 controller 自动 leader 接管，避免固定 XML 文件和 ESL 副作用出现 lease 无法覆盖的旧写者竞态。
-
-controller 停止时，周期 health 超过现有 30 秒新鲜度便 fail closed：停止新授权，已有通话继续。`applied_config_revision` 和 health revision 回写必须校验当前 Trunk revision，防止陈旧覆盖。
-
-worker 的每 Call 技术故障/恢复证据仍由 owner 在可靠 DESTROY 上写入，保持 Call 级去重，不产生第二个 Gateway 写者。
-
-## 10. 分阶段实施与验收
-
-### 阶段 1：单副本 owner 数据与事件基础
-
-实现第 4 节字段、索引、schema 升级、授权写入、owner CAS 基础、存量活动 Call owner 初始化、单副本过期 lease 自接管，以及事件 `observed` 状态、稳定身份和最小 owner 即时应用/重试泵。存量初始化与事件泵必须在 `observed` 入口启用前完成，不能出现无人消费的 `observed`。单副本保持现有运行语义，worker 数仍为 1。
-
-验收：SQLite 行为测试、独立 MySQL schema/时间/CAS 测试、既有全量回归；验证续租不改业务版本、初始授权只产生一个 epoch、存量活动 Call 有 owner、过期 lease 可自接管、应用失败保留 observed、事件与状态同事务、同一 FreeSWITCH 事件跨 Adapter boot 的 identity 一致、毒事件按上限隔离且不丢 DESTROY。
-
-### 阶段 2：owner 事件泵与媒体 fencing
-
-实现接管 CAS、本地媒体 watchdog、Agent epoch 回调、Pod-IP 媒体和稳定 analysis Service。所有启动/周期 selector 同步改为 owner-scoped 或 lease 过期后接管，包括 `recover_unacknowledged`、未 ready Session、answered 恢复、check 过期、pending media failure 和 hangup 对账，不得遗漏全局清理路径。
-
-验收：非 owner 只写事实不应用；owner 漏接 ANSWER 时一个周期内恢复且只启动一次媒体；旧 epoch 的数据库写入、Agent 回调和 attach 全部失效；第二个 worker 启动不会清理第一个 worker 的活动 Session。暂停旧 owner 超过租约后，新 owner 接管时，旧媒体任务和旧 Agent WebSocket 已停止，不存在第二个 media attach 或媒体/Agent 双活窗口。
-
-### 阶段 3：controller 分离与停止闭环
-
-从 worker 组合根移出 provisioning 和周期 health；实现 owner lost 停止意图、结果优先级、review/hangup 规则及单条领取。
-
-验收：双 worker 不写 Gateway；owner lost 后 DESTROY 不错误成功、不 failover、不自动重拨；Contact 在可靠停止前不释放；controller 停止后新授权 fail closed。
-
-### 阶段 4：双副本真实验收
-
-- 同一 Call 并发投递两个 worker，只 originate 一次。
-- 非 owner 返回 409，Call/Contact 不变。
-- 只有非 owner 收到 ANSWER，owner 一个周期内恢复且只启动一次媒体。
-- owner 在授权后、originate 中、ringing、answered、talking 被杀，均无第二次 originate。
-- owner pause/resume 后旧 epoch 全部写失败，旧 Agent 回调不能挂断。
-- owner lost 后 Contact 在 DESTROY 前保持活动，之后不自动产生第二个 Call。
-- analysis 在 owner 消失后仍落库；Webhook 不重复，运营商计次不增加。
-- controller 暂停/恢复不产生双写或旧 revision 覆盖。
-
-### 阶段 5：生产滚动发布
-
-worker 采用多副本和 RollingUpdate：readiness 先停止新 dispatch，owner 在宽限期内自然结束，超期后通过 lease 接管并按 owner-lost 策略收口。先生产双副本，再按真实容量扩容。
-
-## 11. 兼容与回滚
-
-数据库只扩展，不删除旧字段。回滚代码前必须排空 `observed` 事件和在途接管；旧二进制不识别这些状态。多副本缩回单副本前先 drain，不能直接杀多余 Pod。controller 始终保持一个专属 writer。
-
-回滚部署不能撤销 originate、运营商计次、录音或已发送 Webhook。外部副作用只能依靠核查、幂等和补偿收口。
-
-## 12. 当前实施状态
-
-- [x] 方案与 Codex 评审。
-- [ ] 阶段 1：实现、单元测试和 Codex diff 评审已完成；独立 MySQL 实库验收待执行。
-- [ ] 阶段 2：owner 事件泵与媒体 fencing。
-- [ ] 阶段 3：controller 分离与停止闭环。
-- [ ] 阶段 4：双副本真实验收。
-- [ ] 阶段 5：生产滚动发布。
+- [x] 阶段 0：既有正确性修复和单副本 owner 基础。
+- [x] 阶段 1：默认 Cell 数据、Cell 作用域和单 Cell 兼容（实现、单元测试和 Codex diff 评审完成；独立 MySQL/PSTN 验收待执行）。
+- [ ] 阶段 2：Cell 级 Trunk 状态和多 Cell 选路。
+- [ ] 阶段 3：StatefulSet 生命周期。
+- [ ] 阶段 4：双 Cell MySQL/K8s/PSTN 验收。

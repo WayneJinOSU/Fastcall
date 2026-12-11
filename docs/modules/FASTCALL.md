@@ -49,6 +49,7 @@ src/fastcall/
 │   ├── callback_repository.py
 │   ├── repositories.py              # Robot 管理 DAO
 │   ├── dispatch_client.py            # Adapter dispatch Gateway
+│   ├── cell_router.py                # dispatch/hangup/review 的 Call→Cell 路由
 │   ├── hangup_client.py、review_client.py
 │   ├── database.py                  # 完整 schema 启动校验
 │   ├── security.py                  # 环境配置到 core crypto 的工厂
@@ -111,8 +112,8 @@ Task 额度模式为 `task/app`：存量任务及显式提交 `max_concurrent_ca
 1. `OutboundTasksUseCase` 校验配置、号码和变量；任务不再携带任何回调字段。
 2. 启动时 Resolve 当前发布版本并保存 `robot_version_id/config_hash`。
 3. `DialScheduler` 恢复过期预留、提升到期任务和重试、选择到期联系人。
-4. 调度 DAO 在同一事务中检查 Tenant 状态、App 归属/启停及可选共享并发/CPM、目的地覆盖、Trunk/grant 健康与容量、时间窗、共享/专属禁呼和全局/Task/线路速率并预留 Call；重叠或相同 prefix 的线路可组成候选池，reserve 后 Trunk 固定。
-5. `AdapterDispatchClient` 请求 Adapter dispatch；Scheduler 不持有 originate 权限。授权前失败释放后可重选；pending failover 由 Scheduler 创建唯一子 Call，普通业务重试与线路切换分别计次。
+4. 调度 DAO 在同一事务中检查 Tenant 状态、App 归属/启停及可选共享并发/CPM、目的地覆盖、Trunk/grant 健康与容量、时间窗、共享/专属禁呼和全局/Task/线路速率并预留 Call；重叠或相同 prefix 的线路可组成候选池，reserve 后 Trunk 固定。Cell 第一阶段额外要求 `cell-default` enabled、心跳新鲜、容量可用，并固定其 FreeSWITCH incarnation；其他 enabled Cell 不参与选路。
+5. `AdapterDispatchClient` 经 `CellAdapterRouter` 按 Call 归属请求 Adapter dispatch，hangup/review 使用同一路由；Scheduler 不持有 originate 权限。授权前失败释放后可重选；pending failover 由 Scheduler 创建唯一子 Call，普通业务重试与线路切换分别计次。
 
 调度专用方法留在 Fast-Call：`list_due`、重试提升、`reserve_dialable` 等。core 的共享 Call 操作不包含这些工作流。共享的未授权释放由 `ReleaseUnauthorizedReservationUseCase` 处理；任务已取消时进入 cancelled 终态而非重新 pending。
 
@@ -193,7 +194,7 @@ POST   /webhook-deliveries/{id}/reset    # 仅 failed，沿用原 event_id/paylo
 
 控制面启动要求 MySQL PyMySQL URL、七种互不相同的 API/内部 token，以及 Console actor、密码哈希和至少 32 字符 session secret。还必须提供 `FASTCALL_ENCRYPTION_KEYS_JSON`、`FASTCALL_ENCRYPTION_ACTIVE_VERSION`、`FASTCALL_HMAC_KEYS_JSON`、`FASTCALL_HMAC_ACTIVE_VERSION`。仅配置外呼 Open API 凭据不足以启动完整控制面。
 
-Fast-Call 当前 schema 由 `deploy/mysql/fastcall_current_schema.sql` 提供，包含 Organization/Tenant/membership、credential、Webhook endpoint/secret/delivery、Trunk 接入参数/secret/grant/health、App 可选共享额度、归属与 route failover 字段。开发库升级脚本：`fastcall_provider_upgrade.sql`（供应商管理）、`fastcall_callback_upgrade.sql`（回调管理）、`fastcall_app_quota_upgrade.sql`（App 共享额度）、`fastcall_app_only_quota_upgrade.sql`（Task `quota_mode`、旧额度 nullable 与 CHECK）、`fastcall_call_history_upgrade.sql`（Tenant 通话历史索引）、`adapter_owner_upgrade.sql`（单副本 owner epoch/lease/originate deadline）。
+Fast-Call 当前 schema 由 `deploy/mysql/fastcall_current_schema.sql` 提供，包含 Organization/Tenant/membership、credential、Webhook endpoint/secret/delivery、Trunk 接入参数/secret/grant/health、App 可选共享额度、归属与 route failover 字段。开发库升级脚本：`fastcall_provider_upgrade.sql`（供应商管理）、`fastcall_callback_upgrade.sql`（回调管理）、`fastcall_app_quota_upgrade.sql`（App 共享额度）、`fastcall_app_only_quota_upgrade.sql`（Task `quota_mode`、旧额度 nullable 与 CHECK）、`fastcall_call_history_upgrade.sql`（Tenant 通话历史索引）、`adapter_owner_upgrade.sql`（单副本 owner epoch/lease/originate deadline）、`adapter_cell_upgrade.sql`（默认 Cell 与 FreeSWITCH incarnation）。
 
 应用-only 上线先执行 DDL，再部署 Adapter，最后部署 Fastcall API/Scheduler；全部组件支持 `quota_mode` 前不得创建 `app` 模式 Task。存在非终态 `app` 模式 Task 时禁止回滚到不识别该模式的旧二进制，避免旧版本把 NULL 当作 Task 数值或重新叠加任务容量。旧模式 Task 在新组件上继续保持原语义。全新数据库直接导入该文件；启动时检查实际必需表和关键字段，不依赖 Alembic 或版本表。前 Tenant 旧库必须备份后显式执行 `deploy/mysql/fastcall_tenant_upgrade.sql`，不做启动时自动迁移；业务测试仍必须使用独立数据库。
 

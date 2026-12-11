@@ -9,6 +9,7 @@ from fastcall_adapter.infrastructure.crypto import phone_hmac_from_env, secret_c
 from fastcall_adapter.infrastructure.database import Database
 from fastcall_adapter.infrastructure.uow import SqlAlchemyAdapterUnitOfWork
 from fastcall_adapter.settings import Settings, result_changed_events_enabled
+from fastcall_core.domain.calls import DEFAULT_CELL_ID
 
 
 def _default_uow_factory(app):
@@ -22,6 +23,7 @@ def create_app(
     settings=None, database=None, uow_factory=None, validate_startup=True,
     secret_codec=None, phone_hmac=None, freeswitch_gateway=None,
     media_runtime=None, dispatcher=None,
+    cell_id=DEFAULT_CELL_ID, freeswitch_instance_id=None,
 ):
     settings = settings or Settings.from_env()
 
@@ -53,6 +55,8 @@ def create_app(
     app.state.freeswitch_gateway = freeswitch_gateway
     app.state.media_runtime = media_runtime
     app.state.dispatcher = dispatcher
+    app.state.cell_id = cell_id
+    app.state.freeswitch_instance_id = freeswitch_instance_id
     app.state.uow_factory = uow_factory or partial(_default_uow_factory, app)
     register_error_handlers(app)
     routers = [

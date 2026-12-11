@@ -76,6 +76,17 @@ class MySQLIntegrationTests(unittest.TestCase):
 
     def _initialize_schema(self):
         self._execute_sql_file("deploy/mysql/fastcall_current_schema.sql")
+        with self.engine.begin() as connection:
+            connection.execute(text("""
+                INSERT INTO adapter_cell (
+                    id, dispatch_url, admin_status, max_concurrent_calls,
+                    adapter_boot_id, registration_epoch, freeswitch_instance_id,
+                    last_heartbeat_at, created_at, updated_at
+                ) VALUES (
+                    'cell-default', 'http://adapter:8767', 'enabled', 50,
+                    'test-boot', 1, 'fs-test', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6), UTC_TIMESTAMP(6)
+                )
+            """))
 
     def _execute_sql_file(self, path):
         from tests.integration.fastcall_mysql.sql_snapshot import execute_sql_file
@@ -98,7 +109,7 @@ class MySQLIntegrationTests(unittest.TestCase):
                 connection.execute(text(f"DROP TRIGGER IF EXISTS {table}_no_update"))
                 connection.execute(text(f"DROP TRIGGER IF EXISTS {table}_no_delete"))
             for table in (
-                "call_transcript", "call_record", "scheduler_state", "outbound_call_analysis", "call_analysis",
+                "call_transcript", "call_record", "adapter_cell", "scheduler_state", "outbound_call_analysis", "call_analysis",
                 "sip_trunk_health", "tenant_trunk_grant", "sip_trunk_secret", "sip_trunk",
                 "webhook_delivery", "call_blacklist", "call_event",
                 "outbound_call", "task_contact", "outbound_task",
@@ -532,13 +543,35 @@ class MySQLIntegrationTests(unittest.TestCase):
         self.assertEqual(outbound.calls.count_active(), 0)
         outbound.close()
 
+    def test_adapter_cell_upgrade_adds_default_cell_contract(self):
+        with self.engine.begin() as connection:
+            connection.execute(text("""
+                ALTER TABLE outbound_call
+                DROP INDEX ix_call_cell_status,
+                DROP COLUMN freeswitch_instance_id,
+                DROP COLUMN cell_id
+            """))
+            connection.execute(text("DROP TABLE adapter_cell"))
+            self._execute_sql_file("deploy/mysql/adapter_cell_upgrade.sql")
+        with self.engine.connect() as connection:
+            columns = {
+                row[0] for row in connection.execute(text("""
+                    SELECT COLUMN_NAME FROM information_schema.COLUMNS
+                    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'adapter_cell'
+                """))
+            }
+        self.assertIn("registration_epoch", columns)
+        self.assertIn("freeswitch_instance_id", columns)
+        from fastcall.infrastructure.database import Database
+        Database(self.engine, self.sessions).verify()
+
     def test_adapter_owner_uses_database_time_and_atomic_takeover(self):
         report = self.apps.validate(self.app["app_id"], 1, self.validator)
         published = PublicationUseCase(self.uow, self.validator).publish(
             self.app["app_id"], 1, report["config_hash"], "integration"
         )
         self.uow.commit()
-        outbound = SqlAlchemyAdapterUnitOfWork(self.sessions())
+        outbound = SqlAlchemyUnitOfWork(self.sessions())
         task = task_record()
         task.robot_app_id = self.app["app_id"]
         task.robot_version_id = published["robot_app_version_id"]
