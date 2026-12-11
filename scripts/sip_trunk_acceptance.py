@@ -17,6 +17,7 @@ import urllib.error
 import urllib.request
 import uuid
 import wave
+from urllib.parse import unquote
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -123,28 +124,42 @@ def _integer(value, default=0) -> int:
 
 
 def channel_snapshot(text: str) -> dict[str, object]:
+    text = unquote(text)
     fields = parse_fields(text)
 
     def value(name: str, default=""):
         return fields.get(f"variable_{name}", fields.get(name, default))
 
     return {
-        "callstate": fields.get("Callstate", "").upper(),
-        "answered_epoch": _integer(value("answered"), 0),
-        "read_codec": value("read_codec"),
-        "write_codec": value("write_codec"),
+        "callstate": fields.get(
+            "Channel-Call-State", fields.get("Callstate", "")
+        ).upper(),
+        "answer_state": fields.get("Answer-State", "").upper(),
+        "answered_epoch": _integer(
+            value("answered", fields.get("Caller-Channel-Answered-Time")), 0
+        ),
+        "read_codec": value("read_codec", fields.get("Channel-Read-Codec-Name", "")),
+        "write_codec": value("write_codec", fields.get("Channel-Write-Codec-Name", "")),
         "rtp_in_packets": _integer(value("rtp_audio_in_packet_count"), -1),
         "rtp_out_packets": _integer(value("rtp_audio_out_packet_count"), -1),
         "rtp_in_skipped": _integer(value("rtp_audio_in_skip_packet_count"), -1),
         "rtp_in_jitter_max": _integer(value("rtp_audio_in_jitter_max"), -1),
         "remote_media_ip": value(
-            "sip_remote_media_ip",
-            value("sip_audio_media_ip", value("rtp_audio_in_media_ip")),
+            "remote_media_ip",
+            value(
+                "sip_remote_media_ip",
+                value("sip_audio_media_ip", value("rtp_audio_in_media_ip")),
+            ),
         ),
-        "remote_media_port": _integer(value("sip_remote_media_port"), -1),
+        "remote_media_port": _integer(
+            value("remote_media_port", value("sip_remote_media_port")), -1
+        ),
         "local_media_ip": value(
-            "sip_local_media_ip",
-            value("sip_media_ip", value("rtp_audio_out_media_ip")),
+            "local_media_ip",
+            value(
+                "sip_local_media_ip",
+                value("sip_media_ip", value("rtp_audio_out_media_ip")),
+            ),
         ),
         "sip_call_id": value("sip_call_id"),
         "remote_user_agent": value("sip_user_agent"),
@@ -155,6 +170,8 @@ def channel_snapshot(text: str) -> dict[str, object]:
 
 
 def answered(snapshot: dict[str, object]) -> bool:
+    if snapshot["answer_state"]:
+        return snapshot["answer_state"] == "ANSWERED"
     return snapshot["answered_epoch"] > 0 or snapshot["callstate"] == "ACTIVE"
 
 
@@ -435,7 +452,6 @@ def run_baseline(
         while time.monotonic() < answer_deadline:
             response = runtime.esl({
                 "exists": f"api uuid_exists {channel_uuid}",
-                "dump": f"api uuid_dump {channel_uuid}",
             })
             if response["exists"]["reply"].strip().lower() != "true":
                 if channel_seen:
@@ -445,6 +461,7 @@ def run_baseline(
                 time.sleep(1)
                 continue
             channel_seen = True
+            response = runtime.esl({"dump": f"api uuid_dump {channel_uuid}"})
             after = channel_snapshot(str(response["dump"]["reply"]))
             if answered(after):
                 break
@@ -459,6 +476,7 @@ def run_baseline(
             raise AcceptanceError(f"FreeSWITCH could not start recording: {record}")
         recording = True
         before = channel_snapshot(str(runtime.esl({
+            "stats": f"api uuid_set_media_stats {channel_uuid}",
             "dump": f"api uuid_dump {channel_uuid}",
         })["dump"]["reply"]))
 
@@ -470,6 +488,7 @@ def run_baseline(
         time.sleep(hold_seconds)
         after = channel_snapshot(str(runtime.esl({
             "exists": f"api uuid_exists {channel_uuid}",
+            "stats": f"api uuid_set_media_stats {channel_uuid}",
             "dump": f"api uuid_dump {channel_uuid}",
         })["dump"]["reply"]))
         deltas = rtp_delta(before, after)
@@ -634,6 +653,7 @@ def run_app_call(
             raise AcceptanceError("Agent Session did not become ready within 30 seconds")
         response = runtime.esl({
             "record": f"api uuid_record {channel_uuid} start {record_path}",
+            "stats": f"api uuid_set_media_stats {channel_uuid}",
             "dump": f"api uuid_dump {channel_uuid}",
         })
         if not str(response["record"]["reply"]).startswith("+OK"):
@@ -649,6 +669,7 @@ def run_app_call(
             time.sleep(min(2, max(0, end - time.monotonic())))
         response = runtime.esl({
             "record": f"api uuid_record {channel_uuid} stop {record_path}",
+            "stats": f"api uuid_set_media_stats {channel_uuid}",
             "dump": f"api uuid_dump {channel_uuid}",
         })
         recording = False
