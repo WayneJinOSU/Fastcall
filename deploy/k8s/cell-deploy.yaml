@@ -132,6 +132,8 @@ spec:
                   fieldPath: metadata.name
             - name: APP_ENV
               value: ${APP_ENV}
+            - name: FASTCALL_ADAPTER_PORT
+              value: "8767"
             - name: FASTCALL_CELL_ID
               value: $$(POD_NAME)
             - name: FASTCALL_CELL_DISPATCH_URL

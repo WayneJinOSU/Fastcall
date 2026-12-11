@@ -42,6 +42,7 @@ class CellDeployTests(unittest.TestCase):
         environment = {
             item["name"]: item.get("value") for item in adapter["env"]
         }
+        self.assertEqual(environment["FASTCALL_ADAPTER_PORT"], "8767")
         self.assertEqual(environment["FASTCALL_CELL_ID"], "$(POD_NAME)")
         self.assertEqual(
             environment["FASTCALL_CELL_DISPATCH_URL"],
