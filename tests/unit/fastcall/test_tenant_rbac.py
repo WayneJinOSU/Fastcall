@@ -1,7 +1,7 @@
 import unittest
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -19,6 +19,7 @@ from fastcall.settings import Settings
 from fastcall_core.application.dto import utcnow
 from fastcall_core.domain.tenancy import DEFAULT_ORGANIZATION_ID, DEFAULT_TENANT_ID
 from fastcall_core.infrastructure.orm import Base, ConsoleUserModel, RobotConfigAuditLogModel
+from fastcall_core.infrastructure.routing_orm import AdapterCellModel, SipTrunkHealthModel
 
 
 class TenantSessionTests(unittest.TestCase):
@@ -412,6 +413,14 @@ class TenantSessionTests(unittest.TestCase):
     def test_trunk_grants_respect_capacity_and_tenant_read_scope(self):
         owner = self.login()
         headers = {"X-CSRF-Token": owner["csrf_token"]}
+        with self.sessions() as session:
+            session.add(AdapterCellModel(
+                id="cell-default", dispatch_url="http://adapter:8767", admin_status="enabled",
+                max_concurrent_calls=50, adapter_boot_id="boot-a", registration_epoch=1,
+                freeswitch_instance_id="fs-a", last_heartbeat_at=utcnow(),
+                created_at=utcnow(), updated_at=utcnow(),
+            ))
+            session.commit()
         trunk = self.client.post("/console/api/v1/trunks", json={
             "code": "gateway-a", "display_name": "Gateway A", "provider": "provider-a",
             "destination_prefix": "1", "max_concurrent_calls": 10, "calls_per_minute": 100,
@@ -434,13 +443,18 @@ class TenantSessionTests(unittest.TestCase):
         }, headers=headers)
         self.assertEqual(conflict.status_code, 409, conflict.text)
         uow = SqlAlchemyUnitOfWork(self.sessions())
-        health = uow.routing.get_health(trunk_id)
-        health.apply_state = "applied"
-        health.applied_config_revision = 1
-        health.health_observed_config_revision = 1
-        health.inventory_present = True
-        health.health_state = "healthy"
-        health.observed_at = utcnow()
+        health_rows = uow.session.execute(
+            select(SipTrunkHealthModel).where(SipTrunkHealthModel.trunk_id == trunk_id)
+        ).scalars().all()
+        for health in health_rows:
+            health.freeswitch_instance_id = "fs-a"
+            health.registration_epoch = 1
+            health.apply_state = "applied"
+            health.applied_config_revision = 1
+            health.health_observed_config_revision = 1
+            health.inventory_present = True
+            health.health_state = "healthy"
+            health.observed_at = utcnow()
         uow.commit()
         uow.close()
         enabled = self.client.put(f"/console/api/v1/trunks/{trunk_id}", json={

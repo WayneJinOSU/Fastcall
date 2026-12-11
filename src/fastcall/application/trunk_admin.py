@@ -6,6 +6,7 @@ from fastcall.application.pagination import decode_cursor, encode_cursor
 from fastcall_core.application.dto import new_id, utcnow
 from fastcall_core.application.records import AuditEntry
 from fastcall_core.domain.errors import RobotConfigError
+from fastcall_core.infrastructure.outbound_repositories import SqlAlchemySchedulerStateRepository
 from fastcall_core.infrastructure.routing_orm import (
     SipTrunkHealthModel,
     SipTrunkModel,
@@ -90,6 +91,7 @@ class TrunkAdminUseCase:
         data = {**data, "code": code}
         self._validate_trunk(data)
         self._require_credentials(data, secret=None, creating=True)
+        SqlAlchemySchedulerStateRepository(self.uow.session).initialize()
         now = self.clock()
         trunk = SipTrunkModel(
             id=new_id("trunk"), organization_id=self.scope.organization_id,
@@ -114,17 +116,21 @@ class TrunkAdminUseCase:
         )
         try:
             self.uow.routing.add_trunk(trunk)
-            self.uow.routing.add_health(SipTrunkHealthModel(
-                trunk_id=trunk.id, inventory_present=False, health_state="unknown",
-                registration_state="unknown", observed_at=None, last_success_at=None,
-                last_failure_at=None, consecutive_failures=0, consecutive_successes=0,
-                last_error_code=None, unhealthy_reason="none",
-                recent_window_started_at=None, recent_technical_failure_count=0,
-                recent_distinct_failure_call_count=0, recovering_probe_call_id=None,
-                probe_lease_until=None, apply_state="pending",
-                applied_config_revision=None, health_observed_config_revision=None,
-                apply_error=None, apply_failed_at=None,
-            ))
+            for cell in self.uow.routing.list_cells():
+                self.uow.routing.add_health(SipTrunkHealthModel(
+                    cell_id=cell.id,
+                    freeswitch_instance_id=cell.freeswitch_instance_id,
+                    registration_epoch=cell.registration_epoch,
+                    trunk_id=trunk.id, inventory_present=False, health_state="unknown",
+                    registration_state="unknown", observed_at=None, last_success_at=None,
+                    last_failure_at=None, consecutive_failures=0, consecutive_successes=0,
+                    last_error_code=None, unhealthy_reason="none",
+                    recent_window_started_at=None, recent_technical_failure_count=0,
+                    recent_distinct_failure_call_count=0, recovering_probe_call_id=None,
+                    probe_lease_until=None, apply_state="pending",
+                    applied_config_revision=None, health_observed_config_revision=None,
+                    apply_error=None, apply_failed_at=None,
+                ))
             if secret is not None:
                 self.uow.routing.add_secret(secret)
             self._audit(actor, "trunk.create", trunk.id, {
@@ -180,7 +186,18 @@ class TrunkAdminUseCase:
         concurrent, cpm = self.uow.routing.grant_capacity_sum(trunk.id)
         if values["max_concurrent_calls"] < concurrent or values["calls_per_minute"] < cpm:
             raise RobotConfigError("TRUNK_CAPACITY_OVERALLOCATED", "Granted capacity exceeds Trunk")
-        if values["admin_status"] == "enabled" and trunk.admin_status != "enabled":
+        enabling = values["admin_status"] == "enabled" and trunk.admin_status != "enabled"
+        config_changing = bool(
+            GATEWAY_CONFIG_FIELDS.intersection(
+                key for key, value in values.items() if getattr(trunk, key) != value
+            ) or data.get("password")
+        )
+        if enabling and config_changing:
+            raise RobotConfigError(
+                "TRUNK_CONFIG_CONVERGENCE_REQUIRED",
+                "Apply Gateway changes before enabling the Trunk",
+            )
+        if enabling:
             self._require_ready(trunk)
         changed = sorted(
             key for key, value in values.items() if getattr(trunk, key) != value
@@ -201,10 +218,7 @@ class TrunkAdminUseCase:
         trunk.updated_at = now
         if GATEWAY_CONFIG_FIELDS.intersection(changed) or "password" in changed:
             trunk.config_revision += 1
-            health = self.uow.routing.get_health(trunk.id)
-            if health is not None:
-                health.apply_state = "pending"
-                health.apply_error = None
+            self.uow.routing.mark_health_pending(trunk.id)
         self._audit(actor, "trunk.update", trunk.id, {
             "changed": changed, "state_version": trunk.state_version,
             "config_revision": trunk.config_revision,
@@ -318,18 +332,7 @@ class TrunkAdminUseCase:
             )
 
     def _require_ready(self, trunk):
-        health = self.uow.routing.get_health(trunk.id)
-        now = self.clock()
-        if (
-            health is None
-            or health.apply_state != "applied"
-            or health.applied_config_revision != trunk.config_revision
-            or health.health_observed_config_revision != trunk.config_revision
-            or not health.inventory_present
-            or health.health_state not in {"healthy", "suspect", "recovering"}
-            or health.observed_at is None
-            or now - health.observed_at > datetime.timedelta(seconds=30)
-        ):
+        if not self.uow.routing.has_ready_health(trunk, self.clock()):
             raise RobotConfigError(
                 "TRUNK_NOT_READY", "Trunk config is not applied and healthy yet"
             )

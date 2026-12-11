@@ -98,10 +98,20 @@ class TenantTrunkGrantModel(Base):
 class SipTrunkHealthModel(Base):
     __tablename__ = "sip_trunk_health"
     __table_args__ = (
+        Index("ix_health_trunk", "trunk_id"),
         Index("ix_health_probe_call", "recovering_probe_call_id"),
+        Index(
+            "ix_health_cell_writer",
+            "cell_id", "freeswitch_instance_id", "registration_epoch",
+        ),
     )
 
+    cell_id = Column(
+        String(64), ForeignKey("adapter_cell.id"), primary_key=True, default="cell-default"
+    )
     trunk_id = Column(String(40), ForeignKey("sip_trunk.id"), primary_key=True)
+    freeswitch_instance_id = Column(String(64), nullable=True)
+    registration_epoch = Column(BigInteger(), nullable=False, default=0)
     inventory_present = Column(Boolean(), nullable=False)
     health_state = Column(String(16), nullable=False)
     registration_state = Column(String(32), nullable=False)

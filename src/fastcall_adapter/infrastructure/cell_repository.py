@@ -1,8 +1,11 @@
 from sqlalchemy import func, or_, select, update
 
 from fastcall_core.domain.calls import CallStatus
-from fastcall_core.infrastructure.routing_orm import AdapterCellModel
+from fastcall_core.infrastructure.routing_orm import (
+    AdapterCellModel, SipTrunkHealthModel, SipTrunkModel,
+)
 from fastcall_core.infrastructure.outbound_orm import CallEventModel, OutboundCallModel
+from fastcall_core.infrastructure.outbound_repositories import SqlAlchemySchedulerStateRepository
 from fastcall_adapter.infrastructure.ownership_repository import SqlAlchemyOwnershipRepository
 
 
@@ -17,6 +20,7 @@ class SqlAlchemyCellRepository:
         self, cell_id, dispatch_url, max_concurrent_calls, adapter_boot_id,
         freeswitch_instance_id,
     ):
+        SqlAlchemySchedulerStateRepository(self.session).initialize()
         now = SqlAlchemyOwnershipRepository(self.session).now()
         model = self.session.execute(
             select(AdapterCellModel).where(
@@ -38,6 +42,12 @@ class SqlAlchemyCellRepository:
             )
             self.session.add(model)
         else:
+            if (
+                model.registration_epoch == 0
+                and model.adapter_boot_id is None
+                and model.freeswitch_instance_id is None
+            ):
+                model.admin_status = "enabled"
             if model.freeswitch_instance_id != freeswitch_instance_id:
                 model.previous_freeswitch_instance_id = model.freeswitch_instance_id
             if (
@@ -51,8 +61,75 @@ class SqlAlchemyCellRepository:
             model.freeswitch_instance_id = freeswitch_instance_id
             model.last_heartbeat_at = now
             model.updated_at = now
+        self._ensure_trunk_states(model)
         self.session.flush()
         return model.registration_epoch
+
+    def ensure_trunk_states(
+        self, cell_id, freeswitch_instance_id, registration_epoch
+    ):
+        SqlAlchemySchedulerStateRepository(self.session).initialize()
+        cell = self.session.execute(
+            select(AdapterCellModel).where(
+                AdapterCellModel.id == cell_id,
+                AdapterCellModel.freeswitch_instance_id == freeswitch_instance_id,
+                AdapterCellModel.registration_epoch == registration_epoch,
+            ).execution_options(populate_existing=True)
+        ).scalar_one_or_none()
+        if cell is None:
+            return False
+        trunks = self.session.execute(select(SipTrunkModel)).scalars().all()
+        for trunk in trunks:
+            if self.session.get(SipTrunkHealthModel, (cell.id, trunk.id)) is None:
+                self.session.add(SipTrunkHealthModel(
+                    cell_id=cell.id, trunk_id=trunk.id,
+                    freeswitch_instance_id=cell.freeswitch_instance_id,
+                    registration_epoch=cell.registration_epoch,
+                    inventory_present=False, health_state="unknown",
+                    registration_state="unknown", observed_at=None,
+                    last_success_at=None, last_failure_at=None,
+                    consecutive_failures=0, consecutive_successes=0,
+                    last_error_code=None, unhealthy_reason="none",
+                    recent_window_started_at=None, recent_technical_failure_count=0,
+                    recent_distinct_failure_call_count=0, recovering_probe_call_id=None,
+                    probe_lease_until=None, apply_state="pending",
+                    applied_config_revision=None, health_observed_config_revision=None,
+                    apply_error=None, apply_failed_at=None,
+                ))
+        self.session.flush()
+        return True
+
+    def _ensure_trunk_states(self, cell):
+        trunks = self.session.execute(select(SipTrunkModel)).scalars().all()
+        for trunk in trunks:
+            health = self.session.get(SipTrunkHealthModel, (cell.id, trunk.id))
+            if health is None:
+                health = SipTrunkHealthModel(trunk_id=trunk.id)
+                self.session.add(health)
+            health.cell_id = cell.id
+            health.freeswitch_instance_id = cell.freeswitch_instance_id
+            health.registration_epoch = cell.registration_epoch
+            health.inventory_present = False
+            health.health_state = "unknown"
+            health.registration_state = "unknown"
+            health.observed_at = None
+            health.last_success_at = None
+            health.last_failure_at = None
+            health.consecutive_failures = 0
+            health.consecutive_successes = 0
+            health.last_error_code = None
+            health.unhealthy_reason = "none"
+            health.recent_window_started_at = None
+            health.recent_technical_failure_count = 0
+            health.recent_distinct_failure_call_count = 0
+            health.recovering_probe_call_id = None
+            health.probe_lease_until = None
+            health.apply_state = "pending"
+            health.applied_config_revision = None
+            health.health_observed_config_revision = None
+            health.apply_error = None
+            health.apply_failed_at = None
+        self.session.flush()
 
     def heartbeat(self, cell_id, adapter_boot_id, registration_epoch, freeswitch_instance_id):
         now = SqlAlchemyOwnershipRepository(self.session).now()

@@ -3,6 +3,7 @@ import os
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 import pymysql
@@ -20,6 +21,7 @@ from fastcall_core.application.outbound_ports import CallEventRecord
 from fastcall_core.domain.errors import RobotConfigError
 from fastcall_core.domain.tenancy import TenantScope
 from fastcall_core.infrastructure.orm import RobotAppVersionModel, RobotConfigAuditLogModel
+from fastcall_core.infrastructure.routing_orm import SipTrunkHealthModel, SipTrunkModel
 from fastcall_core.infrastructure.outbound_orm import (
     CallEventModel,
     OutboundCallModel,
@@ -109,8 +111,8 @@ class MySQLIntegrationTests(unittest.TestCase):
                 connection.execute(text(f"DROP TRIGGER IF EXISTS {table}_no_update"))
                 connection.execute(text(f"DROP TRIGGER IF EXISTS {table}_no_delete"))
             for table in (
-                "call_transcript", "call_record", "adapter_cell", "scheduler_state", "outbound_call_analysis", "call_analysis",
-                "sip_trunk_health", "tenant_trunk_grant", "sip_trunk_secret", "sip_trunk",
+                "call_transcript", "call_record", "scheduler_state", "outbound_call_analysis", "call_analysis",
+                "sip_trunk_health", "adapter_cell", "tenant_trunk_grant", "sip_trunk_secret", "sip_trunk",
                 "webhook_delivery", "call_blacklist", "call_event",
                 "outbound_call", "task_contact", "outbound_task",
                 "robot_config_audit_log", "robot_release", "robot_app_version",
@@ -551,8 +553,26 @@ class MySQLIntegrationTests(unittest.TestCase):
                 DROP COLUMN freeswitch_instance_id,
                 DROP COLUMN cell_id
             """))
+            connection.execute(text("""
+                ALTER TABLE sip_trunk_health
+                DROP FOREIGN KEY health_trunk_fk,
+                DROP FOREIGN KEY health_cell_fk,
+                DROP INDEX ix_health_trunk,
+                DROP INDEX ix_health_cell_writer,
+                DROP PRIMARY KEY,
+                DROP COLUMN cell_id,
+                DROP COLUMN freeswitch_instance_id,
+                DROP COLUMN registration_epoch
+            """))
+            connection.execute(text("""
+                ALTER TABLE sip_trunk_health
+                ADD PRIMARY KEY (trunk_id),
+                ADD CONSTRAINT health_trunk_fk FOREIGN KEY (trunk_id)
+                    REFERENCES sip_trunk (id)
+            """))
             connection.execute(text("DROP TABLE adapter_cell"))
             self._execute_sql_file("deploy/mysql/adapter_cell_upgrade.sql")
+            self._execute_sql_file("deploy/mysql/adapter_cell_trunk_upgrade.sql")
         with self.engine.connect() as connection:
             columns = {
                 row[0] for row in connection.execute(text("""
@@ -562,6 +582,76 @@ class MySQLIntegrationTests(unittest.TestCase):
             }
         self.assertIn("registration_epoch", columns)
         self.assertIn("freeswitch_instance_id", columns)
+        from fastcall.infrastructure.database import Database
+        Database(self.engine, self.sessions).verify()
+
+    def test_cell_trunk_upgrade_preserves_foreign_key_and_invalidates_evidence(self):
+        trunk = SipTrunkModel(
+            id="trunk-upgrade", organization_id="org_default", code="trunk-upgrade",
+            display_name="Upgrade", provider="test", destination_prefix="1",
+            admin_status="enabled", max_concurrent_calls=10, calls_per_minute=60,
+            state_version=1, created_at=datetime.datetime.now(datetime.timezone.utc),
+            updated_at=datetime.datetime.now(datetime.timezone.utc),
+        )
+        self.uow.session.add(trunk)
+        self.uow.session.flush()
+        self.uow.session.add(SipTrunkHealthModel(
+            trunk_id=trunk.id, inventory_present=True, health_state="healthy",
+            registration_state="reged", observed_at=datetime.datetime.now(datetime.timezone.utc),
+            last_success_at=None, last_failure_at=None, consecutive_failures=0,
+            consecutive_successes=1, last_error_code=None, unhealthy_reason="none",
+            recent_window_started_at=None, recent_technical_failure_count=0,
+            recent_distinct_failure_call_count=0, recovering_probe_call_id=None,
+            probe_lease_until=None, apply_state="applied", applied_config_revision=1,
+            health_observed_config_revision=1,
+        ))
+        self.uow.commit()
+        with self.engine.begin() as connection:
+            connection.execute(text("""
+                ALTER TABLE sip_trunk_health
+                DROP FOREIGN KEY health_trunk_fk,
+                DROP FOREIGN KEY health_cell_fk,
+                DROP INDEX ix_health_trunk,
+                DROP INDEX ix_health_cell_writer,
+                DROP PRIMARY KEY,
+                DROP COLUMN cell_id,
+                DROP COLUMN freeswitch_instance_id,
+                DROP COLUMN registration_epoch
+            """))
+            connection.execute(text("""
+                ALTER TABLE sip_trunk_health
+                ADD PRIMARY KEY (trunk_id),
+                ADD CONSTRAINT health_trunk_fk FOREIGN KEY (trunk_id)
+                    REFERENCES sip_trunk (id)
+            """))
+        invalidation, ddl = Path(
+            "deploy/mysql/adapter_cell_trunk_upgrade.sql"
+        ).read_text().split("ALTER TABLE", 1)
+        invalidation, cell_seed = invalidation.split("INSERT INTO", 1)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql(invalidation)
+            connection.exec_driver_sql("INSERT INTO" + cell_seed)
+        with self.engine.connect() as connection:
+            interrupted = connection.execute(text("""
+                SELECT apply_state, health_state, observed_at
+                FROM sip_trunk_health WHERE trunk_id = 'trunk-upgrade'
+            """)).one()
+        self.assertEqual(tuple(interrupted), ("pending", "unknown", None))
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("ALTER TABLE" + ddl)
+        self.uow.session.expire_all()
+        health = self.uow.session.get(
+            SipTrunkHealthModel, ("cell-default", "trunk-upgrade")
+        )
+        self.assertEqual(health.apply_state, "pending")
+        self.assertEqual(health.health_state, "unknown")
+        self.assertIsNone(health.observed_at)
+        from sqlalchemy import inspect
+        foreign_keys = inspect(self.engine).get_foreign_keys("sip_trunk_health")
+        self.assertEqual(
+            {tuple(item["constrained_columns"]) for item in foreign_keys},
+            {("cell_id",), ("trunk_id",)},
+        )
         from fastcall.infrastructure.database import Database
         Database(self.engine, self.sessions).verify()
 
@@ -697,7 +787,9 @@ class MySQLIntegrationTests(unittest.TestCase):
             trunk["trunk_id"], "tenant_default",
             {"max_concurrent_calls": 1, "calls_per_minute": 60}, "integration",
         )
-        health = self.uow.routing.get_health(trunk["trunk_id"])
+        health = self.uow.session.get(
+            SipTrunkHealthModel, ("cell-default", trunk["trunk_id"])
+        )
         health.inventory_present = True
         health.health_state = "healthy"
         health.registration_state = "reged"
@@ -712,7 +804,9 @@ class MySQLIntegrationTests(unittest.TestCase):
         selected = self.uow.routing.select_route_for_reservation(
             task, self.uow.contacts.get("route_contact_1"), "+12025550101", NOW
         )
-        self.assertEqual(selected, trunk["trunk_id"])
+        self.assertEqual(
+            (selected[0].id, selected[1]), ("cell-default", trunk["trunk_id"])
+        )
         self.uow.commit()
 
         def reserve(index):
@@ -736,6 +830,126 @@ class MySQLIntegrationTests(unittest.TestCase):
             self.uow.contacts.get(f"route_contact_{index}").status for index in (1, 2)
         )
         self.assertEqual(statuses, ["calling", "pending"])
+
+    def test_concurrent_reservations_respect_cell_capacity_across_trunks(self):
+        from fastcall.application.trunk_admin import TrunkAdminUseCase
+        from fastcall.infrastructure.tenant_orm import TenantModel
+        from fastcall_core.infrastructure.routing_orm import AdapterCellModel
+        scope = TenantScope("org_default", "tenant_default")
+        self.uow.tenants.add_tenant(TenantModel(
+            id="tenant_default", organization_id="org_default", code="default",
+            name="Default", status="active", created_at=NOW, updated_at=NOW,
+        ))
+        self.uow.session.get(AdapterCellModel, "cell-default").max_concurrent_calls = 1
+        report = self.apps.validate(self.app["app_id"], 1, self.validator)
+        published = PublicationUseCase(self.uow, self.validator).publish(
+            self.app["app_id"], 1, report["config_hash"], "integration"
+        )
+        task = task_record("cell_capacity_task", "cell_capacity_customer")
+        task.robot_app_id = self.app["app_id"]
+        task.robot_version_id = published["robot_app_version_id"]
+        task.config_hash = published["config_hash"]
+        self.uow.tasks.add(task)
+        for index in (1, 2):
+            contact = contact_record(
+                f"cell_contact_{index}", "cell_capacity_task", chr(ord("a") + index) * 64
+            )
+            contact.customer_contact_id = f"cell-customer-{index}"
+            contact.import_seq = index
+            self.uow.contacts.add(contact)
+        for code in ("cell-route-a", "cell-route-b"):
+            trunk = TrunkAdminUseCase(self.uow, scope).create_trunk({
+                "code": code, "display_name": code, "provider": "test",
+                "destination_prefix": "1", "max_concurrent_calls": 10,
+                "calls_per_minute": 60, "host": "sip.example.com", "register": False,
+            }, "integration")
+            TrunkAdminUseCase(self.uow, scope).create_grant(
+                trunk["trunk_id"], "tenant_default",
+                {"max_concurrent_calls": 10, "calls_per_minute": 60}, "integration",
+            )
+            health = self.uow.session.get(
+                SipTrunkHealthModel, ("cell-default", trunk["trunk_id"])
+            )
+            health.inventory_present = True
+            health.health_state = "healthy"
+            health.registration_state = "reged"
+            health.observed_at = NOW
+            health.apply_state = "applied"
+            health.applied_config_revision = 1
+            health.health_observed_config_revision = 1
+            self.uow.commit()
+            TrunkAdminUseCase(self.uow, scope, clock=lambda: NOW).update_trunk(
+                trunk["trunk_id"], {"admin_status": "enabled"}, 1, "integration"
+            )
+
+        def reserve(index):
+            uow = SqlAlchemyUnitOfWork(self.sessions())
+            try:
+                reservation = uow.scheduling.reserve_dialable(
+                    f"cell_contact_{index}", f"cell_call_{index}", f"cell_origin_{index}",
+                    NOW, NOW, [("a" * 64, "v1")], 10, 60,
+                    auto_route=True, phone="+12025550101",
+                )
+                if reservation.call is not None:
+                    uow.commit()
+                return reservation
+            finally:
+                uow.close()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(reserve, (1, 2)))
+        self.assertEqual(sum(result.call is not None for result in results), 1)
+        self.uow.session.rollback()
+        statuses = sorted(
+            self.uow.contacts.get(f"cell_contact_{index}").status for index in (1, 2)
+        )
+        self.assertEqual(statuses, ["calling", "pending"])
+
+    def test_mysql_registration_fences_stale_apply_and_heartbeat(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from fastcall_adapter.application.cells import CellRegistrationError
+        from fastcall_adapter.application.trunk_provisioning import TrunkProvisioner
+        from fastcall.application.trunk_admin import TrunkAdminUseCase
+
+        scope = TenantScope("org_default", "tenant_default")
+        trunk = TrunkAdminUseCase(self.uow, scope).create_trunk({
+            "code": "fenced-apply", "display_name": "Fenced apply", "provider": "test",
+            "destination_prefix": "1", "max_concurrent_calls": 10,
+            "calls_per_minute": 60, "host": "sip.example.com", "register": False,
+        }, "integration")
+        registration = SimpleNamespace(
+            cell_id="cell-default", freeswitch_instance_id="fs-test", registration_epoch=1,
+            adapter_boot_id="test-boot", assert_current=AsyncMock(),
+        )
+        provisioner = TrunkProvisioner(
+            lambda: SqlAlchemyAdapterUnitOfWork(self.sessions()), None, None, "unused",
+            cell_registration=registration,
+        )
+        replacement = SqlAlchemyAdapterUnitOfWork(self.sessions())
+        self.assertEqual(replacement.cells.register(
+            "cell-default", "http://adapter:8767", 50, "replacement-boot", "fs-test"
+        ), 2)
+        replacement.commit()
+        replacement.close()
+
+        with self.assertRaises(CellRegistrationError):
+            asyncio.run(provisioner._record(
+                self.uow.session.get(SipTrunkModel, trunk["trunk_id"]),
+                applied=True, error_code=None,
+            ))
+        stale = SqlAlchemyAdapterUnitOfWork(self.sessions())
+        self.assertFalse(stale.cells.heartbeat(
+            "cell-default", "test-boot", 1, "fs-test"
+        ))
+        stale.close()
+        health = self.uow.session.get(
+            SipTrunkHealthModel, ("cell-default", trunk["trunk_id"])
+        )
+        self.uow.session.expire(health)
+        self.assertEqual(health.registration_epoch, 2)
+        self.assertEqual(health.apply_state, "pending")
 
     def test_concurrent_reservations_respect_shared_app_capacity(self):
         from fastcall.application.trunk_admin import TrunkAdminUseCase
@@ -772,7 +986,9 @@ class MySQLIntegrationTests(unittest.TestCase):
             trunk["trunk_id"], "tenant_default",
             {"max_concurrent_calls": 10, "calls_per_minute": 600}, "integration",
         )
-        health = self.uow.routing.get_health(trunk["trunk_id"])
+        health = self.uow.session.get(
+            SipTrunkHealthModel, ("cell-default", trunk["trunk_id"])
+        )
         health.inventory_present = True
         health.health_state = "healthy"
         health.registration_state = "reged"
@@ -1076,6 +1292,8 @@ class MySQLIntegrationTests(unittest.TestCase):
                 connection.execute(text(statement))
         self.uow.session.expire_all()
         self._execute_sql_file("deploy/mysql/fastcall_tenant_upgrade.sql")
+        self._execute_sql_file("deploy/mysql/fastcall_provider_upgrade.sql")
+        self._execute_sql_file("deploy/mysql/adapter_cell_trunk_upgrade.sql")
         from fastcall.infrastructure.database import Database
         Database(self.engine, self.sessions).verify()
         with self.engine.connect() as connection:

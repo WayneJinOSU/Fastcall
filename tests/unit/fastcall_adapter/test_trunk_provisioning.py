@@ -1,4 +1,6 @@
 import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from pathlib import Path
 import tempfile
 
@@ -6,13 +8,16 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from fastcall_adapter.application.cells import CellRegistrationError
 from fastcall_adapter.application.trunk_provisioning import (
     TrunkProvisioner,
     render_gateway_xml,
 )
+from fastcall_adapter.infrastructure.uow import SqlAlchemyAdapterUnitOfWork
 from fastcall_core.application.dto import utcnow
 from fastcall_core.infrastructure.orm import Base
 from fastcall_core.infrastructure.routing_orm import (
+    AdapterCellModel,
     SipTrunkHealthModel,
     SipTrunkModel,
     SipTrunkSecretModel,
@@ -104,9 +109,21 @@ class TrunkProvisionerTests(unittest.TestCase):
 
     def health(self):
         session = self.sessions()
-        value = session.get(SipTrunkHealthModel, "trunk-1")
+        value = session.get(SipTrunkHealthModel, ("cell-default", "trunk-1"))
         session.close()
         return value
+
+    def registration(self):
+        return SimpleNamespace(
+            cell_id="cell-default", freeswitch_instance_id="fs-a", registration_epoch=1,
+            adapter_boot_id="boot-a", assert_current=AsyncMock(),
+        )
+
+    def guarded_provisioner(self, gateway, registration):
+        return TrunkProvisioner(
+            lambda: SqlAlchemyAdapterUnitOfWork(self.sessions()), gateway, self.codec,
+            self.directory.name, cell_registration=registration,
+        )
 
     def test_renderer_covers_registering_and_ip_auth_gateways(self):
         content = render_gateway_xml(self.trunk, "secret-a")
@@ -145,6 +162,59 @@ class TrunkProvisionerTests(unittest.TestCase):
         self.assertEqual(self.health().apply_state, "failed")
         self.assertEqual(self.health().apply_error, "ESL_APPLY_FAILED")
         self.assertNotEqual(path.read_text(), "previous")
+
+    def test_stale_apply_result_cannot_overwrite_new_registration(self):
+        import asyncio
+        registration = self.registration()
+        with self.sessions() as session:
+            session.add(AdapterCellModel(
+                id="cell-default", dispatch_url="http://adapter:8767", admin_status="enabled",
+                max_concurrent_calls=50, adapter_boot_id="boot-a", registration_epoch=1,
+                freeswitch_instance_id="fs-a", last_heartbeat_at=utcnow(),
+                created_at=utcnow(), updated_at=utcnow(),
+            ))
+            health = session.get(SipTrunkHealthModel, ("cell-default", "trunk-1"))
+            health.freeswitch_instance_id = "fs-a"
+            health.registration_epoch = 1
+            session.commit()
+        with self.sessions() as session:
+            cell = session.get(AdapterCellModel, "cell-default")
+            cell.adapter_boot_id = "boot-b"
+            cell.registration_epoch = 2
+            health = session.get(SipTrunkHealthModel, ("cell-default", "trunk-1"))
+            health.registration_epoch = 2
+            health.apply_state = "pending"
+            health.applied_config_revision = None
+            session.commit()
+
+        with self.assertRaises(CellRegistrationError):
+            asyncio.run(self.guarded_provisioner(
+                FakeGateway(), registration
+            )._record(self.trunk, applied=True, error_code=None))
+        health = self.health()
+        self.assertEqual(health.registration_epoch, 2)
+        self.assertEqual(health.apply_state, "pending")
+        self.assertIsNone(health.applied_config_revision)
+
+    def test_provisioner_repairs_missing_current_cell_health(self):
+        import asyncio
+        registration = self.registration()
+        with self.sessions() as session:
+            session.delete(session.get(SipTrunkHealthModel, ("cell-default", "trunk-1")))
+            session.add(AdapterCellModel(
+                id="cell-default", dispatch_url="http://adapter:8767", admin_status="enabled",
+                max_concurrent_calls=50, adapter_boot_id="boot-a", registration_epoch=1,
+                freeswitch_instance_id="fs-a", last_heartbeat_at=utcnow(),
+                created_at=utcnow(), updated_at=utcnow(),
+            ))
+            session.commit()
+        gateway = FakeGateway()
+        asyncio.run(self.guarded_provisioner(gateway, registration).run_once())
+        health = self.health()
+        self.assertEqual(health.freeswitch_instance_id, "fs-a")
+        self.assertEqual(health.registration_epoch, 1)
+        self.assertEqual(health.apply_state, "applied")
+        self.assertIn(("rescan",), gateway.calls)
 
     def test_missing_secret_keeps_previous_file(self):
         session = self.sessions()

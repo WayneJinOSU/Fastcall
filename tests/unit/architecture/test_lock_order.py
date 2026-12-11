@@ -3,11 +3,14 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from fastcall_core.infrastructure.routing_orm import (
+    AdapterCellModel,
     SipTrunkHealthModel,
     SipTrunkModel,
     TenantTrunkGrantModel,
 )
+from fastcall_adapter.infrastructure.cell_repository import SqlAlchemyCellRepository
 from fastcall_core.infrastructure.database import Database
+from fastcall_core.infrastructure.outbound_orm import SchedulerStateModel
 from fastcall_core.infrastructure.outbound_repositories import SqlAlchemyOutboundCallRepository
 from fastcall_core.infrastructure.session_repository import SqlAlchemyAgentSessionRepository
 from fastcall_core.infrastructure.tenant_orm import TenantModel
@@ -32,11 +35,29 @@ class LockOrderTests(unittest.TestCase):
             for call in session.execute.call_args_list
         ]
         self.assertEqual(locked_entities, [
+            AdapterCellModel,
             TenantModel,
             SipTrunkModel,
             TenantTrunkGrantModel,
             SipTrunkHealthModel,
         ])
+
+    def test_cell_registration_locks_scheduler_state_before_cell(self):
+        session = MagicMock()
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = None
+        result.scalars.return_value.all.return_value = []
+        session.execute.return_value = result
+
+        SqlAlchemyCellRepository(session).register(
+            "cell-a", "http://cell-a:8767", 50, "boot-a", "fs-a"
+        )
+
+        locked_entities = [
+            call.args[0].column_descriptions[0]["entity"]
+            for call in session.execute.call_args_list[:2]
+        ]
+        self.assertEqual(locked_entities, [SchedulerStateModel, AdapterCellModel])
 
     def test_app_capacity_aggregate_does_not_lock_task_or_call_rows(self):
         session = MagicMock()

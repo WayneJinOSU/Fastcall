@@ -16,6 +16,7 @@ from fastcall_core.application.dto import utcnow
 from fastcall_core.domain.errors import RobotConfigError
 from fastcall_core.domain.tenancy import DEFAULT_TENANT_ID
 from fastcall_core.infrastructure.orm import Base, RobotConfigAuditLogModel
+from fastcall_core.infrastructure.routing_orm import AdapterCellModel, SipTrunkHealthModel
 
 
 class TrunkAdminTests(unittest.TestCase):
@@ -42,6 +43,14 @@ class TrunkAdminTests(unittest.TestCase):
         uow = SqlAlchemyUnitOfWork(self.sessions())
         seed_console_owner(self.settings, uow)
         seed_default_tenancy(uow, synchronize_legacy_roles=False, bootstrap_owner_id="admin")
+        now = utcnow()
+        uow.session.add(AdapterCellModel(
+            id="cell-default", dispatch_url="http://adapter:8767", admin_status="enabled",
+            max_concurrent_calls=50, adapter_boot_id="boot-a", registration_epoch=1,
+            freeswitch_instance_id="fs-a", last_heartbeat_at=now,
+            created_at=now, updated_at=now,
+        ))
+        uow.commit()
         uow.close()
         self.client = TestClient(self.app)
         login = self.client.post("/console/api/v1/login", json={
@@ -70,14 +79,29 @@ class TrunkAdminTests(unittest.TestCase):
 
     def mark_ready(self, trunk_id, revision=1):
         uow = SqlAlchemyUnitOfWork(self.sessions())
-        health = uow.routing.get_health(trunk_id)
-        health.apply_state = "applied"
-        health.applied_config_revision = revision
-        health.health_observed_config_revision = revision
-        health.inventory_present = True
-        health.health_state = "healthy"
-        health.observed_at = utcnow()
+        health_rows = uow.session.execute(
+            select(SipTrunkHealthModel).where(SipTrunkHealthModel.trunk_id == trunk_id)
+        ).scalars().all()
+        for health in health_rows:
+            health.apply_state = "applied"
+            health.applied_config_revision = revision
+            health.health_observed_config_revision = revision
+            health.inventory_present = True
+            health.health_state = "healthy"
+            health.observed_at = utcnow()
         uow.commit()
+        uow.close()
+
+    def test_create_without_registered_cell_defers_health_materialization(self):
+        uow = SqlAlchemyUnitOfWork(self.sessions())
+        uow.session.delete(uow.session.get(AdapterCellModel, "cell-default"))
+        uow.commit()
+        uow.close()
+        response = self.create(register=False, sip_username="", password=None)
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual(response.json()["health_state"], "unknown")
+        uow = SqlAlchemyUnitOfWork(self.sessions())
+        self.assertEqual(uow.session.query(SipTrunkHealthModel).count(), 0)
         uow.close()
 
     def test_registering_trunk_requires_credentials(self):
@@ -191,7 +215,13 @@ class TrunkAdminTests(unittest.TestCase):
         }, headers=self.headers)
         self.assertEqual(enabled.status_code, 200, enabled.text)
         uow = SqlAlchemyUnitOfWork(self.sessions())
-        uow.routing.get_health(trunks["b"]["trunk_id"]).health_state = "unhealthy"
+        health_rows = uow.session.execute(
+            select(SipTrunkHealthModel).where(
+                SipTrunkHealthModel.trunk_id == trunks["b"]["trunk_id"]
+            )
+        ).scalars().all()
+        for health in health_rows:
+            health.health_state = "unhealthy"
         uow.commit()
         uow.close()
         grant = self.client.post(f"/console/api/v1/trunks/{trunks['a']['trunk_id']}/grants", json={
@@ -221,6 +251,68 @@ class TrunkAdminTests(unittest.TestCase):
         self.assertEqual([item["code"] for item in searched["items"]], ["b"])
         self.assertEqual(self.client.get("/console/api/v1/trunks?admin_status=&limit=20").status_code, 400)
         self.assertEqual(self.client.get("/console/api/v1/trunks?health_state=&limit=20").status_code, 400)
+
+    def test_config_change_cannot_be_enabled_in_the_same_request(self):
+        trunk = self.create().json()
+        response = self.client.put(f"/console/api/v1/trunks/{trunk['trunk_id']}", json={
+            "host": "sip2.12voip.com", "admin_status": "enabled",
+            "expected_state_version": 1,
+        }, headers=self.headers)
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertEqual(
+            response.json()["error"]["code"], "TRUNK_CONFIG_CONVERGENCE_REQUIRED"
+        )
+        current = self.client.get("/console/api/v1/trunks").json()["items"][0]
+        self.assertEqual(current["admin_status"], "disabled")
+        self.assertEqual(current["config_revision"], 1)
+
+    def test_health_projection_does_not_hide_pending_cell(self):
+        trunk = self.create(register=False, sip_username="", password=None).json()
+        uow = SqlAlchemyUnitOfWork(self.sessions())
+        uow.session.add(AdapterCellModel(
+            id="cell-b", dispatch_url="http://cell-b:8767", admin_status="enabled",
+            max_concurrent_calls=10, adapter_boot_id="boot-b", registration_epoch=2,
+            freeswitch_instance_id="fs-b", last_heartbeat_at=utcnow(),
+            created_at=utcnow(), updated_at=utcnow(),
+        ))
+        uow.session.add(SipTrunkHealthModel(
+            cell_id="cell-b", trunk_id=trunk["trunk_id"],
+            freeswitch_instance_id="fs-b", registration_epoch=2,
+            inventory_present=True, health_state="healthy", registration_state="reged",
+            observed_at=utcnow(), last_success_at=utcnow(), last_failure_at=None,
+            consecutive_failures=0, consecutive_successes=1, last_error_code=None,
+            unhealthy_reason="none", recent_window_started_at=None,
+            recent_technical_failure_count=0, recent_distinct_failure_call_count=0,
+            recovering_probe_call_id=None, probe_lease_until=None,
+            apply_state="applied", applied_config_revision=1,
+            health_observed_config_revision=1,
+        ))
+        uow.commit()
+        uow.close()
+
+        response = self.client.get("/console/api/v1/trunks?health_state=healthy")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["total"], 1)
+        item = response.json()["items"][0]
+        self.assertEqual(item["health_state"], "healthy")
+        self.assertEqual(item["apply_state"], "pending")
+
+    def test_disabled_cell_health_cannot_enable_trunk_or_project_availability(self):
+        trunk = self.create(register=False, sip_username="", password=None).json()
+        self.mark_ready(trunk["trunk_id"])
+        uow = SqlAlchemyUnitOfWork(self.sessions())
+        uow.session.get(AdapterCellModel, "cell-default").admin_status = "disabled"
+        uow.commit()
+        uow.close()
+
+        response = self.client.put(f"/console/api/v1/trunks/{trunk['trunk_id']}", json={
+            "admin_status": "enabled", "expected_state_version": 1,
+        }, headers=self.headers)
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertEqual(response.json()["error"]["code"], "TRUNK_NOT_READY")
+        item = self.client.get("/console/api/v1/trunks").json()["items"][0]
+        self.assertEqual(item["health_state"], "unknown")
+        self.assertEqual(item["apply_state"], "applied")
 
     def test_unsafe_identity_and_host_are_rejected(self):
         self.assertEqual(self.create(host="sip.12voip.com:5060").status_code, 400)

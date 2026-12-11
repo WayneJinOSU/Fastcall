@@ -214,11 +214,47 @@ drain 流程：标记 draining → 停止新 Call → 在途自然结束或按�
 
 ### 阶段 2：Cell 级 Trunk 状态与多 Cell 选路
 
-- 扩展 `(cell_id,trunk_id)` 状态、回填、Console 聚合和 Adapter 本地写回；状态记录并校验 FreeSWITCH incarnation，apply/health 回写同时受 Cell registration epoch fencing。
-- Scheduler 完成 Cell+Trunk 联合候选、锁内复核和容量派生。
-- 双 Cell 测试不同注册、配置 revision、熔断和恢复探针。
+#### 数据与迁移契约
 
-验收前不得同时启用多个 Cell。
+- `sip_trunk_health` 的主键升级为 `(cell_id,trunk_id)`，不新建第二份健康事实表。
+- 每行增加 `freeswitch_instance_id` 和 `registration_epoch`，分别绑定当前 FreeSWITCH Core-UUID 和 Cell 注册代际。
+- `adapter_cell` 保存 `previous_freeswitch_instance_id`，使旧 Call 收口中断后仍可识别 NULL legacy。
+- 存量健康记录回填 `cell-default`，同时清空 applied/健康/观察时间/探针证据并置为 pending/unknown，不能沿用迁移前证据；升级 SQL 先使旧证据失效，再补建 disabled 的默认 Cell 占位并执行会隐式提交的 DDL，为 `cell_id/trunk_id` 分别保留外键；仅占位行在首次真实 Adapter 注册时激活，已有管理状态不被重启覆盖。新 Trunk 为所有已注册 Cell 创建 pending 状态，新 Cell 注册时也为所有既有 Trunk 补建 pending；配置变更将所有 Cell 标为 pending。
+- 全局 Trunk/Grant 容量和 CPM 仍表达运营商及 Tenant 总额度；Cell 容量由本 Cell 的活动 Call 派生。
+
+#### Adapter 写入与 fencing
+
+- Cell 注册事务为全部既有 Trunk `insert-or-get` 状态，并将本 Cell 行重置为当前 incarnation/registration epoch、pending/unknown、空 observed/probe lease；旧 applied/healthy 不得复用。
+- TrunkProvisioner 只扫描当前 Cell 的 pending/revision 不匹配记录。
+- TrunkHealthService 只写当前 Cell 的探测记录；技术故障和恢复证据按 Call 的 Cell+incarnation 归属。
+- Provisioner/HealthService 共用当前 Cell registration guard；在任何新文件写入、killgw/rescan/probe 和 DB 提交前都重新校验 Cell+Core-UUID+registration epoch，不能只保护最后的数据库回写。数据库不能撤回已经开始的外部命令；失租后不得发起新命令，条件回写拒绝旧结果，并按通道/线路核查清理已知副作用，不承诺原子撤销在途 ESL/文件操作。
+- 新 Trunk 与新 Cell 的交叉状态补建共用 `scheduler_state` 行互斥，且 Provisioner 每轮对当前 Cell 执行 insert-or-get 修复缺失行，避免 READ COMMITTED 下双方互不可见造成永久漏行。
+- apply/health 回写以完整元组做条件更新，并同时验证 `adapter_cell` 当前注册；旧 writer 不得覆盖新实例状态。
+- `CellRegistrationError` 必须穿透所有周期任务包装并终止 Adapter，不能由 provisioning/health 的普通异常捕获吞掉。
+- 共享 `lock_routed(call_id)` 是唯一路由聚合锁入口：先按既有顺序锁 Task/Contact，再锁 Call 所属 Cell，然后依次锁 Tenant、Trunk、Grant、CellTrunkHealth、Call；与 Scheduler 预留保持同一顺序。全部使用 `populate_existing + FOR UPDATE`，健康行禁止仅按 Trunk 查询。
+
+#### Scheduler 联合选路
+
+- 预留事务仍使用同一 UOW/Session，锁序为 scheduler_state → App → Task/Contact → Cell → Tenant → Trunk → Grant → CellTrunkHealth → Call。
+- 候选读取所有 enabled 且心跳新鲜的 Cell，再读取其 Cell+Trunk 健康；禁止回退到全局健康行。
+- 候选排序综合健康、Cell 使用率、Grant 使用率和最早未服务时间，并使用稳定 ID 决胜。
+- 选中后使用 `populate_existing + FOR UPDATE` 复核 Cell 和所有路由状态，避免锁等待后的旧 identity-map。
+- 内部 selector 返回锁定的 Cell 与 `trunk_id`，在同一预留事务写入 Call；非默认 Cell ID 必须满足稳定标识；dispatch URL 仅允许 HTTP(S)、合法 DNS/IP 主机和可选端口，不接受 userinfo、query、fragment、空白或控制字符。
+- 父 Call failover 仍排除父 Trunk，不改变 route_attempt=2 的限制。
+
+#### Console 与 API 兼容
+
+- 不改变现有 Trunk API 字段。列表健康状态是各 Cell 的聚合投影，而不是任意一行。
+- Repository 保留与现存 Cell 当前 incarnation/epoch 匹配的完整 `(cell_id,trunk_id)` 行集合，孤儿和旧 writer 行不参与投影。可用性字段采用任一 enabled、心跳与观测新鲜的当前 Cell；apply 收敛采用任一当前 Cell 未 applied 即为 pending/failed；revision 不得任意取一行。
+- browse/count 使用健康 `EXISTS` 或先聚合后过滤，不按健康行重复 Trunk；total 始终按 Trunk 计数，游标仍按 Trunk code。
+- Trunk 启用要求至少一个 Cell 满足当前 revision、健康新鲜和 apply 完成；无可用 Cell 时仍拒绝启用。
+- 若同一请求同时修改 Gateway/password 并从任何非 enabled 状态（disabled 或 draining）转为 enabled，直接拒绝该组合，要求先在原状态完成新 revision 收敛；只有 revision 不变时才执行启用检查。
+
+#### 验收
+
+- SQLite：双 Cell 独立 applied/health/failover/recovery、配置变更全 Cell pending、Console 聚合、联合选路和锁内刷新。
+- 独立 MySQL：增量 DDL、双 Session 注册/心跳、联合预留和容量竞争。
+- 阶段二完成前不部署多 Cell；真实服务器继续保持单 Cell。
 
 ### 阶段 3：StatefulSet 与生命周期
 
@@ -245,7 +281,7 @@ drain 流程：标记 draining → 停止新 Call → 在途自然结束或按�
 ## 11. 当前状态
 
 - [x] 阶段 0：既有正确性修复和单副本 owner 基础。
-- [x] 阶段 1：默认 Cell 数据、Cell 作用域和单 Cell 兼容（实现、单元测试和 Codex diff 评审完成；独立 MySQL/PSTN 验收待执行）。
-- [ ] 阶段 2：Cell 级 Trunk 状态和多 Cell 选路。
+- [x] 阶段 1：默认 Cell 数据、Cell 作用域和单 Cell 兼容（实现、单元测试、7 项相关 MySQL 实库测试、真实 Open API/Adapter/Agent 外呼和 Codex 评审完成）。
+- [x] 阶段 2：Cell 级 Trunk 状态和多 Cell 选路（实现、549 项单元测试、27 项 MySQL 实库测试和 Codex 最终评审通过；既有 `_observer`、旧 Webhook/Credential 测试错误单列，不归属本阶段；未部署多 Cell）。
 - [ ] 阶段 3：StatefulSet 生命周期。
 - [ ] 阶段 4：双 Cell MySQL/K8s/PSTN 验收。

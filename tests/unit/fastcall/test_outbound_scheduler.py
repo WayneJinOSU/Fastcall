@@ -157,7 +157,8 @@ class SchedulerTests(unittest.TestCase):
             created_at=NOW, updated_at=NOW, created_by="test",
         ))
         self.uow.session.add(SipTrunkHealthModel(
-            trunk_id=f"trunk-{code}", inventory_present=True, health_state=health_state,
+            trunk_id=f"trunk-{code}", freeswitch_instance_id="fs-default",
+            registration_epoch=1, inventory_present=True, health_state=health_state,
             registration_state="reged", observed_at=NOW, last_success_at=NOW,
             last_failure_at=None, consecutive_failures=0, consecutive_successes=2,
             last_error_code=None, unhealthy_reason="none", recent_window_started_at=None,
@@ -284,7 +285,7 @@ class SchedulerTests(unittest.TestCase):
 
         asyncio.run(scenario())
 
-    def test_additional_enabled_cell_is_not_used_in_phase_one(self):
+    def test_additional_cell_without_current_health_is_not_used(self):
         self.uow.session.add(AdapterCellModel(
             id="cell-b", dispatch_url="http://adapter-b:8767", admin_status="enabled",
             max_concurrent_calls=50, adapter_boot_id="boot-b", registration_epoch=1,
@@ -311,11 +312,70 @@ class SchedulerTests(unittest.TestCase):
 
         call = self.uow.calls.reserve(
             "contact_1", "call-new", "origin-new", NOW, NOW,
-            trunk_selector=lambda task, contact: "trunk-zz-default",
+            trunk_selector=lambda task, contact: self.uow.routing.select_route_for_reservation(
+                task, contact, "+15550000001", NOW, call_id="call-new"
+            ),
         )
         self.assertIsNone(call)
         self.assertIsNone(self.uow.session.get(OutboundCallModel, "call-new"))
         self.assertEqual(self.uow.contacts.get("contact_1").status, "pending")
+
+    def test_locked_trunk_recheck_refreshes_previously_loaded_identity(self):
+        self.uow.session.get(SipTrunkModel, "trunk-zz-default")
+        with self.sessions() as other:
+            other.get(SipTrunkModel, "trunk-zz-default").admin_status = "disabled"
+            other.commit()
+
+        call = self.uow.calls.reserve(
+            "contact_1", "call-new", "origin-new", NOW, NOW,
+            trunk_selector=lambda task, contact: self.uow.routing.select_route_for_reservation(
+                task, contact, "+15550000001", NOW, call_id="call-new"
+            ),
+        )
+        self.assertIsNone(call)
+        self.assertIsNone(self.uow.session.get(OutboundCallModel, "call-new"))
+        self.assertEqual(self.uow.contacts.get("contact_1").status, "pending")
+
+    def test_cell_stale_seconds_controls_candidate_and_locked_recheck(self):
+        cell = self.uow.session.get(AdapterCellModel, "cell-default")
+        cell.last_heartbeat_at = NOW - datetime.timedelta(seconds=10)
+        self.uow.commit()
+        selector = lambda task, contact: self.uow.routing.select_route_for_reservation(
+            task, contact, "+15550000001", NOW, call_id="call-new",
+            cell_stale_seconds=5,
+        )
+        self.assertIsNone(self.uow.calls.reserve(
+            "contact_1", "call-new", "origin-new", NOW, NOW, trunk_selector=selector,
+        ))
+        selector = lambda task, contact: self.uow.routing.select_route_for_reservation(
+            task, contact, "+15550000001", NOW, call_id="call-new",
+            cell_stale_seconds=60,
+        )
+        call = self.uow.calls.reserve(
+            "contact_1", "call-new", "origin-new", NOW, NOW, trunk_selector=selector,
+        )
+        self.assertIsNotNone(call)
+        self.assertEqual(call.cell_id, "cell-default")
+
+    def test_invalid_cell_dispatch_url_is_not_routable(self):
+        for invalid_url in (
+            "http://", "http://adapter\t.example:8767", "http://adapter?",
+            "http://adapter#", "http://adapter\\evil.example",
+            "http://adapter|evil.example", "http://[v1.foo]",
+            "http://[v1.foo]:8767",
+        ):
+            with self.subTest(invalid_url=invalid_url):
+                self.uow.session.get(
+                    AdapterCellModel, "cell-default"
+                ).dispatch_url = invalid_url
+                self.uow.commit()
+                call = self.uow.calls.reserve(
+                    "contact_1", "call-new", "origin-new", NOW, NOW,
+                    trunk_selector=lambda task, contact: self.uow.routing.select_route_for_reservation(
+                        task, contact, "+15550000001", NOW, call_id="call-new"
+                    ),
+                )
+                self.assertIsNone(call)
 
     def test_stale_default_cell_leaves_contact_pending(self):
         cell = self.uow.session.get(AdapterCellModel, "cell-default")
@@ -329,6 +389,38 @@ class SchedulerTests(unittest.TestCase):
 
         asyncio.run(scenario())
 
+    def test_cell_selection_uses_health_from_the_same_cell(self):
+        self.uow.session.get(
+            SipTrunkHealthModel, ("cell-default", "trunk-zz-default")
+        ).health_state = "unhealthy"
+        self.uow.session.add(AdapterCellModel(
+            id="cell-b", dispatch_url="http://adapter-b:8767", admin_status="enabled",
+            max_concurrent_calls=50, adapter_boot_id="boot-b", registration_epoch=1,
+            freeswitch_instance_id="fs-b", last_heartbeat_at=NOW,
+            created_at=NOW, updated_at=NOW,
+        ))
+        self.uow.session.add(SipTrunkHealthModel(
+            cell_id="cell-b", trunk_id="trunk-zz-default",
+            freeswitch_instance_id="fs-b", registration_epoch=1,
+            inventory_present=True, health_state="healthy", registration_state="reged",
+            observed_at=NOW, last_success_at=NOW, last_failure_at=None,
+            consecutive_failures=0, consecutive_successes=2,
+            last_error_code=None, unhealthy_reason="none", recent_window_started_at=None,
+            recent_technical_failure_count=0, recent_distinct_failure_call_count=0,
+            recovering_probe_call_id=None, probe_lease_until=None,
+            apply_state="applied", applied_config_revision=1,
+            health_observed_config_revision=1,
+        ))
+        self.uow.commit()
+
+        async def scenario():
+            created = await self._scheduler(FakeDispatcher()).scan_once()
+            call = self.uow.calls.get(created[0])
+            self.assertEqual(call.cell_id, "cell-b")
+            self.assertEqual(call.freeswitch_instance_id, "fs-b")
+
+        asyncio.run(scenario())
+
     def test_recovering_route_reserves_single_probe_lease(self):
         self._disable_default_route()
         self._add_route("recovering", health_state="recovering")
@@ -336,7 +428,7 @@ class SchedulerTests(unittest.TestCase):
         async def scenario():
             created = await self._scheduler(FakeDispatcher()).scan_once()
             self.assertEqual(len(created), 1)
-            health = self.uow.session.get(SipTrunkHealthModel, "trunk-recovering")
+            health = self.uow.session.get(SipTrunkHealthModel, ("cell-default", "trunk-recovering"))
             self.assertEqual(health.recovering_probe_call_id, created[0])
             self.assertEqual(health.probe_lease_until, NOW + datetime.timedelta(seconds=60))
 
@@ -403,7 +495,7 @@ class SchedulerTests(unittest.TestCase):
             dial_phase="dial_requested", dial_requested_at=NOW, state_version=1,
             created_at=NOW,
         ))
-        health = self.uow.session.get(SipTrunkHealthModel, "trunk-recovering")
+        health = self.uow.session.get(SipTrunkHealthModel, ("cell-default", "trunk-recovering"))
         health.recovering_probe_call_id = "unknown-probe"
         health.probe_lease_until = NOW - datetime.timedelta(seconds=1)
         self.uow.commit()
@@ -483,7 +575,7 @@ class SchedulerTests(unittest.TestCase):
     def test_auto_route_rejects_stale_unhealthy_and_draining_candidates(self):
         self._disable_default_route()
         self._add_route("stale")
-        self.uow.session.get(SipTrunkHealthModel, "trunk-stale").observed_at = (
+        self.uow.session.get(SipTrunkHealthModel, ("cell-default", "trunk-stale")).observed_at = (
             NOW - datetime.timedelta(seconds=31)
         )
         self._add_route("unhealthy", health_state="unhealthy")

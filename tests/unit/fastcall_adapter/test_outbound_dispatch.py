@@ -404,7 +404,7 @@ class DispatchTests(unittest.TestCase):
 
     def test_routed_dispatch_releases_stale_route_without_business_retry(self):
         self._enable_route()
-        self.uow.session.get(SipTrunkHealthModel, "route-1").observed_at = (
+        self.uow.session.get(SipTrunkHealthModel, ("cell-default", "route-1")).observed_at = (
             NOW - datetime.timedelta(seconds=31)
         )
         self.uow.commit()
@@ -422,7 +422,7 @@ class DispatchTests(unittest.TestCase):
 
     def test_recovery_answer_marks_probe_healthy_and_releases_lease(self):
         self._enable_route()
-        health = self.uow.session.get(SipTrunkHealthModel, "route-1")
+        health = self.uow.session.get(SipTrunkHealthModel, ("cell-default", "route-1"))
         health.health_state = "recovering"
         health.unhealthy_reason = "dial_technical"
         health.recovering_probe_call_id = "call_1"
@@ -481,7 +481,7 @@ class DispatchTests(unittest.TestCase):
         service.handle(**common, event_type="CHANNEL_HANGUP_COMPLETE", event_sequence=1)
         call = self.uow.calls.get("call_1")
         contact = self.uow.contacts.get("contact_1")
-        health = self.uow.session.get(SipTrunkHealthModel, "route-1")
+        health = self.uow.session.get(SipTrunkHealthModel, ("cell-default", "route-1"))
         self.assertEqual(call.status, "dialing")
         self.assertEqual(call.raw_hangup_cause, "SERVICE_UNAVAILABLE")
         self.assertEqual(call.raw_sip_status, "503")
@@ -521,7 +521,7 @@ class DispatchTests(unittest.TestCase):
         )
         call = self.uow.calls.get("call_1")
         contact = self.uow.contacts.get("contact_1")
-        health = self.uow.session.get(SipTrunkHealthModel, "route-1")
+        health = self.uow.session.get(SipTrunkHealthModel, ("cell-default", "route-1"))
         self.assertEqual(call.raw_hangup_cause, "SERVICE_UNAVAILABLE")
         self.assertEqual(call.raw_sip_status, "503")
         self.assertEqual(contact.status, "pending_failover")
@@ -1141,7 +1141,7 @@ class DispatchTests(unittest.TestCase):
             event_type="CHANNEL_DESTROY", event_sequence=92,
             raw_hangup_cause="GATEWAY_DOWN", raw_sip_status="503",
         )
-        health = self.uow.session.get(SipTrunkHealthModel, "route-1")
+        health = self.uow.session.get(SipTrunkHealthModel, ("cell-default", "route-1"))
         self.assertEqual(health.health_state, "unhealthy")
         self.assertEqual(health.unhealthy_reason, "dial_technical")
         self.assertEqual(self.uow.contacts.get("contact_1").status, "failed")

@@ -99,12 +99,12 @@ Adapter 使用 `fastcall_adapter.api.app.create_app()`，不 import 控制面应
 - originate 失败、超时或进程崩溃不自动补发。
 - 无通道不能单独证明未拨号；进入 checking/unknown 核查。
 
-### 4.3 默认 Cell、owner 与事件基础（2026-12-11）
+### 4.3 Cell、owner 与事件基础（2026-12-11）
 
-- 当前阶段只允许 `FASTCALL_CELL_ID=cell-default`，不是多 Cell 可用声明。Adapter 启动读取 FreeSWITCH Core-UUID，注册 `adapter_cell` 的 dispatch 地址、容量、registration epoch 和 incarnation，并按独立周期任务心跳；registration 失租或 incarnation 改变会终止进程以便重建。incarnation 改变时，注册后以不带 Cell 行锁的独立事务将旧实例的已授权活动 Call 按 `FREESWITCH_RESTARTED` 收口且不自动重试/failover，同时吸收遗留 `observed` 事件；originate 前后均复核注册和 Core-UUID，命令发出后失租会尽力停止通道并进入 checking，尚未发出时以 `ADAPTER_CELL_LOST` 失败且不伪装成结果未知。
+- `FASTCALL_CELL_ID` 使用稳定小写标识，每个 Cell 仍只有一个 FreeSWITCH 和一个 Adapter；K8s 多 Cell 部署属于后续阶段。Adapter 启动读取 FreeSWITCH Core-UUID，注册 `adapter_cell` 的合法 dispatch 地址、容量、registration epoch 和 incarnation，并按独立周期任务心跳；registration 失租或 incarnation 改变会终止进程以便重建。incarnation 改变时，注册后以不带 Cell 行锁的独立事务将旧实例的已授权活动 Call 按 `FREESWITCH_RESTARTED` 收口且不自动重试/failover，同时吸收遗留 `observed` 事件；originate 前后均复核注册和 Core-UUID，命令发出后失租会尽力停止通道并进入 checking，尚未发出时以 `ADAPTER_CELL_LOST` 失败且不伪装成结果未知。
 - 新 Call 持久化 `cell_id/freeswitch_instance_id`。dispatch、hangup、review 和持久化挂断均按 Cell 路由或过滤；错误 Cell/incarnation 在状态写入和 ESL 副作用前返回 `409 CALL_CELL_MISMATCH`。
 - 初始授权写 `adapter_owner_epoch=1`、owner lease 和 originate deadline；ESL originate 前复核 Cell+incarnation+boot+epoch+lease。续租只更新 lease，不增加业务 `state_version`；adopt/takeover/renew、恢复扫描和事件泵均限制在当前 Cell/incarnation。
-- FreeSWITCH 原始事件先写 `observed`，当前 owner 应用后在同一事务标 `processed`；非 owner 只保留事实。应用失败保留 `observed` 并由不超过 1 秒的 owner 事件泵重试，最多 10 次后进入 `dead` 并告警；通用 EventWorker 不领取这些状态。Cell 级 Trunk 状态、多 Cell 选路和 StatefulSet 生命周期按 `docs/adapter-multi-node-refactor-plan.md` 后续实施。
+- FreeSWITCH 原始事件先写 `observed`，当前 owner 应用后在同一事务标 `processed`；非 owner 只保留事实。应用失败保留 `observed` 并由不超过 1 秒的 owner 事件泵重试，最多 10 次后进入 `dead` 并告警；通用 EventWorker 不领取这些状态。Cell 级 Trunk 状态和多 Cell 选路已实现并通过本地测试；StatefulSet 生命周期与双 Cell 真实 PSTN 验收按 `docs/adapter-multi-node-refactor-plan.md` 后续实施。
 
 ## 5. Agent Session 与媒体
 
@@ -155,7 +155,7 @@ review 在 Adapter 中完成 gateway 检查、必要挂断、结果修订、事�
 - SIP 是唯一电话能力，`FASTCALL_SIP_ENABLED=false` 会拒绝启动。`APP_ENV=prod` 强制 `FREESWITCH_DIAL_MODE=gateway`。线路由 Console 登记入 DB，**DB 选路为唯一模式**（auto_routing 开关与 legacy 互斥分支已删除）；旧 `FREESWITCH_SIP_*`、`FASTCALL_SIP_INVENTORY_JSON`、`FASTCALL_SIP_CREDENTIALS_JSON` 不再使用。
 - 生产 originate 始终使用 Call 固定 Trunk 对应的 `sofia/gateway/{gateway}/{callee}`，不执行 registration lookup，也不接受 user/loopback；授权前失败只释放事实，由 Scheduler 决定是否重选。非生产保留已注册 App 和显式 user 测试路由。
 - 后台健康观测使用独立 ESL 连接，整体 ESL/模块故障不逐线计数。技术故障按 Call 去重，满足熔断条件后停止新授权；recovering 只允许 Scheduler CAS 占用一个探针，unknown 或过期 lease 不得促成重复放号。
-- **TrunkProvisioner（单写者，2026-12 起）**：`main.py` 每 5 秒扫描 `apply_state != applied` 或 `applied_config_revision != config_revision` 的线路；读取 `sip_trunk_secret` 解密（AAD）→ 渲染唯一 gateway XML 模板 → 临时文件 fsync + 原子 rename 到共享卷 `gateway-config`（0640，chown 到目录属主，Adapter root 写入但 FreeSWITCH 降权用户可读）→ 已存在则 `killgw` → `rescan`（返回 `Reload XML [Success]\n+OK scan complete`，按包含 +OK 判定）→ `sofia status gateway` 验证 → 回写 applied。解密/渲染失败不删除旧文件，失败仅记 `apply_state=failed` + 脱敏错误码；Adapter 重启后自动收敛。Fastcall API 不写配置卷、不执行 ESL。
+- **TrunkProvisioner（每 Cell 单写者，2026-12 起）**：`main.py` 每 5 秒补建当前 Cell 缺失的健康行，再扫描 `apply_state != applied` 或 `applied_config_revision != config_revision` 的线路；读取 `sip_trunk_secret` 解密（AAD）→ 渲染唯一 gateway XML 模板 → 临时文件 fsync + 原子 rename 到本 Cell 配置卷（0640，chown 到目录属主，Adapter root 写入但 FreeSWITCH 降权用户可读）→ 已存在则 `killgw` → `rescan`（返回 `Reload XML [Success]\n+OK scan complete`，按包含 +OK 判定）→ `sofia status gateway` 验证 → 回写 applied。新文件写入、每个 ESL 命令和回写前均复核 Cell+incarnation+epoch；apply 使用含当前 `adapter_cell` 注册条件的 UPDATE，旧 writer 不能覆盖新注册的 pending。解密/渲染失败不删除旧文件，失败仅记 `apply_state=failed` + 脱敏错误码；Adapter 重启后自动收敛。Fastcall API 不写配置卷、不执行 ESL。
 - FreeSWITCH entrypoint 不再渲染或清空 Gateway，**零网关可冷启动**；新增/修改线路无需重启任何容器。
 - Fast-Call 控制面只校验自身 SIP 能力，不读取 gateway/host 或 dial mode。
 - readiness 检查共同依赖和 SIP。拨号授权额外要求 `apply_state=applied` 且双 revision 匹配（`ROUTE_CONFIG_STALE`），注册型 gateway 必须处于 `REGED`，IP-auth gateway 验证配置存在；SIP 故障返回 `SIP_UNAVAILABLE`，不得返回成功语义的 `not_authorized`。遗留 Mock origin 返回 `MOCK_CALL_DISABLED`，不发起拨号。

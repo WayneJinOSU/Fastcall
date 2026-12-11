@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 
 from fastcall_adapter.api.app import create_app
 from fastcall_adapter.application.call_checks import CallCheckUseCase
-from fastcall_adapter.application.cells import CellRegistrationService
+from fastcall_adapter.application.cells import CellRegistrationError, CellRegistrationService
 from fastcall_adapter.application.dispatch import DispatchService
 from fastcall_adapter.application.hangup import ReconcileHangupsUseCase
 from fastcall_adapter.application.media import AdapterMediaRuntime
@@ -114,10 +114,13 @@ async def run_adapter():
         cell_id=settings.cell_id,
         freeswitch_instance_id=cell_registration.freeswitch_instance_id,
     )
-    trunk_health = TrunkHealthService(uow_factory, gateway)
+    trunk_health = TrunkHealthService(
+        uow_factory, gateway, cell_registration=cell_registration
+    )
     provisioner = TrunkProvisioner(
         uow_factory, gateway, codec,
         os.getenv("FASTCALL_GATEWAY_CONFIG_DIR", "/run/fastcall-gateways"),
+        cell_registration=cell_registration,
     )
     app = create_app(
         settings=settings, database=database, secret_codec=codec, phone_hmac=hmac_keys,
@@ -229,6 +232,8 @@ async def run_adapter():
         while True:
             try:
                 await trunk_health.run_once()
+            except CellRegistrationError:
+                raise
             except Exception as error:
                 logger.warning(
                     "Trunk health observation iteration failed: %s", type(error).__name__
@@ -239,6 +244,8 @@ async def run_adapter():
         while True:
             try:
                 await provisioner.run_once()
+            except CellRegistrationError:
+                raise
             except Exception as error:
                 logger.warning(
                     "Trunk provisioning iteration failed: %s", type(error).__name__

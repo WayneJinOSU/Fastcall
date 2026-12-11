@@ -3,12 +3,13 @@ import asyncio
 import os
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from fastcall_adapter.application.cells import CellRegistrationError
 from fastcall_adapter.application.trunk_health import TrunkHealthService
 from fastcall_adapter.infrastructure.uow import SqlAlchemyAdapterUnitOfWork
 from fastcall_core.infrastructure.orm import Base
@@ -21,12 +22,14 @@ NOW = datetime.datetime(2026, 1, 1, 10, 0, 0)
 class FakeGateway:
     def __init__(self):
         self.overall_error = None
+        self.probes = []
 
     async def check_telephony_capability(self):
         if self.overall_error:
             raise self.overall_error
 
     async def probe_gateway(self, code, register=True):
+        self.probes.append(code)
         if code == "missing-error":
             raise RuntimeError("gateway failed")
         return {"registration_state": "reged" if register else "not_applicable"}
@@ -63,8 +66,8 @@ class TrunkHealthTests(unittest.IsolatedAsyncioTestCase):
             await service.run_once()
         with self.sessions() as session:
             from fastcall_core.infrastructure.routing_orm import SipTrunkHealthModel
-            healthy = session.get(SipTrunkHealthModel, "trunk-healthy")
-            failed = session.get(SipTrunkHealthModel, "trunk-missing-error")
+            healthy = session.get(SipTrunkHealthModel, ("cell-default", "trunk-healthy"))
+            failed = session.get(SipTrunkHealthModel, ("cell-default", "trunk-missing-error"))
             self.assertEqual(healthy.health_state, "healthy")
             self.assertEqual(failed.health_state, "unhealthy")
             observed_at = healthy.observed_at
@@ -72,7 +75,23 @@ class TrunkHealthTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await service.run_once()
         with self.sessions() as session:
-            self.assertEqual(session.get(SipTrunkHealthModel, "trunk-healthy").observed_at, observed_at)
+            self.assertEqual(session.get(SipTrunkHealthModel, ("cell-default", "trunk-healthy")).observed_at, observed_at)
+    async def test_lost_registration_stops_before_the_next_gateway_probe(self):
+        gateway = FakeGateway()
+        registration = SimpleNamespace(
+            cell_id="cell-default", freeswitch_instance_id="fs-a", registration_epoch=1,
+            assert_current=AsyncMock(side_effect=[
+                None, None, None, CellRegistrationError("stale"),
+            ]),
+        )
+        service = TrunkHealthService(
+            lambda: SqlAlchemyAdapterUnitOfWork(self.sessions()), gateway,
+            clock=lambda: NOW, cell_registration=registration,
+        )
+        with self.assertRaises(CellRegistrationError):
+            await service.run_once()
+        self.assertEqual(gateway.probes, ["healthy"])
+
     def test_two_distinct_calls_open_circuit_without_losing_dial_reason(self):
         from fastcall_adapter.application.trunk_health import record_dial_technical_failure
         from fastcall_core.infrastructure.routing_orm import SipTrunkHealthModel
@@ -84,13 +103,16 @@ class TrunkHealthTests(unittest.IsolatedAsyncioTestCase):
         for call_id in ("call-1", "call-2"):
             uow = SqlAlchemyAdapterUnitOfWork(self.sessions())
             record_dial_technical_failure(
-                uow, SimpleNamespace(id=call_id, trunk_id="trunk-healthy"),
+                uow, SimpleNamespace(
+                    id=call_id, trunk_id="trunk-healthy",
+                    cell_id="cell-default", freeswitch_instance_id=None,
+                ),
                 "SERVICE_UNAVAILABLE", NOW,
             )
             uow.commit()
             uow.close()
         with self.sessions() as session:
-            health = session.get(SipTrunkHealthModel, "trunk-healthy")
+            health = session.get(SipTrunkHealthModel, ("cell-default", "trunk-healthy"))
             self.assertEqual(health.health_state, "unhealthy")
             self.assertEqual(health.unhealthy_reason, "dial_technical")
             self.assertEqual(health.recent_distinct_failure_call_count, 2)
@@ -107,7 +129,7 @@ class TrunkHealthTests(unittest.IsolatedAsyncioTestCase):
             asyncio.run(service.run_once())
         with self.sessions() as session:
             self.assertEqual(
-                session.get(SipTrunkHealthModel, "trunk-healthy").unhealthy_reason,
+                session.get(SipTrunkHealthModel, ("cell-default", "trunk-healthy")).unhealthy_reason,
                 "dial_technical",
             )
 

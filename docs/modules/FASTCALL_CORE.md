@@ -110,7 +110,7 @@ src/fastcall_core/
 
 ### 锁顺序
 
-共享路由/终态链路按 `scheduler_state → App → Task → Contact → Tenant → Trunk → Grant → Health → Call` 获取行锁。`lock_routed` 在 Contact 后、Trunk 前锁 Tenant；取消流程不得提前锁 Call，再进入终态用例反向锁 Contact。FastCall/Adapter 的 MySQL 明确使用 `READ COMMITTED`，使等待 `scheduler_state` 后的配额聚合读取最新提交；聚合只读且不加行锁，避免与事件链形成 ABBA。后续修改必须保持该顺序，不得在网络调用期间扩大事务范围。
+共享路由/终态链路按 `scheduler_state → App → Task → Contact → Cell → Tenant → Trunk → Grant → CellTrunkHealth → Call` 获取行锁。`lock_routed` 在 Contact 后先锁 Call 所属 Cell，再依次锁 Tenant 和其余路由聚合；Cell 注册与新 Trunk 的交叉状态补建也先锁 `scheduler_state`。取消流程不得提前锁 Call，再进入终态用例反向锁 Contact。FastCall/Adapter 的 MySQL 明确使用 `READ COMMITTED`，使等待 `scheduler_state` 后的配额聚合读取最新提交；聚合只读且不加行锁，避免与事件链形成 ABBA。后续修改必须保持该顺序，不得在网络调用期间扩大事务范围。
 
 MySQL `1213/1205` 仅由 `run_with_lock_retry` 包裹纯数据库预留、恢复和授权段：每次 rollback/close 后新建 UOW，最多 3 次并带短退避与随机抖动。不得把 HTTP dispatch、ESL originate、媒体或其他外部副作用纳入重试边界。
 
@@ -236,8 +236,8 @@ reserved → dialing → ringing → answered → talking
 | 表 | 职责与关键约束 |
 |---|---|
 | `organization`、`tenant`、membership | 固定 default 归属、账号与 Organization/Tenant 角色关系 |
-| `adapter_cell` | Cell 固定 dispatch 地址、启停、容量、注册代际、当前 Adapter boot 和 FreeSWITCH incarnation；第一阶段仅 `cell-default` |
-| `sip_trunk`、`sip_trunk_secret`、`tenant_trunk_grant`、`sip_trunk_health` | 公司级线路（含接入参数与 config_revision）、加密密码、Tenant 保障额度、健康/熔断/恢复探测与 apply 状态；多 Cell 维度拆分属于后续阶段 |
+| `adapter_cell` | Cell 固定 dispatch 地址、启停、容量、注册代际、当前 Adapter boot 和 FreeSWITCH incarnation |
+| `sip_trunk`、`sip_trunk_secret`、`tenant_trunk_grant`、`sip_trunk_health` | 公司级线路（含接入参数与 config_revision）、加密密码、Tenant 保障额度、按 `(cell_id,trunk_id)` 隔离的健康/熔断/恢复探测与 apply 状态；健康行同时绑定 Cell 当前 incarnation/registration epoch，并分别外键引用 Cell 和 Trunk |
 | `robot_app` | 稳定应用归属、启停、草稿，以及可选共享并发/CPM、pacing 和独立 quota_version；额度不进入发布版本 |
 | `outbound_task` | 不可变归属、固定 Robot 版本、时区、窗口、`quota_mode=task/app`、历史 Task 容量/速率、状态/结果版本；app 模式旧额度字段为 NULL；回调字段已移除 |
 | `task_contact` | 加密号码/变量、HMAC、重试、活动 Call、最终结果；同任务客户 ID、号码和导入序号唯一 |

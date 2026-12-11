@@ -3,11 +3,13 @@ import os
 from pathlib import Path
 from xml.sax.saxutils import escape as xml_escape
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from fastcall_core.application.dto import utcnow
 from fastcall_core.domain.errors import RobotConfigError
+from fastcall_adapter.application.cells import CellRegistrationError
 from fastcall_core.infrastructure.routing_orm import (
+    AdapterCellModel,
     SipTrunkHealthModel,
     SipTrunkModel,
     SipTrunkSecretModel,
@@ -46,20 +48,34 @@ def render_gateway_xml(trunk, password=None):
 
 
 class TrunkProvisioner:
-    def __init__(self, uow_factory, gateway, secret_codec, config_dir, clock=utcnow):
+    def __init__(
+        self, uow_factory, gateway, secret_codec, config_dir, clock=utcnow,
+        cell_registration=None,
+    ):
         self.uow_factory = uow_factory
         self.gateway = gateway
         self.secret_codec = secret_codec
         self.config_dir = Path(config_dir)
         self.clock = clock
+        self.cell_registration = cell_registration
 
     async def run_once(self):
+        if self.cell_registration is not None:
+            await self.cell_registration.assert_current()
         uow = self.uow_factory()
         try:
+            cell_id = self.cell_registration.cell_id if self.cell_registration else "cell-default"
+            if self.cell_registration is not None and not uow.cells.ensure_trunk_states(
+                cell_id,
+                self.cell_registration.freeswitch_instance_id,
+                self.cell_registration.registration_epoch,
+            ):
+                raise CellRegistrationError("Adapter Cell registration ownership was lost")
+            uow.commit()
             rows = uow.session.execute(
                 select(SipTrunkModel, SipTrunkHealthModel).join(
                     SipTrunkHealthModel, SipTrunkHealthModel.trunk_id == SipTrunkModel.id
-                )
+                ).where(SipTrunkHealthModel.cell_id == cell_id)
             ).all()
             pending = [
                 trunk for trunk, health in rows
@@ -75,19 +91,28 @@ class TrunkProvisioner:
         try:
             password = self._password(trunk)
             content = render_gateway_xml(trunk, password)
+            if self.cell_registration is not None:
+                await self.cell_registration.assert_current()
             existed = self._write(trunk.code, content)
-            if existed:
+            if existed and self.cell_registration is not None:
+                await self.cell_registration.assert_current()
                 await self.gateway.kill_gateway(trunk.code)
+            if self.cell_registration is not None:
+                await self.cell_registration.assert_current()
             await self.gateway.rescan_external()
+            if self.cell_registration is not None:
+                await self.cell_registration.assert_current()
             await self.gateway.probe_gateway(trunk.code, sip_register=False)
+        except CellRegistrationError:
+            raise
         except Exception as error:
             code = getattr(error, "code", None) or {
                 OSError: "CONFIG_WRITE_FAILED",
             }.get(type(error), "ESL_APPLY_FAILED")
             logger.warning("Trunk %s apply failed: %s", trunk.code, type(error).__name__)
-            self._record(trunk, applied=False, error_code=code)
+            await self._record(trunk, applied=False, error_code=code)
         else:
-            self._record(trunk, applied=True, error_code=None)
+            await self._record(trunk, applied=True, error_code=None)
 
     def _password(self, trunk):
         uow = self.uow_factory()
@@ -124,23 +149,55 @@ class TrunkProvisioner:
         os.replace(temporary, path)
         return existed
 
-    def _record(self, trunk, applied, error_code):
+    async def _record(self, trunk, applied, error_code):
         now = self.clock()
+        if self.cell_registration is not None:
+            await self.cell_registration.assert_current()
         uow = self.uow_factory()
         try:
-            health = uow.session.get(SipTrunkHealthModel, trunk.id)
-            if health is None:
+            cell_id = self.cell_registration.cell_id if self.cell_registration else "cell-default"
+            conditions = [
+                SipTrunkHealthModel.cell_id == cell_id,
+                SipTrunkHealthModel.trunk_id == trunk.id,
+            ]
+            if self.cell_registration is not None:
+                conditions.extend([
+                    SipTrunkHealthModel.freeswitch_instance_id
+                    == self.cell_registration.freeswitch_instance_id,
+                    SipTrunkHealthModel.registration_epoch
+                    == self.cell_registration.registration_epoch,
+                    select(AdapterCellModel.id).where(
+                        AdapterCellModel.id == cell_id,
+                        AdapterCellModel.adapter_boot_id
+                        == self.cell_registration.adapter_boot_id,
+                        AdapterCellModel.freeswitch_instance_id
+                        == self.cell_registration.freeswitch_instance_id,
+                        AdapterCellModel.registration_epoch
+                        == self.cell_registration.registration_epoch,
+                    ).exists(),
+                ])
+            values = (
+                {
+                    "apply_state": "applied",
+                    "applied_config_revision": trunk.config_revision,
+                    "apply_error": None,
+                    "apply_failed_at": None,
+                    "inventory_present": True,
+                }
+                if applied else {
+                    "apply_state": "failed",
+                    "apply_error": error_code,
+                    "apply_failed_at": now,
+                }
+            )
+            result = uow.session.execute(
+                update(SipTrunkHealthModel).where(*conditions).values(**values)
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount == 0:
+                if self.cell_registration is not None:
+                    raise CellRegistrationError("Trunk apply result belongs to a stale Cell writer")
                 return
-            if applied:
-                health.apply_state = "applied"
-                health.applied_config_revision = trunk.config_revision
-                health.apply_error = None
-                health.apply_failed_at = None
-                health.inventory_present = True
-            else:
-                health.apply_state = "failed"
-                health.apply_error = error_code
-                health.apply_failed_at = now
             uow.commit()
         except Exception:
             uow.rollback()

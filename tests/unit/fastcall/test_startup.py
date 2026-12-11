@@ -171,7 +171,7 @@ class SchemaStartupTests(unittest.TestCase):
             "organization_id", "tenant_id", "trunk_id", "failover_from_call_id",
             "route_attempt_no", "failover_reason", "raw_sip_status",
             "adapter_owner_epoch", "adapter_owner_lease_until", "originate_deadline_at",
-            "cell_id", "freeswitch_instance_id",
+            "cell_id", "freeswitch_instance_id", "registration_epoch",
             "pending_failover_from_call_id", "business_result", "active_user_id",
             "token_ciphertext", "token_key_version", "token_suffix", "active_main_tenant_id",
             "email", "password_hash", "display_name", "role", "status", "auth_version", "id", "created_at", "updated_at",

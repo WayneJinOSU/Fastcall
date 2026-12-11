@@ -1,7 +1,9 @@
 import os
+import re
 from dataclasses import dataclass
 
 from fastcall_core.domain.calls import DEFAULT_CELL_ID
+from fastcall_core.domain.cells import is_valid_cell_dispatch_url
 
 
 SUPPORTED_ENVIRONMENTS = {"dev", "test", "prod"}
@@ -86,10 +88,10 @@ class Settings:
             raise RuntimeError("FREESWITCH_ECHO_CANCEL_TAIL_SAMPLES must be non-negative")
         if self.app_env == "prod" and self.freeswitch_dial_mode != "gateway":
             raise RuntimeError("FREESWITCH_DIAL_MODE must be gateway when APP_ENV=prod")
-        if self.cell_id != DEFAULT_CELL_ID:
-            raise RuntimeError("Only FASTCALL_CELL_ID=cell-default is supported in Cell phase 1")
-        if not self.cell_dispatch_url.startswith(("http://", "https://")):
-            raise RuntimeError("FASTCALL_CELL_DISPATCH_URL must be an HTTP URL")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", self.cell_id):
+            raise RuntimeError("FASTCALL_CELL_ID must be a stable lowercase Cell identifier")
+        if not is_valid_cell_dispatch_url(self.cell_dispatch_url):
+            raise RuntimeError("FASTCALL_CELL_DISPATCH_URL must be a valid HTTP URL")
         if self.cell_max_concurrent <= 0 or self.cell_heartbeat_seconds <= 0:
             raise RuntimeError("Cell capacity and heartbeat interval must be positive")
 

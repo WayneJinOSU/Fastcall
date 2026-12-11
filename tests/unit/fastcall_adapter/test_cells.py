@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from unittest.mock import AsyncMock
 
 from sqlalchemy import create_engine
@@ -8,7 +9,7 @@ from fastcall_adapter.application.cells import CellRegistrationService
 from fastcall_adapter.infrastructure.uow import SqlAlchemyAdapterUnitOfWork
 from fastcall_adapter.settings import Settings
 from fastcall_core.infrastructure.orm import Base
-from fastcall_core.infrastructure.routing_orm import AdapterCellModel
+from fastcall_core.infrastructure.routing_orm import AdapterCellModel, SipTrunkHealthModel, SipTrunkModel
 from fastcall_core.infrastructure.outbound_orm import CallEventModel, OutboundCallModel
 from fastcall.infrastructure.unit_of_work import SqlAlchemyUnitOfWork
 from tests.unit.fastcall.test_outbound_repositories import NOW, contact_record, task_record
@@ -122,6 +123,54 @@ class CellRegistrationTests(unittest.IsolatedAsyncioTestCase):
         )
         verify.close()
 
+    async def test_first_registration_activates_only_the_migration_placeholder(self):
+        uow = SqlAlchemyAdapterUnitOfWork(self.sessions())
+        uow.session.add(AdapterCellModel(
+            id="cell-default", dispatch_url="http://127.0.0.1:8767", admin_status="disabled",
+            max_concurrent_calls=0, adapter_boot_id=None, registration_epoch=0,
+            freeswitch_instance_id=None, last_heartbeat_at=None,
+            created_at=NOW, updated_at=NOW,
+        ))
+        uow.commit()
+        uow.close()
+        gateway = AsyncMock()
+        gateway.instance_id.return_value = "fs-a"
+        await self.service(gateway, "boot-a").initialize()
+        self.assertEqual(self.cell().admin_status, "enabled")
+        self.assertEqual(self.cell().registration_epoch, 1)
+
+    async def test_registration_creates_and_resets_cell_trunk_state(self):
+        uow = SqlAlchemyAdapterUnitOfWork(self.sessions())
+        uow.session.add(SipTrunkModel(
+            id="trunk-1", organization_id="org_default", code="trunk-a",
+            display_name="A", provider="test", destination_prefix="1",
+            admin_status="enabled", max_concurrent_calls=10, calls_per_minute=60,
+            state_version=1, created_at=NOW, updated_at=NOW,
+        ))
+        uow.commit()
+        gateway = AsyncMock()
+        gateway.instance_id.return_value = "fs-a"
+        first = self.service(gateway, "boot-a")
+        await first.initialize()
+        state = uow.session.get(SipTrunkHealthModel, ("cell-default", "trunk-1"))
+        state.apply_state = "applied"
+        state.health_state = "healthy"
+        state.observed_at = NOW
+        uow.commit()
+        uow.close()
+
+        gateway.instance_id.return_value = "fs-b"
+        second = self.service(gateway, "boot-b")
+        await second.initialize()
+        verify = SqlAlchemyAdapterUnitOfWork(self.sessions())
+        state = verify.session.get(SipTrunkHealthModel, ("cell-default", "trunk-1"))
+        self.assertEqual(state.freeswitch_instance_id, "fs-b")
+        self.assertEqual(state.registration_epoch, 2)
+        self.assertEqual(state.apply_state, "pending")
+        self.assertEqual(state.health_state, "unknown")
+        self.assertIsNone(state.observed_at)
+        verify.close()
+
     async def test_registration_lock_refreshes_existing_identity(self):
         uow = SqlAlchemyAdapterUnitOfWork(self.sessions())
         uow.cells.register(
@@ -140,11 +189,33 @@ class CellRegistrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(epoch, 6)
         uow.close()
 
-    async def test_phase_one_rejects_non_default_cell(self):
+    async def test_cell_identifier_is_stable_and_validated(self):
         settings = Settings(
             "test", "mysql+pymysql://unused:unused@localhost/unused",
             admin_token="admin", adapter_token="adapter", agent_token="agent",
             media_token="media", cell_id="cell-b",
         )
-        with self.assertRaisesRegex(RuntimeError, "cell-default"):
-            settings.validate()
+        settings.validate()
+        invalid = Settings(
+            "test", "mysql+pymysql://unused:unused@localhost/unused",
+            admin_token="admin", adapter_token="adapter", agent_token="agent",
+            media_token="media", cell_id="Cell Invalid",
+        )
+        with self.assertRaisesRegex(RuntimeError, "stable lowercase"):
+            invalid.validate()
+        invalid_url = Settings(
+            "test", "mysql+pymysql://unused:unused@localhost/unused",
+            admin_token="admin", adapter_token="adapter", agent_token="agent",
+            media_token="media", cell_dispatch_url="http://",
+        )
+        with self.assertRaisesRegex(RuntimeError, "valid HTTP URL"):
+            invalid_url.validate()
+        for value in (
+            "http://adapter\t.example:8767", "http://adapter?", "http://adapter#",
+            "http://adapter\\evil.example", "http://adapter|evil.example",
+            "http://[v1.foo]", "http://[v1.foo]:8767",
+        ):
+            with self.subTest(value=value):
+                invalid_control = replace(invalid_url, cell_dispatch_url=value)
+                with self.assertRaisesRegex(RuntimeError, "valid HTTP URL"):
+                    invalid_control.validate()

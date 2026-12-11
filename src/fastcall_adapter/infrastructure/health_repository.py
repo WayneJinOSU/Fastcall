@@ -12,11 +12,12 @@ class SqlAlchemyTrunkHealthRepository:
             select(SipTrunkModel).order_by(SipTrunkModel.code)
         ).scalars().all()
 
-    def get_for_update(self, trunk_id):
+    def get_for_update(self, trunk_id, cell_id="cell-default"):
         return self.session.execute(
             select(SipTrunkHealthModel).where(
+                SipTrunkHealthModel.cell_id == cell_id,
                 SipTrunkHealthModel.trunk_id == trunk_id,
-            ).with_for_update()
+            ).with_for_update().execution_options(populate_existing=True)
         ).scalar_one_or_none()
 
     def add(self, model):

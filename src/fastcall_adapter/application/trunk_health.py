@@ -2,15 +2,19 @@ import datetime
 
 from fastcall_core.application.dto import utcnow
 from fastcall_core.infrastructure.routing_orm import SipTrunkHealthModel
+from fastcall_adapter.application.cells import CellRegistrationError
 
 
 class TrunkHealthService:
-    def __init__(self, uow_factory, gateway, clock=utcnow):
+    def __init__(self, uow_factory, gateway, clock=utcnow, cell_registration=None):
         self.uow_factory = uow_factory
         self.gateway = gateway
         self.clock = clock
+        self.cell_registration = cell_registration
 
     async def run_once(self):
+        if self.cell_registration is not None:
+            await self.cell_registration.assert_current()
         await self.gateway.check_telephony_capability()
         uow = self.uow_factory()
         try:
@@ -18,28 +22,41 @@ class TrunkHealthService:
         finally:
             uow.close()
         for trunk in trunks:
+            if self.cell_registration is not None:
+                await self.cell_registration.assert_current()
             try:
                 result = await self.gateway.probe_gateway(trunk.code, trunk.register)
             except Exception:
-                self._record(
+                await self._record(
                     trunk, success=False, present=True,
                     registration_state="unknown", error_code="GATEWAY_UNAVAILABLE",
                 )
             else:
-                self._record(
+                await self._record(
                     trunk, success=True, present=True,
                     registration_state=result["registration_state"], error_code=None,
                 )
 
-    def _record(self, trunk, success, present, registration_state, error_code):
+    async def _record(self, trunk, success, present, registration_state, error_code):
         trunk_id = trunk.id
         now = self.clock()
+        if self.cell_registration is not None:
+            await self.cell_registration.assert_current()
         uow = self.uow_factory()
         try:
-            health = uow.health.get_for_update(trunk_id)
+            cell_id = self.cell_registration.cell_id if self.cell_registration else "cell-default"
+            health = uow.health.get_for_update(trunk_id, cell_id)
+            if health is not None and self.cell_registration is not None and (
+                health.freeswitch_instance_id != self.cell_registration.freeswitch_instance_id
+                or health.registration_epoch != self.cell_registration.registration_epoch
+            ):
+                raise CellRegistrationError("Trunk health belongs to a stale Cell writer")
             if health is None:
-                health = self._new_health(trunk_id)
+                health = self._new_health(trunk_id, cell_id)
                 uow.health.add(health)
+            if self.cell_registration is not None:
+                health.freeswitch_instance_id = self.cell_registration.freeswitch_instance_id
+                health.registration_epoch = self.cell_registration.registration_epoch
             health.inventory_present = present
             health.registration_state = registration_state
             health.observed_at = now
@@ -79,9 +96,9 @@ class TrunkHealthService:
             uow.close()
 
     @staticmethod
-    def _new_health(trunk_id):
+    def _new_health(trunk_id, cell_id="cell-default"):
         return SipTrunkHealthModel(
-            trunk_id=trunk_id, inventory_present=False, health_state="unknown",
+            cell_id=cell_id, trunk_id=trunk_id, inventory_present=False, health_state="unknown",
             registration_state="unknown", observed_at=None, last_success_at=None,
             last_failure_at=None, consecutive_failures=0, consecutive_successes=0,
             last_error_code=None, unhealthy_reason="none",
@@ -92,7 +109,14 @@ class TrunkHealthService:
 
 
 def record_dial_technical_failure(uow, call, reason, now):
-    health = uow.health.get_for_update(call.trunk_id)
+    health = uow.health.get_for_update(call.trunk_id, call.cell_id or "cell-default")
+    if (
+        health is not None
+        and health.freeswitch_instance_id is not None
+        and call.freeswitch_instance_id is not None
+        and health.freeswitch_instance_id != call.freeswitch_instance_id
+    ):
+        return
     if health is None:
         return
     if (
@@ -121,7 +145,14 @@ def record_dial_technical_failure(uow, call, reason, now):
 
 
 def record_recovery_evidence(uow, call, event_type, raw_sip_status, now):
-    health = uow.health.get_for_update(call.trunk_id)
+    health = uow.health.get_for_update(call.trunk_id, call.cell_id or "cell-default")
+    if (
+        health is not None
+        and health.freeswitch_instance_id is not None
+        and call.freeswitch_instance_id is not None
+        and health.freeswitch_instance_id != call.freeswitch_instance_id
+    ):
+        return
     if (
         health is None
         or health.health_state != "recovering"

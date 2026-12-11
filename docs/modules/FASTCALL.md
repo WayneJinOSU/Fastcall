@@ -112,7 +112,7 @@ Task 额度模式为 `task/app`：存量任务及显式提交 `max_concurrent_ca
 1. `OutboundTasksUseCase` 校验配置、号码和变量；任务不再携带任何回调字段。
 2. 启动时 Resolve 当前发布版本并保存 `robot_version_id/config_hash`。
 3. `DialScheduler` 恢复过期预留、提升到期任务和重试、选择到期联系人。
-4. 调度 DAO 在同一事务中检查 Tenant 状态、App 归属/启停及可选共享并发/CPM、目的地覆盖、Trunk/grant 健康与容量、时间窗、共享/专属禁呼和全局/Task/线路速率并预留 Call；重叠或相同 prefix 的线路可组成候选池，reserve 后 Trunk 固定。Cell 第一阶段额外要求 `cell-default` enabled、心跳新鲜、容量可用，并固定其 FreeSWITCH incarnation；其他 enabled Cell 不参与选路。
+4. 调度 DAO 在同一事务中检查 Tenant 状态、App 归属/启停及可选共享并发/CPM、目的地覆盖、Trunk/grant 健康与容量、时间窗、共享/专属禁呼和全局/Task/线路速率并预留 Call；重叠或相同 prefix 的线路可组成候选池，reserve 后 Cell+Trunk 固定。候选 Cell 必须 enabled、dispatch URL 合法、心跳在 `FASTCALL_CELL_STALE_SECONDS` 内且容量可用；只有与 Cell 当前 incarnation/registration epoch 匹配的 Trunk 健康行参与选路。Cell 容量按本 Cell 活动 Call 聚合，Trunk/Grant 容量仍是跨 Cell 全局额度。
 5. `AdapterDispatchClient` 经 `CellAdapterRouter` 按 Call 归属请求 Adapter dispatch，hangup/review 使用同一路由；Scheduler 不持有 originate 权限。授权前失败释放后可重选；pending failover 由 Scheduler 创建唯一子 Call，普通业务重试与线路切换分别计次。
 
 调度专用方法留在 Fast-Call：`list_due`、重试提升、`reserve_dialable` 等。core 的共享 Call 操作不包含这些工作流。共享的未授权释放由 `ReleaseUnauthorizedReservationUseCase` 处理；任务已取消时进入 cancelled 终态而非重新 pending。
@@ -194,7 +194,7 @@ POST   /webhook-deliveries/{id}/reset    # 仅 failed，沿用原 event_id/paylo
 
 控制面启动要求 MySQL PyMySQL URL、七种互不相同的 API/内部 token，以及 Console actor、密码哈希和至少 32 字符 session secret。还必须提供 `FASTCALL_ENCRYPTION_KEYS_JSON`、`FASTCALL_ENCRYPTION_ACTIVE_VERSION`、`FASTCALL_HMAC_KEYS_JSON`、`FASTCALL_HMAC_ACTIVE_VERSION`。仅配置外呼 Open API 凭据不足以启动完整控制面。
 
-Fast-Call 当前 schema 由 `deploy/mysql/fastcall_current_schema.sql` 提供，包含 Organization/Tenant/membership、credential、Webhook endpoint/secret/delivery、Trunk 接入参数/secret/grant/health、App 可选共享额度、归属与 route failover 字段。开发库升级脚本：`fastcall_provider_upgrade.sql`（供应商管理）、`fastcall_callback_upgrade.sql`（回调管理）、`fastcall_app_quota_upgrade.sql`（App 共享额度）、`fastcall_app_only_quota_upgrade.sql`（Task `quota_mode`、旧额度 nullable 与 CHECK）、`fastcall_call_history_upgrade.sql`（Tenant 通话历史索引）、`adapter_owner_upgrade.sql`（单副本 owner epoch/lease/originate deadline）、`adapter_cell_upgrade.sql`（默认 Cell 与 FreeSWITCH incarnation）。
+Fast-Call 当前 schema 由 `deploy/mysql/fastcall_current_schema.sql` 提供，包含 Organization/Tenant/membership、credential、Webhook endpoint/secret/delivery、Trunk 接入参数/secret/grant/health、App 可选共享额度、归属与 route failover 字段。开发库升级脚本：`fastcall_provider_upgrade.sql`（供应商管理）、`fastcall_callback_upgrade.sql`（回调管理）、`fastcall_app_quota_upgrade.sql`（App 共享额度）、`fastcall_app_only_quota_upgrade.sql`（Task `quota_mode`、旧额度 nullable 与 CHECK）、`fastcall_call_history_upgrade.sql`（Tenant 通话历史索引）、`adapter_owner_upgrade.sql`（单副本 owner epoch/lease/originate deadline）、`adapter_cell_upgrade.sql`（默认 Cell 与 FreeSWITCH incarnation）、`adapter_cell_trunk_upgrade.sql`（Cell+Trunk 复合健康键、当前 writer 元组和双外键）。
 
 应用-only 上线先执行 DDL，再部署 Adapter，最后部署 Fastcall API/Scheduler；全部组件支持 `quota_mode` 前不得创建 `app` 模式 Task。存在非终态 `app` 模式 Task 时禁止回滚到不识别该模式的旧二进制，避免旧版本把 NULL 当作 Task 数值或重新叠加任务容量。旧模式 Task 在新组件上继续保持原语义。全新数据库直接导入该文件；启动时检查实际必需表和关键字段，不依赖 Alembic 或版本表。前 Tenant 旧库必须备份后显式执行 `deploy/mysql/fastcall_tenant_upgrade.sql`，不做启动时自动迁移；业务测试仍必须使用独立数据库。
 
@@ -555,7 +555,7 @@ npm run build
 - 无参数 Console `/robot-apps`、`/users`、`/tenants`、`/trunks` 继续返回原完整列表和字段。顶部 Tenant 切换器、账号分配、任务 Robot 筛选及 Management API 不依赖管理页当前页数据。
 - 游标绑定资源、Tenant/Organization scope、搜索和全部筛选。Robot、Tenant、Trunk 使用现有不可变 `code` 排序；Users 保留 `created_at,id` 顺序。非法 after 或条件不匹配返回 `INVALID_CURSOR`，DAO 始终独立强制 scope。
 - Robot 的 enabled/disabled/unpublished 在 SQL 层过滤；Release 与活动 Call 只批量投影当前页。Users 先分页，再批量读取当前页 Organization/Tenant membership 和 Tenant 名称，不逐账号查询。
-- Trunk 搜索覆盖名称、Code、主机和前缀，可按管理状态和健康状态筛选；当前页健康、凭据和 Grant 使用固定数量批量查询。列表响应的 `allocated_concurrent_calls/allocated_calls_per_minute` 聚合同一 Organization 下当前页 Trunk 的 Grant，disabled Grant 仍占预留容量，列表不再读取全量 `/grants`。
+- Trunk 搜索覆盖名称、Code、主机和前缀，可按管理状态和健康状态筛选；当前页健康、凭据和 Grant 使用固定数量批量查询。健康投影只采纳与现存 Cell 当前 incarnation/epoch 匹配的记录；可用性要求 Cell enabled、心跳与观测新鲜，任一可用 Cell 可表现为可用，apply 则保留所有当前 Cell 的 pending/failed。browse/count 不按健康行重复 Trunk。列表响应的 `allocated_concurrent_calls/allocated_calls_per_minute` 聚合同一 Organization 下当前页 Trunk 的 Grant，disabled Grant 仍占预留容量，列表不再读取全量 `/grants`。
 - 前端搜索使用 300ms 防抖并跟随 URL queryKey；条件变化清空 cursor 和上一页栈。请求通过 `AbortController` 取消，写操作保持原 API、状态版本和审计，成功后刷新当前筛选结果。
 - `fastcall/application/pagination.py` 共享游标编码与读取；Outbound 原有游标序列化和错误行为保持兼容。所有 browse 查询复用现有 UOW/Session，不增加隐藏提交。
 

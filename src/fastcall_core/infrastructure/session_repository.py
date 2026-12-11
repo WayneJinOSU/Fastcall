@@ -1,6 +1,6 @@
 from sqlalchemy import select
 
-from fastcall_core.domain.calls import CallStatus, SessionState, validate_call_transition
+from fastcall_core.domain.calls import CallStatus, SessionState, validate_call_transition, DEFAULT_CELL_ID
 from fastcall_core.domain.errors import RobotConfigError
 from fastcall_core.domain.outbound_tasks import TaskStatus
 from fastcall_core.infrastructure.outbound_orm import (
@@ -8,7 +8,7 @@ from fastcall_core.infrastructure.outbound_orm import (
 )
 from fastcall_core.infrastructure.tenant_orm import TenantModel
 from fastcall_core.infrastructure.routing_orm import (
-    SipTrunkHealthModel, SipTrunkModel, TenantTrunkGrantModel,
+    AdapterCellModel, SipTrunkHealthModel, SipTrunkModel, TenantTrunkGrantModel,
 )
 from fastcall_core.infrastructure.outbound_repositories import (
     SqlAlchemyCallEventRepository,
@@ -56,26 +56,32 @@ class SqlAlchemyAgentSessionRepository:
             raise RobotConfigError("OUTBOUND_CALL_NOT_FOUND", "Outbound call not found")
         task = self.tasks.get_for_update(existing.task_id)
         contact = self.contacts.get_for_update(existing.contact_id)
+        cell_id = getattr(existing, "cell_id", None) or DEFAULT_CELL_ID
+        self.session.execute(
+            select(AdapterCellModel).where(AdapterCellModel.id == cell_id)
+            .with_for_update().execution_options(populate_existing=True)
+        ).scalar_one_or_none()
         self.session.execute(
             select(TenantModel).where(
                 TenantModel.id == existing.tenant_id,
-            ).with_for_update()
+            ).with_for_update().execution_options(populate_existing=True)
         ).scalar_one_or_none()
         trunk = self.session.execute(
             select(SipTrunkModel).where(
                 SipTrunkModel.id == existing.trunk_id,
-            ).with_for_update()
+            ).with_for_update().execution_options(populate_existing=True)
         ).scalar_one_or_none()
         grant = self.session.execute(
             select(TenantTrunkGrantModel).where(
                 TenantTrunkGrantModel.trunk_id == existing.trunk_id,
                 TenantTrunkGrantModel.tenant_id == existing.tenant_id,
-            ).with_for_update()
+            ).with_for_update().execution_options(populate_existing=True)
         ).scalar_one_or_none()
         health = self.session.execute(
             select(SipTrunkHealthModel).where(
+                SipTrunkHealthModel.cell_id == cell_id,
                 SipTrunkHealthModel.trunk_id == existing.trunk_id,
-            ).with_for_update()
+            ).with_for_update().execution_options(populate_existing=True)
         ).scalar_one_or_none()
         call = self.calls.get_for_update(call_id)
         return task, contact, call, trunk, grant, health

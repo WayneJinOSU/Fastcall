@@ -498,7 +498,10 @@ CREATE TABLE IF NOT EXISTS `tenant_trunk_grant` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS `sip_trunk_health` (
+  `cell_id` varchar(64) NOT NULL DEFAULT 'cell-default',
   `trunk_id` varchar(40) NOT NULL,
+  `freeswitch_instance_id` varchar(64) DEFAULT NULL,
+  `registration_epoch` bigint NOT NULL DEFAULT 0,
   `inventory_present` tinyint(1) NOT NULL,
   `health_state` varchar(16) NOT NULL,
   `registration_state` varchar(32) NOT NULL,
@@ -519,9 +522,12 @@ CREATE TABLE IF NOT EXISTS `sip_trunk_health` (
   `health_observed_config_revision` bigint DEFAULT NULL,
   `apply_error` varchar(64) DEFAULT NULL,
   `apply_failed_at` datetime DEFAULT NULL,
+  KEY `ix_health_trunk` (`trunk_id`),
   KEY `ix_health_probe_call` (`recovering_probe_call_id`),
-  PRIMARY KEY (`trunk_id`),
-  CONSTRAINT `health_trunk_fk` FOREIGN KEY (`trunk_id`) REFERENCES `sip_trunk` (`id`)
+  KEY `ix_health_cell_writer` (`cell_id`,`freeswitch_instance_id`,`registration_epoch`),
+  PRIMARY KEY (`cell_id`,`trunk_id`),
+  CONSTRAINT `health_trunk_fk` FOREIGN KEY (`trunk_id`) REFERENCES `sip_trunk` (`id`),
+  CONSTRAINT `health_cell_fk` FOREIGN KEY (`cell_id`) REFERENCES `adapter_cell` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS `scheduler_state` (
