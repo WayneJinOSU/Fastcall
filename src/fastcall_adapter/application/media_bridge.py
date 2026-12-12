@@ -36,10 +36,11 @@ class PCMFrameReassembler:
 class MediaBridge:
     def __init__(
         self, freeswitch_ws, agent_ws, call_id, on_hangup=None, on_agent_event=None,
-        ready_timeout_sec=30,
+        ready_timeout_sec=30, backpressure_timeout_sec=5,
     ):
         self.freeswitch_ws = freeswitch_ws
         self.ready_timeout_sec = ready_timeout_sec
+        self.backpressure_timeout_sec = backpressure_timeout_sec
         self.agent_ws = agent_ws
         self.call_id = call_id
         self.on_hangup = on_hangup
@@ -50,6 +51,7 @@ class MediaBridge:
         self.ready = asyncio.Event()
         self.dropped_caller_frames = 0
         self._agent_reassembler = PCMFrameReassembler()
+        self.last_output_at = 0.0
         self._tasks = []
         self.finished = asyncio.Event()
         self.hangup_requested = False
@@ -84,8 +86,10 @@ class MediaBridge:
 
     async def accept_agent_bytes(self, data):
         for frame in self._agent_reassembler.feed(data):
-            if self.agent_frames.full():
-                raise MediaBackpressureOverflow("Agent audio output exceeded 500ms")
+            while self.agent_frames.full():
+                if self.backpressure_timeout_sec == 0:
+                    raise MediaBackpressureOverflow("Agent audio output exceeded 500ms")
+                await asyncio.sleep(0.01)
             self.agent_frames.put_nowait(frame)
 
     async def _freeswitch_receive(self):
@@ -138,6 +142,7 @@ class MediaBridge:
             await asyncio.sleep(max(0, next_send - loop.time()))
             try:
                 await self.freeswitch_ws.send_bytes(frame)
+                self.last_output_at = loop.time()
             except Exception:
                 if not self.hangup_requested:
                     raise
@@ -151,9 +156,24 @@ class MediaBridge:
             raise AgentReadyTimeout("Agent session was not ready before the deadline") from error
         await self.finished.wait()
 
+    async def _backpressure_watchdog(self):
+        loop = asyncio.get_running_loop()
+        last_progress = loop.time()
+        while True:
+            if not self.agent_frames.full():
+                last_progress = loop.time()
+            elif self.last_output_at > last_progress:
+                last_progress = self.last_output_at
+            if self.agent_frames.full() and (
+                loop.time() - last_progress >= self.backpressure_timeout_sec
+            ):
+                raise MediaBackpressureOverflow("Agent audio output exceeded 500ms")
+            await asyncio.sleep(0.01)
+
     async def run(self):
         self._tasks = [
             asyncio.create_task(self._ready_watchdog(), name="ready-watchdog"),
+            asyncio.create_task(self._backpressure_watchdog(), name="backpressure-watchdog"),
             asyncio.create_task(self._freeswitch_receive(), name="freeswitch-receive"),
             asyncio.create_task(self._agent_receive(), name="agent-receive"),
             asyncio.create_task(self._agent_send(), name="agent-send"),

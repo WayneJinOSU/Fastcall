@@ -202,6 +202,10 @@ class FreeSwitchESLTests(unittest.TestCase):
                 task.cancel()
                 with self.assertRaises(asyncio.CancelledError):
                     await task
+            events.command.assert_awaited_once_with(
+                "event plain CHANNEL_CREATE CHANNEL_PROGRESS CHANNEL_PROGRESS_MEDIA CHANNEL_ANSWER "
+                "CHANNEL_DESTROY CHANNEL_HANGUP_COMPLETE"
+            )
             events.close.assert_awaited_once()
 
         asyncio.run(scenario())

@@ -1,6 +1,6 @@
 import datetime
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 
 from fastcall_core.domain.calling_windows import is_within_calling_window
 from fastcall_core.domain.calls import CallStatus, DialPhase, DEFAULT_CELL_ID
@@ -260,8 +260,16 @@ class SqlAlchemyDispatchRepository:
         statement = select(OutboundCallModel).join(
             OutboundTaskModel, OutboundTaskModel.id == OutboundCallModel.task_id
         ).where(
-            OutboundCallModel.status == CallStatus.ANSWERED.value,
-            OutboundCallModel.session_ready_at.is_(None),
+            or_(
+                and_(
+                    OutboundCallModel.status == CallStatus.ANSWERED.value,
+                    OutboundCallModel.session_ready_at.is_(None),
+                ),
+                and_(
+                    OutboundCallModel.status == CallStatus.TALKING.value,
+                    OutboundCallModel.session_ready_at.is_not(None),
+                ),
+            ),
             OutboundCallModel.session_state.in_(["claimed", "attached"]),
             or_(
                 OutboundCallModel.adapter_boot_id.is_(None),

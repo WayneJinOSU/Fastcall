@@ -92,6 +92,45 @@ class TrunkHealthTests(unittest.IsolatedAsyncioTestCase):
             await service.run_once()
         self.assertEqual(gateway.probes, ["healthy"])
 
+    def test_progress_media_recovers_probe_and_releases_lease(self):
+        from fastcall_adapter.application.trunk_health import record_recovery_evidence
+        from fastcall_core.infrastructure.routing_orm import SipTrunkHealthModel
+
+        service = TrunkHealthService(
+            lambda: SqlAlchemyAdapterUnitOfWork(self.sessions()), FakeGateway(),
+            clock=lambda: NOW,
+        )
+        asyncio.run(service.run_once())
+        with self.sessions() as session:
+            health = session.get(SipTrunkHealthModel, ("cell-default", "trunk-healthy"))
+            health.health_state = "recovering"
+            health.unhealthy_reason = "dial_technical"
+            health.recovering_probe_call_id = "probe-1"
+            health.probe_lease_until = NOW + datetime.timedelta(seconds=60)
+            health.consecutive_failures = 2
+            health.recent_window_started_at = NOW
+            health.recent_technical_failure_count = 3
+            health.recent_distinct_failure_call_count = 2
+            session.commit()
+        uow = SqlAlchemyAdapterUnitOfWork(self.sessions())
+        call = SimpleNamespace(
+            id="probe-1", trunk_id="trunk-healthy",
+            cell_id="cell-default", freeswitch_instance_id=None,
+        )
+        record_recovery_evidence(uow, call, "CHANNEL_PROGRESS_MEDIA", None, NOW)
+        uow.commit()
+        uow.close()
+        with self.sessions() as session:
+            health = session.get(SipTrunkHealthModel, ("cell-default", "trunk-healthy"))
+            self.assertEqual(health.health_state, "healthy")
+            self.assertEqual(health.unhealthy_reason, "none")
+            self.assertEqual(health.consecutive_failures, 0)
+            self.assertEqual(health.recent_technical_failure_count, 0)
+            self.assertEqual(health.recent_distinct_failure_call_count, 0)
+            self.assertIsNone(health.recent_window_started_at)
+            self.assertIsNone(health.recovering_probe_call_id)
+            self.assertIsNone(health.probe_lease_until)
+
     def test_two_distinct_calls_open_circuit_without_losing_dial_reason(self):
         from fastcall_adapter.application.trunk_health import record_dial_technical_failure
         from fastcall_core.infrastructure.routing_orm import SipTrunkHealthModel

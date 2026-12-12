@@ -72,7 +72,7 @@ class SqlAlchemyTelephonyRepository:
             raise RobotConfigError("CHANNEL_UUID_CONFLICT", "Channel UUID changed during the Call")
         values = {"freeswitch_uuid": channel_uuid}
         target = None
-        if event_type == "CHANNEL_PROGRESS" and call.status == CallStatus.DIALING.value:
+        if event_type in ("CHANNEL_PROGRESS", "CHANNEL_PROGRESS_MEDIA") and call.status == CallStatus.DIALING.value:
             target = CallStatus.RINGING
             values["ringing_at"] = now
         elif event_type == "CHANNEL_ANSWER":
@@ -90,7 +90,7 @@ class SqlAlchemyTelephonyRepository:
                 values["raw_sip_status"] = raw_sip_status
         if target is not None and target != call.status:
             values["status"] = validate_call_transition(call.status, target).value
-        if event_type in ("CHANNEL_CREATE", "CHANNEL_PROGRESS", "CHANNEL_ANSWER") and call.dial_phase in ("originating", "dial_requested"):
+        if event_type in ("CHANNEL_CREATE", "CHANNEL_PROGRESS", "CHANNEL_PROGRESS_MEDIA", "CHANNEL_ANSWER") and call.dial_phase in ("originating", "dial_requested"):
             values["dial_phase"] = "acknowledged"
             values["dial_acknowledged_at"] = now
         conditions = [OutboundCallModel.status == call.status]

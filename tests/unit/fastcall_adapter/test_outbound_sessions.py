@@ -2,6 +2,7 @@ import asyncio
 import datetime
 import json
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from sqlalchemy import create_engine
@@ -176,6 +177,47 @@ class AgentSessionTests(unittest.TestCase):
                 run_call.assert_not_called()
             self.assertEqual(self.uow.calls.get("call_1").status, "failed")
             self.assertEqual(self.uow.contacts.get("contact_1").active_call_id, None)
+
+        asyncio.run(scenario())
+
+    def test_previous_boot_ready_session_is_failed_not_left_talking(self):
+        async def scenario():
+            self.use_case.claim("call_1")
+            self._event("attached")
+            self._event("ready")
+            old_call_model = self.uow.session.get(OutboundCallModel, "call_1")
+            old_call_model.adapter_boot_id = "old-boot"
+            old_call_model.freeswitch_uuid = "origin_1"
+            old_call = self.uow.calls.get("call_1")
+            current_call = OutboundCallModel(**{
+                **old_call.__dict__,
+                "id": "call_2",
+                "call_no": 2,
+                "adapter_boot_id": "current-boot",
+                "origination_uuid": "origin_2",
+                "freeswitch_uuid": "origin_2",
+            })
+            self.uow.session.add(current_call)
+            self.uow.commit()
+            gateway = SimpleNamespace(
+                channel_exists=AsyncMock(side_effect=[True, False]),
+                kill_channel=AsyncMock(),
+            )
+            runtime = AdapterMediaRuntime(
+                lambda: self.uow, self.codec, gateway, "ws://unused", "token"
+            )
+            with patch.object(runtime, "run_call", new_callable=AsyncMock) as run_call:
+                await runtime.fail_unready_sessions("current-boot")
+                run_call.assert_not_called()
+            gateway.kill_channel.assert_awaited_once_with("origin_1", "NORMAL_CLEARING")
+            self.assertEqual(self.uow.calls.get("call_2").status, "talking")
+            call = self.uow.calls.get("call_1")
+            self.assertEqual(call.status, "failed")
+            self.assertEqual(call.result_code, "AI_PROVIDER_FAILED")
+            self.assertEqual(
+                call.failure_message, "Adapter restarted after the Agent Session disconnected"
+            )
+            self.assertIsNone(self.uow.contacts.get("contact_1").active_call_id)
 
         asyncio.run(scenario())
 

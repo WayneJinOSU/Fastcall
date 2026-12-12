@@ -333,9 +333,13 @@ class AdapterMediaRuntime:
         finally:
             uow.close()
         for call in calls:
+            message = (
+                "Adapter restarted before the Agent Session became ready"
+                if call.session_ready_at is None
+                else "Adapter restarted after the Agent Session disconnected"
+            )
             await self._fail_call(
-                call.id, call.claim_generation, "AI_PROVIDER_FAILED",
-                "Adapter restarted before the Agent Session became ready",
+                call.id, call.claim_generation, "AI_PROVIDER_FAILED", message,
             )
 
     async def reconcile_pending_failures(self):

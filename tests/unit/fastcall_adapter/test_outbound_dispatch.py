@@ -527,6 +527,22 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(contact.status, "pending_failover")
         self.assertEqual(health.recent_distinct_failure_call_count, 1)
 
+    def test_progress_media_moves_dialing_to_ringing(self):
+        async def scenario():
+            await self._service(FakeGateway()).dispatch("call_1")
+
+        asyncio.run(scenario())
+        result = FreeSwitchEventService(self.uow, clock=lambda: NOW).handle(
+            instance_id="fs-1", stream_epoch="boot-1", channel_uuid="origin_1",
+            origination_uuid="origin_1", fastcall_call_id="call_1",
+            event_type="CHANNEL_PROGRESS_MEDIA", event_sequence=1, occurred_at=NOW,
+        )
+        call = self.uow.calls.get("call_1")
+        self.assertEqual(result["ack"], "processed")
+        self.assertEqual(call.status, "ringing")
+        self.assertEqual(call.ringing_at, NOW)
+        self.assertEqual(call.dial_phase, "acknowledged")
+
     def test_replay_without_stable_occurrence_time_is_duplicate(self):
         async def scenario():
             await self._service(FakeGateway()).dispatch("call_1")

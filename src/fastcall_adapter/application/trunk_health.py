@@ -161,7 +161,7 @@ def record_recovery_evidence(uow, call, event_type, raw_sip_status, now):
         return
     terminal = event_type in {"CHANNEL_DESTROY", "CHANNEL_HANGUP_COMPLETE"}
     recovered = (
-        event_type in {"CHANNEL_PROGRESS", "CHANNEL_ANSWER"}
+        event_type in {"CHANNEL_PROGRESS", "CHANNEL_PROGRESS_MEDIA", "CHANNEL_ANSWER"}
         or raw_sip_status == "486"
     )
     if recovered:

@@ -40,6 +40,9 @@ class FakeFreeSwitchSocket:
     async def send_bytes(self, value):
         self.binary.append(value)
 
+    async def receive(self):
+        return await asyncio.Event().wait()
+
 
 class MediaTests(unittest.TestCase):
     def test_pipeline_disconnect_keeps_fastcall_websocket_open(self):
@@ -97,7 +100,10 @@ class MediaTests(unittest.TestCase):
 
     def test_agent_output_overflow_fails_instead_of_growing_memory(self):
         async def scenario():
-            bridge = MediaBridge(FakeFreeSwitchSocket(), FakeAgentSocket(), "call_1")
+            bridge = MediaBridge(
+                FakeFreeSwitchSocket(), FakeAgentSocket(), "call_1",
+                backpressure_timeout_sec=0,
+            )
             await bridge.accept_agent_bytes(b"a" * 160)
             await bridge.accept_agent_bytes(b"b" * 160)
             self.assertEqual(bridge.agent_frames.qsize(), 1)
@@ -106,6 +112,70 @@ class MediaTests(unittest.TestCase):
             await bridge.accept_agent_bytes(b"x" * (MAX_AUDIO_FRAMES * PCM_FRAME_BYTES))
             with self.assertRaises(MediaBackpressureOverflow):
                 await bridge.accept_agent_bytes(b"y" * PCM_FRAME_BYTES)
+
+        asyncio.run(scenario())
+
+    def test_agent_output_waits_for_consumer_during_initial_burst(self):
+        async def scenario():
+            fs = FakeFreeSwitchSocket()
+            bridge = MediaBridge(fs, FakeAgentSocket(), "call_1")
+            await bridge.accept_agent_bytes(b"x" * (MAX_AUDIO_FRAMES * PCM_FRAME_BYTES))
+            sender = asyncio.create_task(bridge._freeswitch_send())
+            await bridge.accept_agent_bytes(b"y" * PCM_FRAME_BYTES)
+            sender.cancel()
+            await asyncio.gather(sender, return_exceptions=True)
+            self.assertLessEqual(bridge.agent_frames.qsize(), MAX_AUDIO_FRAMES)
+            self.assertGreater(len(fs.binary), 0)
+
+        asyncio.run(scenario())
+
+    def test_backpressure_watchdog_fails_when_send_is_stuck(self):
+        async def scenario():
+            fs = FakeFreeSwitchSocket()
+            async def send_bytes(data):
+                await asyncio.Event().wait()
+            fs.send_bytes = send_bytes
+            bridge = MediaBridge(fs, FakeAgentSocket(), "call_1", backpressure_timeout_sec=0.05)
+            await bridge.accept_agent_bytes(b"x" * (MAX_AUDIO_FRAMES * PCM_FRAME_BYTES))
+
+            async def produce():
+                while True:
+                    if not bridge.agent_frames.full():
+                        bridge.agent_frames.put_nowait(b"y" * PCM_FRAME_BYTES)
+                    await asyncio.sleep(0.005)
+
+            producer = asyncio.create_task(produce())
+            with self.assertRaises(MediaBackpressureOverflow):
+                await asyncio.wait_for(bridge.run(), timeout=0.2)
+            producer.cancel()
+            await asyncio.gather(producer, return_exceptions=True)
+            self.assertTrue(bridge.finished.is_set())
+
+        asyncio.run(scenario())
+
+    def test_backpressure_watchdog_allows_continuous_output_progress(self):
+        async def scenario():
+            fs = FakeFreeSwitchSocket()
+            async def send_bytes(data):
+                await asyncio.sleep(0.005)
+            fs.send_bytes = send_bytes
+            bridge = MediaBridge(fs, FakeAgentSocket(), "call_1", backpressure_timeout_sec=0.02)
+            await bridge.accept_agent_bytes(b"x" * (MAX_AUDIO_FRAMES * PCM_FRAME_BYTES))
+
+            async def produce():
+                while True:
+                    if not bridge.agent_frames.full():
+                        bridge.agent_frames.put_nowait(b"y" * PCM_FRAME_BYTES)
+                    await asyncio.sleep(0.005)
+
+            task = asyncio.create_task(bridge.run())
+            producer = asyncio.create_task(produce())
+            await asyncio.sleep(0.1)
+            self.assertFalse(task.done())
+            self.assertGreater(bridge.last_output_at, 0)
+            task.cancel()
+            producer.cancel()
+            await asyncio.gather(task, producer, return_exceptions=True)
 
         asyncio.run(scenario())
 

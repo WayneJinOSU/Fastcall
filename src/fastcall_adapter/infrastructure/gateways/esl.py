@@ -297,7 +297,7 @@ class FreeSwitchESL:
         try:
             await events.connect()
             await events.command(
-                "event plain CHANNEL_CREATE CHANNEL_PROGRESS CHANNEL_ANSWER "
+                "event plain CHANNEL_CREATE CHANNEL_PROGRESS CHANNEL_PROGRESS_MEDIA CHANNEL_ANSWER "
                 "CHANNEL_DESTROY CHANNEL_HANGUP_COMPLETE"
             )
             while True:

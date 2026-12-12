@@ -116,15 +116,15 @@ Adapter 使用 `fastcall_adapter.api.app.create_app()`，不 import 控制面应
 - Agent 连接失败、pre-ready/ready 后断线均终结当前 Call，不重建原 Session。先验证事件并持久化技术失败待停止意图，再停止旧 FreeSWITCH 通道；CHANNEL_DESTROY 沿用该技术结果，不得覆盖为 USER_HANGUP。CHANNEL_HANGUP_COMPLETE 只记录事实，不单独终态化、释放重试、更新技术故障计数或恢复探针；同一通道首个非空原始 cause/SIP 事实优先，后续 CHANNEL_DESTROY 只补齐空白字段且其原始事件仍独立留存；CHANNEL_DESTROY 或明确 `uuid_exists=false` 确认停止后才允许 RetryPolicy 释放 Contact。
 - FreeSWITCH 媒体正常结束可能早于终端事件事务提交；Adapter 最多等待 5 秒让 Call 进入终态，不把这段正常收尾竞态误报为 Agent 故障。等待后仍未终结则保留活动事实并告警，由终端事件、看门狗和核查继续处理，不伪造 Provider 失败；Agent WebSocket 异常断连仍立即按技术失败处理。
 - 停止失败时保持 Contact 活动关系并禁止并行重播；周期 reconciliation 根据持久化失败意图继续停止和终结当前 boot 或 ready 后的 Call。ESL `uuid_exists` 只接受明确 true/false，错误响应不能解释为通道已消失。
-- Adapter 启动及周期核查只清理此前 boot 遗留的未 ready Session，不连接新 Agent；迟到、重复、非法代际事件不得先挂断健康通道，非法代际事件在媒体边界忽略并告警，不进入通用 `AI_PROVIDER_FAILED` 路径；终态事件幂等 ACK，不影响重播产生的新 Call。
+- Adapter 启动清理此前 boot 遗留的未 ready Session，以及已 ready 但 Agent WebSocket 已随旧进程消失的孤儿 Session；后者按 `AI_PROVIDER_FAILED` 停止旧通道，不继续保留 talking，也不重连或新建原 Agent。迟到、重复、非法代际事件不得先挂断健康通道，非法代际事件在媒体边界忽略并告警，不进入通用 `AI_PROVIDER_FAILED` 路径；终态事件幂等 ACK，不影响重播产生的新 Call。
 
-媒体契约：signed PCM16 little-endian、单声道、8000Hz、320B/20ms 逻辑帧。FreeSWITCH→Adapter 使用 caller-only mono；双方队列最多 500ms。FreeSWITCH→Agent 队列溢出时丢最旧帧并记录指标，Agent 输出队列溢出时终止当前 Call。ready 前的音频只预缓冲，ready ACK 后先 answer 再释放。
+媒体契约：signed PCM16 little-endian、单声道、8000Hz、320B/20ms 逻辑帧。FreeSWITCH→Adapter 使用 caller-only mono；双方队列最多 500ms。FreeSWITCH→Agent 队列溢出时丢最旧帧并记录指标；Agent 输出队列满时暂停读取并施加 WebSocket/TCP 背压，持续有成功输出就继续，连续 5 秒没有输出进展才以背压失败终止当前 Call。发送异常或通道结束仍按原路径退出。ready 前的音频只预缓冲，ready ACK 后先 answer 再释放。
 
 ## 6. 核查、review 与挂断
 
 ### 周期核查
 
-`main.py` 周期执行通道恢复、核查过期、此前 boot 的未 ready Session 终止和挂断对账，不恢复或重连原 Agent Session。单 Call 清理失败记录错误并保持不可重播；进程内长驻组件失败仍由入口监护并整体退出。
+`main.py` 周期执行通道恢复、核查过期、此前 boot 的未 ready/已 ready 孤儿 Session 终止和挂断对账，不恢复或重连原 Agent Session。单 Call 清理失败记录错误并保持不可重播；进程内长驻组件失败仍由入口监护并整体退出。
 
 ### Admin review
 
@@ -184,7 +184,7 @@ send_silence_when_idle=-1
 
 `send_silence_when_idle=-1` 让 `park()` 持续产生静音写帧，`mod_audio_stream` 再将其替换为 Agent 音频；它不会发送可听见的舒适噪声，也不修改模块源码。没有该写帧节拍时，模块可能保留播放缓冲但不产生 `chunk_played`。
 
-事件可能早于 `bgapi` 响应，必须先按实际 Channel UUID 和 `origination_uuid` 关联，再校验 `fastcall_call_id`。只处理 Fast-Call originate 主通道，其他通道不得覆盖主通道或触发第二个 Agent Session。Job-UUID 只写入命令事件用于诊断。
+事件可能早于 `bgapi` 响应，必须先按实际 Channel UUID 和 `origination_uuid` 关联，再校验 `fastcall_call_id`。只处理 Fast-Call originate 主通道，其他通道不得覆盖主通道或触发第二个 Agent Session。Job-UUID 只写入命令事件用于诊断。`CHANNEL_PROGRESS` 与 `CHANNEL_PROGRESS_MEDIA` 都推进 dialing → ringing；后者用于常见 Pre-Answer/早期媒体线路，并同样可作为恢复探针证据。
 
 事件结果通过 `_handle_event_result` 执行后续动作：结果中没有真实 `call_id`（例如 duplicate 或 terminal_duplicate）时直接跳过，不得无条件索引。挂断清理只对已关联 Call 执行，重复 `CHANNEL_ANSWER` 不得重复启动媒体任务；正常接听和正常挂断仍按原路径处理。
 
