@@ -21,9 +21,9 @@ spec:
           command: ["sh", "-c"]
           args:
             - |
-              if [ -f /run/fastcall-console-tls/server.crt ]; then
+              if [ -f /run/fastcall-console-tls/tls.crt ]; then
                 uvicorn fastcall.main:app --host 0.0.0.0 --port 8766 &
-                exec uvicorn fastcall.main:app --host 0.0.0.0 --port 8767 --ssl-certfile /run/fastcall-console-tls/server.crt --ssl-keyfile /run/fastcall-console-tls/server.key
+                exec uvicorn fastcall.main:app --host 0.0.0.0 --port 8767 --ssl-certfile /run/fastcall-console-tls/tls.crt --ssl-keyfile /run/fastcall-console-tls/tls.key
               else
                 exec uvicorn fastcall.main:app --host 0.0.0.0 --port 8766
               fi
