@@ -6,6 +6,9 @@ from scripts import bootstrap_k8s
 
 
 class BootstrapK8sTests(unittest.TestCase):
+    def test_scheduler_adapter_url_is_in_shared_secret_keys(self):
+        self.assertIn("FASTCALL_ADAPTER_INTERNAL_URL", bootstrap_k8s.FASTCALL_SECRET_KEYS)
+
     def test_database_url_uses_service_without_changing_credentials_or_name(self):
         value = bootstrap_k8s.database_url_for_k8s(
             "mysql+pymysql://fastcall:secret@host.docker.internal:3306/fastcall?charset=utf8mb4"
