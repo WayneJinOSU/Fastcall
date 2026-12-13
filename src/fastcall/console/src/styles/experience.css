@@ -109,7 +109,7 @@ h1 { font-size: 29px; font-weight: 680; letter-spacing: -1.1px; }
   .app-grid { grid-template-columns: 1fr; }
   .panel-head { padding: 0 13px; }
   .data-table th, .data-table td { padding-right: 11px; padding-left: 11px; }
-  .modal { width: calc(100% - 24px); padding: 20px; }
+  .modal { width: 100%; padding: 20px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
