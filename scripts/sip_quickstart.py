@@ -11,6 +11,12 @@ import urllib.request
 
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.openapi_token import resolve_openapi_token
+
+
 ENV_FILE = ROOT / "deploy/.env.compose"
 TERMINAL_TASK_STATUSES = {"completed", "cancelled", "failed"}
 
@@ -79,9 +85,7 @@ def main():
     arguments = parse_arguments(config)
     if not ENV_FILE.exists():
         raise RuntimeError("deploy/.env.compose is missing; run scripts/bootstrap_compose.sh first")
-    token = config.get("FASTCALL_OPENAPI_TOKEN", "")
-    if not token:
-        raise RuntimeError("FASTCALL_OPENAPI_TOKEN is missing from deploy/.env.compose")
+    token = resolve_openapi_token(config)
     base_url = f"http://localhost:{config.get('FASTCALL_HTTP_PORT', '8080')}"
     customer_task_id = arguments.customer_task_id or (
         "sip-" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S-%f")

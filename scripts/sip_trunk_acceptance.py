@@ -21,6 +21,12 @@ from urllib.parse import unquote
 
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.openapi_token import resolve_openapi_token
+
+
 DEFAULT_ENV_FILE = ROOT / "deploy/.env.compose"
 DEFAULT_EVIDENCE_DIR = ROOT / "artifacts/sip-acceptance"
 SAFE_GATEWAY = re.compile(r"[A-Za-z0-9_-]+")
@@ -920,9 +926,10 @@ def main():
             )
 
         if arguments.robot_code:
-            token = env.get("FASTCALL_OPENAPI_TOKEN", "")
-            if not token:
-                raise AcceptanceError("FASTCALL_OPENAPI_TOKEN is missing")
+            try:
+                token = resolve_openapi_token(env)
+            except RuntimeError as error:
+                raise AcceptanceError(str(error)) from error
             base_url = f"http://localhost:{env.get('FASTCALL_HTTP_PORT', '8080')}"
             app_call = run_app_call(
                 runtime,

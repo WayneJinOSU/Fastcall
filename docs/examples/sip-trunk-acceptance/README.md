@@ -22,6 +22,8 @@ SIP App 作为替代，也不把容器健康、端口开放或 WSS 注册当作�
 - Console 中 Trunk 已为 `enabled`，其授权已分配给测试 Tenant。
 - 完整业务链路需要至少一个已发布的 Robot。
 
+业务脚本优先使用进程环境中显式设置的 `FASTCALL_OPENAPI_TOKEN`。未显式设置时，Compose 部署会自动读取 `tenant_default` 当前有效的数据库主 Token，`deploy/.env.compose` 中的 Token 只在容器或当前凭据不可用时作为后备，因此轮换主 Token 后无需同步修改环境文件。非默认 Tenant 验收必须显式提供该 Tenant 的主 Token。Token 不会写入验收报告。
+
 先用外部服务核对公网出口地址：
 
 ```bash

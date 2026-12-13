@@ -36,6 +36,8 @@ class SipQuickstartTests(unittest.TestCase):
             argv = ["sip_quickstart.py", "--robot-code", "robot-1", *(extra_args or [])]
             with patch.object(sip_quickstart, "ENV_FILE", env_file), patch.object(
                 sip_quickstart, "api_request", side_effect=request
+            ), patch.object(
+                sip_quickstart, "resolve_openapi_token", return_value="token"
             ), patch("sys.argv", argv):
                 result = sip_quickstart.main()
         return result, requests

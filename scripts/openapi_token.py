@@ -1,0 +1,51 @@
+import os
+import subprocess
+
+
+CREDENTIAL_READER = """
+import os
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from fastcall.infrastructure.security import secret_codec_from_env
+from fastcall.infrastructure.unit_of_work import SqlAlchemyUnitOfWork
+
+engine = create_engine(os.environ.get("FASTCALL_DATABASE_URL") or os.environ["DATABASE_URL"])
+uow = SqlAlchemyUnitOfWork(sessionmaker(engine)())
+try:
+    credential = uow.credentials.get_active_main("tenant_default")
+    if credential is None:
+        raise RuntimeError("Active Tenant credential is missing")
+    token = secret_codec_from_env().decrypt(
+        credential.token_ciphertext, credential.token_key_version
+    )
+finally:
+    uow.close()
+    engine.dispose()
+print(token)
+"""
+
+
+def resolve_openapi_token(config):
+    explicit = os.getenv("FASTCALL_OPENAPI_TOKEN", "").strip()
+    if explicit:
+        return explicit
+    container = (
+        os.getenv("FASTCALL_API_CONTAINER")
+        or config.get("FASTCALL_API_CONTAINER")
+        or "fastcall-fastcall-api-1"
+    )
+    token = ""
+    try:
+        result = subprocess.run(
+            ["docker", "exec", container, "python", "-c", CREDENTIAL_READER],
+            check=True, capture_output=True, text=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        result = None
+    if result is not None:
+        token = result.stdout.strip()
+    if not token:
+        token = config.get("FASTCALL_OPENAPI_TOKEN", "").strip()
+    if not token:
+        raise RuntimeError("No current Tenant Open API credential is available")
+    return token
