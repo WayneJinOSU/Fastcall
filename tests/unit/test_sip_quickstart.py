@@ -72,6 +72,12 @@ class SipQuickstartTests(unittest.TestCase):
             requests[0][1], "/openapi/v1/outbound-tasks/customer-task_1.2"
         )
 
+    def test_api_base_url_can_target_k3s_load_balancer(self):
+        with patch.dict("os.environ", {"FASTCALL_API_BASE_URL": "http://67.216.193.82/"}):
+            self.assertEqual(
+                sip_quickstart.api_base_url({}), "http://67.216.193.82"
+            )
+
     def test_help_works_without_deployment_configuration(self):
         with tempfile.TemporaryDirectory() as directory:
             with patch.object(

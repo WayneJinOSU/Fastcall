@@ -2,6 +2,7 @@
 import argparse
 import datetime
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -52,6 +53,12 @@ def api_request(base_url, token, method, path, payload=None):
         raise RuntimeError(f"Open API {method} {path} failed: {error.reason}") from error
 
 
+def api_base_url(config):
+    return os.getenv(
+        "FASTCALL_API_BASE_URL", f"http://localhost:{config.get('FASTCALL_HTTP_PORT', '8080')}"
+    ).rstrip("/")
+
+
 def parse_arguments(config):
     parser = argparse.ArgumentParser(
         description="Create and start a normal outbound task for a registered SIP App."
@@ -86,7 +93,7 @@ def main():
     if not ENV_FILE.exists():
         raise RuntimeError("deploy/.env.compose is missing; run scripts/bootstrap_compose.sh first")
     token = resolve_openapi_token(config)
-    base_url = f"http://localhost:{config.get('FASTCALL_HTTP_PORT', '8080')}"
+    base_url = api_base_url(config)
     customer_task_id = arguments.customer_task_id or (
         "sip-" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
     )
