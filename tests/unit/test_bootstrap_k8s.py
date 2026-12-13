@@ -81,6 +81,14 @@ class BootstrapK8sTests(unittest.TestCase):
         )
         self.assertEqual(names, {"call_record", "call_transcript", "call_analysis"})
 
+    def test_api_service_can_be_exposed_without_caddy(self):
+        document = bootstrap_k8s.render_control({
+            "PROJECT": "fastcall-k8s", "FASTCALL_IMAGE": "fastcall:dev",
+            "APP_ENV": "prod", "FASTCALL_CELL_STALE_SECONDS": "30",
+        })
+        self.assertIn("type: LoadBalancer", document)
+        self.assertIn("targetPort: 8766", document)
+
     def test_mysql_manifest_reuses_named_pvc(self):
         document = bootstrap_k8s.render_mysql({
             "PROJECT": "fastcall-k8s", "K8S_MYSQL_IMAGE": "mysql:8.4",

@@ -43,6 +43,7 @@ metadata:
   name: fastcall-api
   namespace: ${PROJECT}
 spec:
+  type: LoadBalancer
   selector:
     app: fastcall-api
   ports:
