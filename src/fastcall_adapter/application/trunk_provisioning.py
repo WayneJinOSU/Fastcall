@@ -26,11 +26,14 @@ def _escape(value):
 
 def render_gateway_xml(trunk, password=None):
     from_user = trunk.from_user or (trunk.sip_username if trunk.register else "")
+    proxy = trunk.outbound_proxy or f"{trunk.host}:{trunk.port}"
+    if trunk.outbound_proxy and ":" not in proxy:
+        proxy = f"{proxy}:{trunk.port}"
     lines = [
         f'<gateway name="{_escape(trunk.code)}">',
-        f'  <param name="proxy" value="{_escape(trunk.host)}:{trunk.port}"/>',
-        f'  <param name="realm" value="{_escape(trunk.host)}"/>',
-        f'  <param name="from-domain" value="{_escape(trunk.host)}"/>',
+        f'  <param name="proxy" value="{_escape(proxy)}"/>',
+        f'  <param name="realm" value="{_escape(trunk.auth_realm or trunk.host)}"/>',
+        f'  <param name="from-domain" value="{_escape(trunk.from_domain or trunk.host)}"/>',
     ]
     if from_user:
         lines.append(f'  <param name="from-user" value="{_escape(from_user)}"/>')

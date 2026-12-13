@@ -664,6 +664,40 @@ class MySQLIntegrationTests(unittest.TestCase):
         from fastcall.infrastructure.database import Database
         Database(self.engine, self.sessions).verify()
 
+    def test_trunk_routing_upgrade_preserves_existing_default_route(self):
+        self.uow.session.add(SipTrunkModel(
+            id="trunk-routing-upgrade", organization_id="org_default", code="routing-upgrade",
+            display_name="Routing upgrade", provider="test", destination_prefix="1",
+            admin_status="disabled", max_concurrent_calls=2, calls_per_minute=30,
+            host="sip.example.com", port=5060, transport="udp", register=False,
+            sip_username="", from_user="", caller_id_in_from=False,
+            outbound_plus_replacement="", config_revision=1, state_version=1,
+            created_at=datetime.datetime.now(datetime.timezone.utc),
+            updated_at=datetime.datetime.now(datetime.timezone.utc),
+        ))
+        self.uow.commit()
+        with self.engine.begin() as connection:
+            connection.execute(text("""
+                ALTER TABLE sip_trunk
+                DROP COLUMN outbound_proxy,
+                DROP COLUMN auth_realm,
+                DROP COLUMN from_domain
+            """))
+
+        self._execute_sql_file("deploy/mysql/fastcall_trunk_routing_upgrade.sql")
+
+        self.uow.session.expire_all()
+        trunk = self.uow.session.get(SipTrunkModel, "trunk-routing-upgrade")
+        self.assertIsNone(trunk.outbound_proxy)
+        self.assertIsNone(trunk.auth_realm)
+        self.assertIsNone(trunk.from_domain)
+        self.assertEqual(trunk.host, "sip.example.com")
+        self.assertEqual(trunk.config_revision, 1)
+        from fastcall.infrastructure.database import Database
+        from fastcall_adapter.infrastructure.database import Database as AdapterDatabase
+        Database(self.engine, self.sessions).verify()
+        AdapterDatabase(self.engine, self.sessions).verify()
+
     def test_adapter_owner_uses_database_time_and_atomic_takeover(self):
         report = self.apps.validate(self.app["app_id"], 1, self.validator)
         published = PublicationUseCase(self.uow, self.validator).publish(

@@ -128,7 +128,9 @@ class TrunkProvisionerTests(unittest.TestCase):
     def test_renderer_covers_registering_and_ip_auth_gateways(self):
         content = render_gateway_xml(self.trunk, "secret-a")
         self.assertIn('<gateway name="voip12">', content)
-        self.assertIn('value="sip.12voip.com:5060"', content)
+        self.assertIn('<param name="proxy" value="sip.12voip.com:5060"/>', content)
+        self.assertIn('<param name="realm" value="sip.12voip.com"/>', content)
+        self.assertIn('<param name="from-domain" value="sip.12voip.com"/>', content)
         self.assertIn('<param name="from-user" value="account-a"/>', content)
         self.assertIn('<param name="password" value="secret-a"/>', content)
         self.trunk.register = False
@@ -138,6 +140,21 @@ class TrunkProvisionerTests(unittest.TestCase):
         self.assertNotIn("password", content)
         self.assertNotIn("from-user", content)
         self.assertIn('<param name="register" value="false"/>', content)
+
+    def test_renderer_separates_fixed_proxy_from_sip_identity(self):
+        self.trunk.outbound_proxy = "77.72.169.129"
+        self.trunk.auth_realm = "sip.12voip.com"
+        self.trunk.from_domain = "12voip.com"
+
+        content = render_gateway_xml(self.trunk, "secret-a")
+
+        self.assertIn('<param name="proxy" value="77.72.169.129:5060"/>', content)
+        self.assertIn('<param name="realm" value="sip.12voip.com"/>', content)
+        self.assertIn('<param name="from-domain" value="12voip.com"/>', content)
+
+        self.trunk.outbound_proxy = "77.72.169.134:5070"
+        content = render_gateway_xml(self.trunk, "secret-a")
+        self.assertIn('<param name="proxy" value="77.72.169.134:5070"/>', content)
 
     def test_apply_writes_gateway_and_marks_applied_once(self):
         gateway = FakeGateway()

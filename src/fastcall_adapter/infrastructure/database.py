@@ -22,6 +22,7 @@ REQUIRED_TABLES = {
 REQUIRED_NULLABLE_COLUMNS = {
     "robot_app": {"max_concurrent_calls", "calls_per_minute", "next_dial_at"},
     "outbound_task": {"max_concurrent_calls", "calls_per_minute"},
+    "sip_trunk": {"outbound_proxy", "auth_realm", "from_domain"},
 }
 REQUIRED_NON_NULLABLE_COLUMNS = {
     "robot_app": {"quota_version"},
@@ -47,6 +48,7 @@ REQUIRED_COLUMNS = {
     "call_blacklist": {"organization_id", "tenant_id"},
     "outbound_call_analysis": {"business_result"},
     "adapter_cell": {"lifecycle_drain_epoch", "lifecycle_drain_boot_id"},
+    "sip_trunk": {"outbound_proxy", "auth_realm", "from_domain"},
     "sip_trunk_health": {"cell_id", "freeswitch_instance_id", "registration_epoch"},
 }
 

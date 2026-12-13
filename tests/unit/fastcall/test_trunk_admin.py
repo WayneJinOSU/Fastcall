@@ -113,6 +113,9 @@ class TrunkAdminTests(unittest.TestCase):
         response = self.create(register=False, sip_username="", password=None)
         self.assertEqual(response.status_code, 201, response.text)
         self.assertFalse(response.json()["password_configured"])
+        self.assertIsNone(response.json()["outbound_proxy"])
+        self.assertIsNone(response.json()["auth_realm"])
+        self.assertIsNone(response.json()["from_domain"])
 
     def test_password_is_encrypted_with_aad_and_never_returned(self):
         response = self.create()
@@ -132,6 +135,53 @@ class TrunkAdminTests(unittest.TestCase):
         with self.assertRaises(RobotConfigError):
             self.codec.decrypt(secret.password_ciphertext, "v1", aad="wrong-aad")
         uow.close()
+
+    def test_optional_gateway_route_can_be_updated_and_cleared(self):
+        trunk = self.create(
+            outbound_proxy="77.72.169.129", auth_realm="sip.12voip.com",
+            from_domain="sip.12voip.com",
+        ).json()
+        self.assertEqual(trunk["outbound_proxy"], "77.72.169.129")
+        self.assertEqual(trunk["auth_realm"], "sip.12voip.com")
+        self.assertEqual(trunk["from_domain"], "sip.12voip.com")
+
+        updated = self.client.put(f"/console/api/v1/trunks/{trunk['trunk_id']}", json={
+            "outbound_proxy": "", "auth_realm": "  ", "from_domain": None,
+            "expected_state_version": 1,
+        }, headers=self.headers)
+
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertIsNone(updated.json()["outbound_proxy"])
+        self.assertIsNone(updated.json()["auth_realm"])
+        self.assertEqual(updated.json()["from_domain"], "sip.12voip.com")
+        self.assertEqual(updated.json()["config_revision"], 2)
+        self.assertEqual(updated.json()["apply_state"], "pending")
+
+    def test_each_optional_gateway_field_bumps_revision_and_can_be_cleared(self):
+        for field, value in (
+            ("outbound_proxy", "77.72.169.129"),
+            ("auth_realm", "sip.12voip.com"),
+            ("from_domain", "sip.12voip.com"),
+        ):
+            with self.subTest(field=field):
+                trunk = self.create(code=f"route-{field.replace('_', '-')}").json()
+                updated = self.client.put(
+                    f"/console/api/v1/trunks/{trunk['trunk_id']}",
+                    json={field: value, "expected_state_version": 1}, headers=self.headers,
+                )
+                self.assertEqual(updated.status_code, 200, updated.text)
+                self.assertEqual(updated.json()[field], value)
+                self.assertEqual(updated.json()["config_revision"], 2)
+                self.assertEqual(updated.json()["apply_state"], "pending")
+
+                cleared = self.client.put(
+                    f"/console/api/v1/trunks/{trunk['trunk_id']}",
+                    json={field: "", "expected_state_version": 2}, headers=self.headers,
+                )
+                self.assertEqual(cleared.status_code, 200, cleared.text)
+                self.assertIsNone(cleared.json()[field])
+                self.assertEqual(cleared.json()["config_revision"], 3)
+                self.assertEqual(cleared.json()["apply_state"], "pending")
 
     def test_gateway_edit_bumps_config_revision_but_status_change_does_not(self):
         trunk = self.create().json()
@@ -314,11 +364,35 @@ class TrunkAdminTests(unittest.TestCase):
         self.assertEqual(item["health_state"], "unknown")
         self.assertEqual(item["apply_state"], "applied")
 
+    def test_update_rejects_invalid_optional_gateway_fields(self):
+        trunk = self.create().json()
+        for field, value in (
+            ("outbound_proxy", "https://sip.12voip.com"),
+            ("outbound_proxy", "sip.12voip.com:65536"),
+            ("auth_realm", "sip.12voip.com:5060"),
+            ("from_domain", "sip.12voip.com/path"),
+        ):
+            with self.subTest(field=field, value=value):
+                response = self.client.put(
+                    f"/console/api/v1/trunks/{trunk['trunk_id']}",
+                    json={field: value, "expected_state_version": 1}, headers=self.headers,
+                )
+                self.assertEqual(response.status_code, 400, response.text)
+        current = self.client.get("/console/api/v1/trunks").json()["items"][0]
+        self.assertEqual(current["config_revision"], 1)
+        self.assertEqual(current["state_version"], 1)
+
     def test_unsafe_identity_and_host_are_rejected(self):
         self.assertEqual(self.create(host="sip.12voip.com:5060").status_code, 400)
         self.assertEqual(self.create(sip_username="bad user").status_code, 400)
         self.assertEqual(self.create(code="BadCode").status_code, 400)
         self.assertEqual(self.create(outbound_plus_replacement="0a").status_code, 400)
+        self.assertEqual(self.create(outbound_proxy="https://sip.12voip.com").status_code, 400)
+        self.assertEqual(self.create(outbound_proxy="user@sip.12voip.com").status_code, 400)
+        self.assertEqual(self.create(outbound_proxy="sip.12voip.com:0").status_code, 400)
+        self.assertEqual(self.create(outbound_proxy="sip.12voip.com:65536").status_code, 400)
+        self.assertEqual(self.create(auth_realm="sip.12voip.com:5060").status_code, 400)
+        self.assertEqual(self.create(from_domain="sip.12voip.com/path").status_code, 400)
 
 
 if __name__ == "__main__":

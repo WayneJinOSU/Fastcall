@@ -166,8 +166,9 @@ POST   /webhook-deliveries/{id}/reset    # 仅 failed，沿用原 event_id/paylo
 
 ### 5.3.2 SIP 供应商管理（2026-12 起）
 
-- `sip_trunk` 直接保存接入参数：`host/port/transport/register/sip_username/from_user/caller_id_in_from/outbound_plus_replacement`；`sip_trunk_secret` 一对一保存密码密文（AES-GCM + AAD=`sip_trunk_secret:{trunk_id}:password`），只重置不回显。
+- `sip_trunk` 直接保存接入参数：`host/port/transport/outbound_proxy/auth_realm/from_domain/register/sip_username/from_user/caller_id_in_from/outbound_plus_replacement`；`sip_trunk_secret` 一对一保存密码密文（AES-GCM + AAD=`sip_trunk_secret:{trunk_id}:password`），只重置不回显。
 - 三种认证形态：账号密码注册（如 12voip）、纯 IP 白名单（register=false 无凭据）、免注册 + digest 认证（register=false 有凭据）。`outbound_plus_replacement` 仅在 Adapter originate 前替换被叫前导 `+`（如 `00`），路由仍按原始 E.164。
+- 可选路由/身份配置相互独立：信令路由为 `outbound_proxy`，缺省为 `host:port`；鉴权域为 `auth_realm or host`；主叫域为 `from_domain or host`。代理可写 DNS 名或 IPv4，并可省略端口使用 `port`；鉴权域和主叫域不接受端口。Console 高级选项可填写或用空字符串清除，清除后保存为 NULL。普通/SRV 供应商三项留空即保持原行为；只有供应商明确要求时才固定代理，不把代理 IP 用作鉴权域或主叫域，也不全局关闭 SRV。
 - **三 revision**：`state_version` 仅乐观锁；`config_revision` 仅在 Gateway 配置字段或密码变化时递增；Adapter 回写 `applied_config_revision`，健康探测回写 `health_observed_config_revision`。enable/drain/disable 不动 config_revision；启用要求已应用、双 revision 匹配且健康新鲜（后端强制）。
 - 线路 Code 自动生成（`trunk-<12hex>`），不在表单暴露；trunk/grant 全部管理动作写审计。
 
@@ -194,9 +195,11 @@ POST   /webhook-deliveries/{id}/reset    # 仅 failed，沿用原 event_id/paylo
 
 控制面启动要求 MySQL PyMySQL URL、七种互不相同的 API/内部 token，以及 Console actor、密码哈希和至少 32 字符 session secret。还必须提供 `FASTCALL_ENCRYPTION_KEYS_JSON`、`FASTCALL_ENCRYPTION_ACTIVE_VERSION`、`FASTCALL_HMAC_KEYS_JSON`、`FASTCALL_HMAC_ACTIVE_VERSION`。仅配置外呼 Open API 凭据不足以启动完整控制面。
 
-Fast-Call 当前 schema 由 `deploy/mysql/fastcall_current_schema.sql` 提供，包含 Organization/Tenant/membership、credential、Webhook endpoint/secret/delivery、Trunk 接入参数/secret/grant/health、App 可选共享额度、归属与 route failover 字段。开发库升级脚本：`fastcall_provider_upgrade.sql`（供应商管理）、`fastcall_callback_upgrade.sql`（回调管理）、`fastcall_app_quota_upgrade.sql`（App 共享额度）、`fastcall_app_only_quota_upgrade.sql`（Task `quota_mode`、旧额度 nullable 与 CHECK）、`fastcall_call_history_upgrade.sql`（Tenant 通话历史索引）、`adapter_owner_upgrade.sql`（单副本 owner epoch/lease/originate deadline）、`adapter_cell_upgrade.sql`（默认 Cell 与 FreeSWITCH incarnation）、`adapter_cell_trunk_upgrade.sql`（Cell+Trunk 复合健康键、当前 writer 元组和双外键）、`adapter_cell_lifecycle_upgrade.sql`（与人工状态分离的 lifecycle drain 字段）。
+Fast-Call 当前 schema 由 `deploy/mysql/fastcall_current_schema.sql` 提供，包含 Organization/Tenant/membership、credential、Webhook endpoint/secret/delivery、Trunk 接入参数/secret/grant/health、App 可选共享额度、归属与 route failover 字段。开发库升级脚本：`fastcall_provider_upgrade.sql`（供应商管理）、`fastcall_callback_upgrade.sql`（回调管理）、`fastcall_app_quota_upgrade.sql`（App 共享额度）、`fastcall_app_only_quota_upgrade.sql`（Task `quota_mode`、旧额度 nullable 与 CHECK）、`fastcall_call_history_upgrade.sql`（Tenant 通话历史索引）、`adapter_owner_upgrade.sql`（单副本 owner epoch/lease/originate deadline）、`adapter_cell_upgrade.sql`（默认 Cell 与 FreeSWITCH incarnation）、`adapter_cell_trunk_upgrade.sql`（Cell+Trunk 复合健康键、当前 writer 元组和双外键）、`adapter_cell_lifecycle_upgrade.sql`（与人工状态分离的 lifecycle drain 字段）、`fastcall_trunk_routing_upgrade.sql`（可空信令代理、鉴权域和主叫域）。
 
-应用-only 上线先执行 DDL，再部署 Adapter，最后部署 Fastcall API/Scheduler；全部组件支持 `quota_mode` 前不得创建 `app` 模式 Task。存在非终态 `app` 模式 Task 时禁止回滚到不识别该模式的旧二进制，避免旧版本把 NULL 当作 Task 数值或重新叠加任务容量。旧模式 Task 在新组件上继续保持原语义。全新数据库直接导入该文件；启动时检查实际必需表和关键字段，不依赖 Alembic 或版本表。前 Tenant 旧库必须备份后显式执行 `deploy/mysql/fastcall_tenant_upgrade.sql`，不做启动时自动迁移；业务测试仍必须使用独立数据库。
+应用-only 上线先执行 DDL，再部署 Adapter，最后部署 Fastcall API/Scheduler；全部组件支持 `quota_mode` 前不得创建 `app` 模式 Task。
+
+Trunk 路由/身份字段上线同样必须先执行 `fastcall_trunk_routing_upgrade.sql`，再把**全部 Cell 的 Adapter** 升级到支持新字段的版本并确认既有配置收敛，之后才能升级 Fastcall API/Console 或开始配置三个新字段。旧 Adapter 不识别新列，混合版本期间若提前修改配置，可能把未渲染的新 revision 错标为 applied。回滚旧二进制前必须先用新版本清空三个字段，等待全部 Cell applied 且健康，再回滚；不得在新二进制运行期间删除这些列。存在非终态 `app` 模式 Task 时禁止回滚到不识别该模式的旧二进制，避免旧版本把 NULL 当作 Task 数值或重新叠加任务容量。旧模式 Task 在新组件上继续保持原语义。全新数据库直接导入该文件；启动时检查实际必需表和关键字段，不依赖 Alembic 或版本表。前 Tenant 旧库必须备份后显式执行 `deploy/mysql/fastcall_tenant_upgrade.sql`，不做启动时自动迁移；业务测试仍必须使用独立数据库。
 
 ## 8. 测试与修改指引
 

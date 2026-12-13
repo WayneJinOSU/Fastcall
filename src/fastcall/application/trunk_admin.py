@@ -17,9 +17,10 @@ from fastcall_core.infrastructure.routing_orm import (
 
 
 GATEWAY_CONFIG_FIELDS = {
-    "host", "port", "transport", "register", "sip_username",
-    "from_user", "caller_id_in_from",
+    "host", "port", "transport", "outbound_proxy", "auth_realm", "from_domain",
+    "register", "sip_username", "from_user", "caller_id_in_from",
 }
+OPTIONAL_GATEWAY_FIELDS = ("outbound_proxy", "auth_realm", "from_domain")
 SAFE_SIP_USER = r"[A-Za-z0-9_.!~*'()&=+$,?-]+"
 
 
@@ -89,6 +90,8 @@ class TrunkAdminUseCase:
     def create_trunk(self, data, actor):
         code = (data.get("code") or "").strip() or f"trunk-{uuid.uuid4().hex[:12]}"
         data = {**data, "code": code}
+        for field in OPTIONAL_GATEWAY_FIELDS:
+            data[field] = (data.get(field) or "").strip() or None
         self._validate_trunk(data)
         self._require_credentials(data, secret=None, creating=True)
         SqlAlchemySchedulerStateRepository(self.uow.session).initialize()
@@ -102,7 +105,8 @@ class TrunkAdminUseCase:
             calls_per_minute=data["calls_per_minute"],
             host=data["host"], port=data.get("port", 5060),
             transport=data.get("transport", "udp"), register=data.get("register", True),
-            sip_username=data.get("sip_username", ""),
+            outbound_proxy=data["outbound_proxy"], auth_realm=data["auth_realm"],
+            from_domain=data["from_domain"], sip_username=data.get("sip_username", ""),
             from_user=data.get("from_user", ""),
             caller_id_in_from=data.get("caller_id_in_from", False),
             outbound_plus_replacement=data.get("outbound_plus_replacement", ""),
@@ -160,6 +164,9 @@ class TrunkAdminUseCase:
             "host": data.get("host", trunk.host),
             "port": data.get("port", trunk.port),
             "transport": data.get("transport", trunk.transport),
+            "outbound_proxy": data.get("outbound_proxy", trunk.outbound_proxy),
+            "auth_realm": data.get("auth_realm", trunk.auth_realm),
+            "from_domain": data.get("from_domain", trunk.from_domain),
             "register": data.get("register", trunk.register),
             "sip_username": data.get("sip_username", trunk.sip_username),
             "from_user": data.get("from_user", trunk.from_user),
@@ -168,6 +175,9 @@ class TrunkAdminUseCase:
                 "outbound_plus_replacement", trunk.outbound_plus_replacement
             ),
         }
+        for field in OPTIONAL_GATEWAY_FIELDS:
+            if field in data:
+                values[field] = (values[field] or "").strip() or None
         self._validate_trunk({**self._trunk_view(trunk), **values})
         if values["admin_status"] not in {"enabled", "draining", "disabled"}:
             raise RobotConfigError("INVALID_TRUNK_STATUS", "Invalid Trunk status")
@@ -364,6 +374,23 @@ class TrunkAdminUseCase:
             raise RobotConfigError("INVALID_TRUNK_PORT", "Invalid SIP port")
         if data.get("transport", "udp") not in {"udp", "tcp"}:
             raise RobotConfigError("INVALID_TRUNK_TRANSPORT", "Transport must be udp or tcp")
+        proxy = data.get("outbound_proxy")
+        if proxy and not re.fullmatch(
+            r"[A-Za-z0-9.-]+(?::[0-9]{1,5})?", proxy
+        ):
+            raise RobotConfigError(
+                "INVALID_TRUNK_PROXY", "Outbound proxy must be a DNS name or IPv4 address"
+            )
+        if proxy and ":" in proxy:
+            proxy_port = int(proxy.rsplit(":", 1)[1])
+            if not 1 <= proxy_port <= 65535:
+                raise RobotConfigError("INVALID_TRUNK_PROXY", "Invalid outbound proxy port")
+        for field in ("auth_realm", "from_domain"):
+            value = data.get(field)
+            if value and not re.fullmatch(r"[A-Za-z0-9.-]+", value):
+                raise RobotConfigError(
+                    "INVALID_TRUNK_DOMAIN", f"{field} must be a DNS name or IPv4 address"
+                )
         for field in ("sip_username", "from_user"):
             value = data.get(field, "")
             if value and not re.fullmatch(SAFE_SIP_USER, value):
@@ -391,6 +418,8 @@ class TrunkAdminUseCase:
             "max_concurrent_calls": trunk.max_concurrent_calls,
             "calls_per_minute": trunk.calls_per_minute,
             "host": trunk.host, "port": trunk.port, "transport": trunk.transport,
+            "outbound_proxy": trunk.outbound_proxy, "auth_realm": trunk.auth_realm,
+            "from_domain": trunk.from_domain,
             "register": trunk.register, "sip_username": trunk.sip_username,
             "from_user": trunk.from_user, "caller_id_in_from": trunk.caller_id_in_from,
             "outbound_plus_replacement": trunk.outbound_plus_replacement,

@@ -177,6 +177,7 @@ class SchemaStartupTests(unittest.TestCase):
             "token_ciphertext", "token_key_version", "token_suffix", "active_main_tenant_id",
             "email", "password_hash", "display_name", "role", "status", "auth_version", "id", "created_at", "updated_at",
             "max_concurrent_calls", "calls_per_minute", "next_dial_at", "quota_version", "quota_mode",
+            "outbound_proxy", "auth_realm", "from_domain",
         }
         with patch("fastcall.infrastructure.database.inspect") as inspector:
             inspector.return_value.get_table_names.return_value = tables
@@ -209,6 +210,7 @@ class SchemaStartupTests(unittest.TestCase):
                     "name": name,
                     "nullable": name in {
                         "max_concurrent_calls", "calls_per_minute", "next_dial_at",
+                        "outbound_proxy", "auth_realm", "from_domain",
                     },
                 }
                 for name in columns

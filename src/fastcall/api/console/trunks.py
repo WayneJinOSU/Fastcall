@@ -25,6 +25,9 @@ class TrunkRequest(RequestModel):
     host: str = Field(min_length=1, max_length=255)
     port: int = Field(default=5060, ge=1, le=65535)
     transport: str = Field(default="udp")
+    outbound_proxy: str | None = Field(default=None, max_length=255)
+    auth_realm: str | None = Field(default=None, max_length=255)
+    from_domain: str | None = Field(default=None, max_length=255)
     register: bool = True
     sip_username: str = Field(default="", max_length=255)
     from_user: str = Field(default="", max_length=255)
@@ -43,6 +46,9 @@ class TrunkUpdateRequest(RequestModel):
     host: str | None = None
     port: int | None = Field(default=None, ge=1, le=65535)
     transport: str | None = None
+    outbound_proxy: str | None = Field(default=None, max_length=255)
+    auth_realm: str | None = Field(default=None, max_length=255)
+    from_domain: str | None = Field(default=None, max_length=255)
     register: bool | None = None
     sip_username: str | None = None
     from_user: str | None = None

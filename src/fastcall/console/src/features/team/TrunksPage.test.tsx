@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import TrunksPage from './TrunksPage';
 import * as api from './api';
@@ -13,7 +13,8 @@ const trunkFixture = {
   trunk_id: 'trunk-a', code: 'a', display_name: 'A', destination_prefix: '1',
   admin_status: 'enabled', health_state: 'healthy', max_concurrent_calls: 10,
   calls_per_minute: 60, state_version: 1, host: 'sip.example.com', port: 5060,
-  transport: 'udp', register: true, sip_username: 'user', from_user: '',
+  transport: 'udp', outbound_proxy: null, auth_realm: null, from_domain: null,
+  register: true, sip_username: 'user', from_user: '',
   caller_id_in_from: false, outbound_plus_replacement: '', password_configured: true,
   password_set_at: null, config_revision: 1, registration_state: 'reged',
   apply_state: 'applied', applied_config_revision: 1, apply_error: null,
@@ -40,13 +41,38 @@ describe('TrunksPage', () => {
     fireEvent.change(screen.getByLabelText('SIP 用户名'), { target: { value: 'account-a' } });
     fireEvent.change(screen.getByLabelText('SIP 密码'), { target: { value: 'secret-a' } });
     fireEvent.change(screen.getByLabelText('目的前缀'), { target: { value: '86' } });
+    fireEvent.change(screen.getByLabelText('固定信令代理'), { target: { value: '77.72.169.129' } });
+    fireEvent.change(screen.getByLabelText('鉴权域'), { target: { value: 'sip.12voip.com' } });
+    fireEvent.change(screen.getByLabelText('From 域'), { target: { value: 'sip.12voip.com' } });
     fireEvent.submit(container.querySelector('form')!);
 
     await waitFor(() => expect(api.createTrunk).toHaveBeenCalledWith(expect.objectContaining({
       host: 'sip.12voip.com', sip_username: 'account-a',
       password: 'secret-a', register: true, destination_prefix: '86',
+      outbound_proxy: '77.72.169.129', auth_realm: 'sip.12voip.com',
+      from_domain: 'sip.12voip.com',
     })));
     expect(screen.queryByLabelText('线路 Code')).not.toBeInTheDocument();
+  });
+
+  it('loads a fixed proxy for editing and clears it with an empty value', async () => {
+    vi.mocked(api.browseTrunks).mockResolvedValue({ items: [{
+      ...trunkFixture, outbound_proxy: '77.72.169.129', auth_realm: 'sip.example.com',
+      from_domain: 'sip.example.com',
+    }], total: 1, next_cursor: null });
+    vi.mocked(api.updateTrunk).mockResolvedValue(trunkFixture);
+    render(<MemoryRouter><TrunksPage /></MemoryRouter>);
+
+    fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByLabelText('固定信令代理')).toHaveValue('77.72.169.129');
+    fireEvent.change(within(dialog).getByLabelText('固定信令代理'), { target: { value: '' } });
+    fireEvent.submit(dialog);
+
+    await waitFor(() => expect(api.updateTrunk).toHaveBeenCalledWith('trunk-a', expect.objectContaining({
+      outbound_proxy: '', auth_realm: 'sip.example.com', from_domain: 'sip.example.com',
+      expected_state_version: 1,
+    })));
   });
 
   it('hides credential fields for IP-whitelist providers', async () => {

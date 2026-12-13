@@ -38,6 +38,9 @@ export interface TrunkItem {
   host: string;
   port: number;
   transport: string;
+  outbound_proxy: string | null;
+  auth_realm: string | null;
+  from_domain: string | null;
   register: boolean;
   sip_username: string;
   from_user: string;

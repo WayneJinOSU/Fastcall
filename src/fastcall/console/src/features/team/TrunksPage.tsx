@@ -30,6 +30,9 @@ interface FormState {
   cpm: number;
   port: number;
   transport: string;
+  outboundProxy: string;
+  authRealm: string;
+  fromDomain: string;
   fromUser: string;
   plusReplacement: string;
   callerIdInFrom: boolean;
@@ -37,7 +40,8 @@ interface FormState {
 
 const EMPTY_FORM: FormState = {
   authMode: 'register', code: '', displayName: '', host: '', username: '', password: '',
-  prefix: '', capacity: 2, cpm: 30, port: 5060, transport: 'udp', fromUser: '',
+  prefix: '', capacity: 2, cpm: 30, port: 5060, transport: 'udp',
+  outboundProxy: '', authRealm: '', fromDomain: '', fromUser: '',
   plusReplacement: '', callerIdInFrom: false,
 };
 
@@ -47,7 +51,9 @@ function formFromTrunk(trunk: TrunkItem): FormState {
     code: trunk.code, displayName: trunk.display_name, host: trunk.host,
     username: trunk.sip_username, password: '', prefix: trunk.destination_prefix,
     capacity: trunk.max_concurrent_calls, cpm: trunk.calls_per_minute,
-    port: trunk.port, transport: trunk.transport, fromUser: trunk.from_user,
+    port: trunk.port, transport: trunk.transport,
+    outboundProxy: trunk.outbound_proxy || '', authRealm: trunk.auth_realm || '',
+    fromDomain: trunk.from_domain || '', fromUser: trunk.from_user,
     plusReplacement: trunk.outbound_plus_replacement,
     callerIdInFrom: trunk.caller_id_in_from,
   };
@@ -73,6 +79,9 @@ function TrunkFields({ form, editing, onChange }: {
     <details className="tenant-advanced"><summary>高级选项</summary><div className="tenant-form-grid two">
       <label className="tenant-field">SIP 端口<input aria-label="SIP 端口" type="number" min="1" max="65535" value={form.port} onChange={event => onChange({ port: Number(event.target.value) })} /></label>
       <label className="tenant-field">传输协议<Select ariaLabel="传输协议" value={form.transport} onChange={value => onChange({ transport: value })} options={[{ value: 'udp', label: 'UDP' }, { value: 'tcp', label: 'TCP' }]} /></label>
+      <label className="tenant-field">固定信令代理（可空）<input aria-label="固定信令代理" placeholder="主机或 IP[:端口]；默认使用 SIP 主机" value={form.outboundProxy} onChange={event => onChange({ outboundProxy: event.target.value })} /></label>
+      <label className="tenant-field">鉴权域（可空）<input aria-label="鉴权域" placeholder="默认使用 SIP 主机，如 sip.12voip.com" value={form.authRealm} onChange={event => onChange({ authRealm: event.target.value })} /></label>
+      <label className="tenant-field">From 域（可空）<input aria-label="From 域" placeholder="默认使用 SIP 主机，不使用代理 IP" value={form.fromDomain} onChange={event => onChange({ fromDomain: event.target.value })} /></label>
       <label className="tenant-field">From 用户（可空）<input aria-label="From 用户" placeholder={form.authMode === 'register' ? '默认使用 SIP 用户名' : '按服务商要求填主叫号码'} value={form.fromUser} onChange={event => onChange({ fromUser: event.target.value })} /></label>
       <label className="tenant-field">+ 替换前缀（可空）<input aria-label="拨号加号替换" placeholder="如 00；仅拨号前替换" value={form.plusReplacement} onChange={event => onChange({ plusReplacement: event.target.value })} /></label>
       <label className="tenant-field tenant-checkbox"><input aria-label="主叫号码放入 From" type="checkbox" checked={form.callerIdInFrom} onChange={event => onChange({ callerIdInFrom: event.target.checked })} />主叫号码放入 From</label>
@@ -85,6 +94,8 @@ function payloadOf(form: FormState, editing: boolean) {
     destination_prefix: form.prefix, max_concurrent_calls: form.capacity,
     calls_per_minute: form.cpm, host: form.host, port: form.port,
     transport: form.transport, register: form.authMode === 'register',
+    outbound_proxy: form.outboundProxy, auth_realm: form.authRealm,
+    from_domain: form.fromDomain,
     sip_username: form.authMode === 'ip' ? '' : form.username,
     from_user: form.fromUser, caller_id_in_from: form.callerIdInFrom,
     outbound_plus_replacement: form.plusReplacement,
