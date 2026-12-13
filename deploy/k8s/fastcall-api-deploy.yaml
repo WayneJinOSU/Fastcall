@@ -18,8 +18,22 @@ spec:
       containers:
         - name: fastcall-api
           image: ${FASTCALL_IMAGE}
+          command: ["sh", "-c"]
+          args:
+            - |
+              if [ -f /run/fastcall-console-tls/server.crt ]; then
+                uvicorn fastcall.main:app --host 0.0.0.0 --port 8766 &
+                exec uvicorn fastcall.main:app --host 0.0.0.0 --port 8767 --ssl-certfile /run/fastcall-console-tls/server.crt --ssl-keyfile /run/fastcall-console-tls/server.key
+              else
+                exec uvicorn fastcall.main:app --host 0.0.0.0 --port 8766
+              fi
           ports:
             - containerPort: 8766
+            - containerPort: 8767
+          volumeMounts:
+            - name: console-tls
+              mountPath: /run/fastcall-console-tls
+              readOnly: true
           env:
             - name: APP_ENV
               value: ${APP_ENV}
@@ -36,6 +50,11 @@ spec:
             httpGet:
               path: /state/up
               port: 8766
+      volumes:
+        - name: console-tls
+          secret:
+            secretName: ${FASTCALL_CONSOLE_TLS_SECRET}
+            optional: true
 ---
 apiVersion: v1
 kind: Service
@@ -47,5 +66,9 @@ spec:
   selector:
     app: fastcall-api
   ports:
-    - port: 80
+    - name: http
+      port: 80
       targetPort: 8766
+    - name: https
+      port: 443
+      targetPort: 8767

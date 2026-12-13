@@ -132,6 +132,7 @@ def render_control(values):
         "FASTCALL_IMAGE": values["FASTCALL_IMAGE"],
         "APP_ENV": values["APP_ENV"],
         "FASTCALL_CELL_STALE_SECONDS": values.get("FASTCALL_CELL_STALE_SECONDS", "30"),
+        "FASTCALL_CONSOLE_TLS_SECRET": values.get("FASTCALL_CONSOLE_TLS_SECRET", "fastcall-console-tls"),
     }
     documents = []
     for name in ("fastcall-api-deploy.yaml", "fastcall-outbound-deploy.yaml"):

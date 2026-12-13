@@ -88,6 +88,8 @@ class BootstrapK8sTests(unittest.TestCase):
         })
         self.assertIn("type: LoadBalancer", document)
         self.assertIn("targetPort: 8766", document)
+        self.assertIn("port: 443", document)
+        self.assertIn("secretName: fastcall-console-tls", document)
 
     def test_mysql_manifest_reuses_named_pvc(self):
         document = bootstrap_k8s.render_mysql({
