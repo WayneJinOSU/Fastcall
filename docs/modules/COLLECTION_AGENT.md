@@ -1,7 +1,5 @@
 # Collection Agent 模块设计
 
-> 维护说明（2026-12-06）：仅维护四份模块文档——`COLLECTION_AGENT.md`、`FASTCALL.md`、`FASTCALL_ADAPTER.md`、`FASTCALL_CORE.md`；其余 docs 均为历史资料，不再同步。
-
 ## 1. 职责与独立性
 
 `collection_agents` 是独立 AI 语音服务，基于 Pipecat 提供：
@@ -11,34 +9,19 @@
 - 中断、无响应、挂断、语音信箱和多语言处理。
 - 通话记录、完整 transcript、业务分析和独立落库。
 - Fast-Call 所需 Agent Session slot 与生命周期协议。
-- 通话分析完成后回传 Fast-Call（`services/analysis_push.py`，有界重试），用于合并进租户回调。
+- 本地分析尝试后回传 Fast-Call（`services/analysis_push.py`，含失败 fallback 和有界重试），用于合并进租户回调。
 
 Agent 不操作外呼 Task/Contact/Call，不连接 ESL，不决定重试，也不依赖 Fast-Call Webhook 或内部 Python 包。
 
 ## 2. 当前内部结构
 
-```text
-src/collection_agents/
-├── bots/
-│   ├── standard/                 # 标准轮转编排、生命周期、服务
-│   ├── realtime/                 # 实时资源、Provider、指标和观察器
-│   ├── copilot/                  # 事件协议与工具调用
-│   ├── helpers.py、observers.py、telephony.py
-├── processors/
-│   ├── common/                   # 无响应、语音信箱、挂断等通用处理器
-│   ├── standard/、realtime/、copilot/
-├── handlers/                     # 各模式业务动作，不组装 Bot
-├── services/                     # Provider、配置、语音信箱和音频资源；analysis_push.py 负责分析回传
-├── transport/                    # Telephony/Copilot WebSocket 协议
-├── notes/                        # 通话分析与工作流
-├── metrics/                      # 通话与 Provider 指标
-├── storage/                      # Agent 自有 DB 与通话数据
-├── server/                       # FastAPI app、routes、lifespan、warmup
-├── infra/                        # 日志、环境、路径、Sentry
-├── session_lifecycle.py          # Fast-Call 生命周期客户端协议
-├── session_registry.py           # 单 Call slot 与代际占用
-└── events.py                     # 内部领域事件
-```
+- `bots/`：Standard、Realtime、Copilot 的编排、Provider 协作和模式特定行为。
+- `processors/`、`handlers/`：无响应、语音信箱、挂断等通用处理器和业务动作。
+- `services/`：Provider、运行配置、语音信箱、音频资源和分析回传。
+- `transport/`：Telephony/Copilot WebSocket 协议；`text/`：文本归一化。
+- `notes/`、`metrics/`、`storage/`：分析、指标和 Agent 自有数据。
+- `server/`：FastAPI、生命周期、就绪检查和只读报表路由；`infra/`：日志、环境和路径。
+- `session_lifecycle.py`、`session_registry.py`：Fast-Call 生命周期协议和进程内 slot。
 
 根目录资源保持原位：`assets/` 存音频，`templates/streams.xml` 提供 TwiML，`data/` 存本地运行数据。`infra/paths.py` 统一推导这些路径。
 
@@ -59,7 +42,7 @@ src/collection_agents/
 | `GET /internal/v1/unassigned-call-records` | 仅供 Fast-Call owner 核查 unassigned/legacy_unassigned，不进入普通 Tenant 报表 |
 | `GET /`、`POST /` | 服务信息与 TwiML 响应 |
 
-Fast-Call 使用的 start payload 包含 `callUUID`、`claimGeneration`、`callee`、固定 `config`、`variables`、`robotVersionId` 和 `configHash`，并携带 `organizationId`、`tenantId`、`robotAppId`、`callSource`。只有带 `claimGeneration` 的请求启用 Fast-Call Session 协议；普通 `/ws-v2` 请求保持原流程，新记录显式为 `unassigned`，不归入 default Tenant。
+Fast-Call 使用的 start payload 包含 `callUUID`、`claimGeneration`、`callee`、固定 `config`、`variables`、`robotVersionId`、`configHash`，以及 snake_case 的 `organization_id`、`tenant_id`、`robot_app_id`。只有带 `claimGeneration` 的请求启用 Fast-Call Session 协议并推断为 `fastcall_outbound`；历史 Mock 才显式携带 `callSource=mock_call`。普通 `/ws-v2` 请求保持原流程，新记录显式为 `unassigned`，不归入 default Tenant。
 
 ## 4. Fast-Call Session 协议
 
@@ -70,7 +53,7 @@ Fast-Call 使用的 start payload 包含 `callUUID`、`claimGeneration`、`calle
 - 同一代际最多一次 WebSocket attach。
 - Pipeline、Provider、媒体和清理回调全部结束后才释放 slot。
 
-`server/routes.py` 将 slot attach、attached ACK 和 Pipeline 生命周期纳入同一 `try/finally`；attached 后断线、未收到 ACK 时也释放 slot。该路径由目标回归覆盖，不影响普通 `/ws-v2` 的来源语义。
+`server/routes.py` 将 slot attach、attached ACK 和 Pipeline 生命周期纳入同一 `try/finally`；attached 后断线、未收到 ACK 时也释放 slot，不影响普通 `/ws-v2` 的来源语义。
 
 ### 4.2 生命周期
 
@@ -78,8 +61,8 @@ Fast-Call 使用的 start payload 包含 `callUUID`、`claimGeneration`、`calle
 2. Fast-Call 持久化 attached 并返回 ACK。
 3. Agent 收到 ACK 后才初始化 Provider 和 Pipeline。
 4. ready 后发送 `session.ready` 并等待 ACK。
-5. pre-ready 本地失败先发送 `session.failed`；ACK 后才关闭。Adapter 终结当前 Call，不做 Session recovery；符合任务 RetryPolicy 时由 Scheduler 创建新 Call 重播。
-6. ready 后断线由 Adapter 判定失败并挂断，不做对话恢复。
+5. pre-ready 本地失败先发送 `session.failed`，收到 ACK 后关闭。
+6. ready 后断线按当前生命周期异常路径收尾，不做对话恢复；Call 的通道终结与重试由 Adapter/Scheduler 负责。
 
 事件使用稳定 ID：
 
@@ -126,9 +109,9 @@ BI 按固定 Asia/Shanghai 自然日聚合，日界线由 `zoneinfo` 转为 UTC 
 
 完整对话、号码、变量和录音不得因为 Fast-Call 集成而进入客户 Webhook。
 
-正常外呼的整通 WAV 由 Adapter 在接听后通过 FreeSWITCH `uuid_record` 写入 `/var/log/freeswitch/fastcall-{call_id}.wav`，由 `freeswitch-logs` 卷持久化。Agent 不复制音频、不负责录音存储、下载或生命周期管理；分析回传仍只包含白名单摘要，不包含录音。
+Agent 不复制、存储或管理通话录音，也不提供下载和生命周期管理；分析回传不包含录音。录音实现归 Adapter。
 
-**分析回传（2026-12 起）**：`_build_collection_note` 保存本地分析后调用 `push_analysis_to_fastcall`，向 Adapter `POST /internal/v1/calls/{call_id}/analysis` 推送（Bearer Agent token，`FASTCALL_ADAPTER_INTERNAL_URL` 默认 `http://adapter:8767`）。该地址是静态配置；多 Cell 环境的共享 Service 可将请求送到任一 Cell，接口按 Call/generation 写共享 MySQL，并不保证回到 Call 所属 Adapter。请求带 `claim_generation`、`analysis_id=analysis:{call_id}:{generation}`、`version` 与 `has_valid_dialogue`；仅白名单摘要字段（summary/tags/intent/label/businessResult，单字段最长 2000 字符），内部 workOrderId、call UUID、transcript 不透出。最多 3 次指数退避重试，失败只记录日志，不影响本地落库与通话。Fast-Call 侧在 60 秒窗口内把分析合并进 `contact.completed`；超时按无分析发送，不再补发。
+**分析回传**：`_build_collection_note` 在本地分析尝试后调用 `push_analysis_to_fastcall`，失败时也可能推送 fallback。请求使用 Bearer Agent token，目标为静态 `FASTCALL_ADAPTER_INTERNAL_URL`（默认 `http://adapter:8767`）；多 Cell 环境的共享 Service 可将请求送到任一 Cell，接口按 Call/generation 写共享 MySQL，不保证回到 Call 所属 Adapter。DTO 包含 `claim_generation`、`analysis_id=analysis:{call_id}:{generation}`、`version=1` 和 `has_valid_dialogue`；后者缺省为 `true`，调用方未显式传入时可能高估有效对话，属于当前限制。公开摘要仅含 `summary/tags/businessResult/business_result`，`intent/label` 也归一为 `tags`，单字段最长 2000 字符；workOrderId、call UUID、transcript 和录音不透出。最多 3 次指数退避，失败只记录日志，不影响本地落库与通话。Fast-Call 在 60 秒窗口内合并进 `contact.completed`，超时按无分析发送，不再补发。
 
 ## 7. 启动、资源与配置
 
@@ -146,6 +129,8 @@ BI 按固定 Asia/Shanghai 自然日聚合，日界线由 `zoneinfo` 转为 UTC 
 ```bash
 cp deploy/collection-agent.env.example deploy/.env.collection-agent
 # 填写外部 MySQL、与 Adapter 相同的 FASTCALL_AGENT_TOKEN、Adapter 地址和 Provider 密钥。
+# Compose 当前透传 Deepgram/Cartesia/ElevenLabs/OpenAI/OpenRouter/Deepseek/Azure/Volcengine；
+# 其他 Provider 需先在 environment 中补充对应密钥，不能只写入 env 文件。
 docker compose --env-file deploy/.env.collection-agent \
   -f deploy/collection-agent-compose.yaml up -d
 curl --fail http://127.0.0.1:8765/state/ready
@@ -176,7 +161,7 @@ kubectl -n "$PROJECT" rollout status deployment/collection-agent
 
 同一 namespace 的 Adapter/API 分别使用 `ws://collection-agent/ws-v2` 与 `http://collection-agent`；Agent 默认回传 `http://fastcall-adapter:8767`。Service 保持 ClusterIP，不提供原清单中的公网 Ingress。每通电话建立 WebSocket 后固定在一个 Pod，无需 sticky session；进程内 slot registry 只保护该 Pod 上的 attach，不需要为 Agent 横向扩容引入 Redis。当前 Adapter 已按 Cell 多实例部署，Call 在正常 dispatch 路径中固定 Cell，媒体启动前由所属 Adapter 校验 Cell/incarnation；共享 MySQL 的 Call/claim 状态和固定 `claim_generation` 再阻止第二个 Claim。Agent Pod 内的 slot registry 不是跨实例锁，Agent `/ws-v2` 与 `session-claim` 边界自身也不提供完整的 Cell fencing，不能拒绝所有“错误 Cell 的第一次 Claim”；调用方必须走 Call 所属 Adapter 的正常链路，不能把数据库 Claim 唯一性误当成完整的跨 Cell 隔离。
 
-每 Pod 的 `data` 和 `generated_tts` 使用 `emptyDir`，缓存可丢失并可独立重建，不能挂载共享可写 PVC 让多个进程竞争同一个 JSON registry。资源默认值只是起始配置，正式容量需按单 Pod 通话并发、Vosk/RNNoise 内存和数据库连接数压测；本轮不自动配置 HPA。
+每 Pod 的 `data` 和 `generated_tts` 使用 `emptyDir`，缓存可丢失并可独立重建，不能挂载共享可写 PVC 让多个进程竞争同一个 JSON registry。
 
 ## 8. 测试与修改约束
 
@@ -190,76 +175,39 @@ kubectl -n "$PROJECT" rollout status deployment/collection-agent
 
 ### 9.1 新旧配置分流
 
-- `data.config.schema_version == "robot-app/v1"` 进入新契约编译和严格变量校验。
-- 其他完整配置进入旧链路，保留默认 Provider、模型、语言和音色的兼容行为。
-- `robotCode` 只用于标识和追溯，不参与模式选择；不得因为旧请求存在 `config.code` 就切换为远程配置。
-- Fast-Call 直接下发固定配置、变量和版本信息，Agent 不持有 Resolve Token，不调用 Robot Config Service。
-
-新契约的编译顺序：
-
-```text
-校验版本元数据与 configHash
-→ 校验 data.variables
-→ 应用可选变量默认值
-→ 渲染 Prompt 和完整 Flow
-→ 检查残留 {{...}}
-→ 无损编译为现有运行配置
-→ 创建 CallConfigManager 和 Pipeline
-```
-
-变量校验失败、配置哈希不匹配、残留模板或本地部署资源不匹配时，不得创建 Pipeline。Managed 模式禁止回退到默认 Provider、模型或音色；旧请求才使用原兼容默认值。
+- `data.config.schema_version == "robot-app/v1"` 直接进入新配置读取；其他完整配置走旧兼容链路。`robotCode` 只用于标识，不参与模式选择。
+- Fast-Call 在上游完成严格配置、变量和版本校验并下发固定 JSON；Agent 不持有 Resolve Token，不调用 Robot Config Service。
+- Agent 直接读取 `app.code/name`、`prompt.system_template`、`flow`、`asr`、`llm`、`tts`，不存在本地 configHash 校验、完整模板编译或旧字段映射流程。缺失变量可保留 `{{...}}`，`llm.context_rounds` 当前未消费。
+- 当前配置不会禁止 Provider 回退：未知 ASR/LLM Provider 仍有兼容回退路径。这是配置强制性的已知缺口，不能写成已实现保证。
 
 ### 9.2 三种 Bot 模式
 
 | 模式 | 交互与适用场景 | 关键内部能力 |
 |---|---|---|
-| Standard | 用户说→模型思考→机器人回应的轮转式对话 | 完整上下文、工具调用、打断、无响应、留言和指标 |
+| Standard | 用户说→模型思考→机器人回应的轮转式对话 | 完整上下文、打断、无响应、留言和指标；不注册 function tools |
 | Realtime | 流式边说边听，适合低延迟自然交互 | RNNoise、Realtime Provider、轮次监控、优雅挂断 |
 | Copilot | 事件驱动的 AI 助手 | `action.create`、文本/音频/心跳/done、动态配置和工具调用 |
 
-配置消费必须与声明能力一致：上下文轮次、欢迎超时、结束与挂断、无响应、语音信箱、打断和最大时长不能只保存到页面而没有实际行为。未实现的配置行为应在页面和验收中明确标为未支持。
+不同模式的实际行为以各自 orchestrator 为准，不能仅因配置字段已保存就推断运行时已消费；控制面发布能力另由 capability catalog 限制。
 
 ### 9.3 记录与可追溯
 
-- `config.code`、版本 ID 和 config hash 用于通话追溯。
+- 新配置使用 `app.code`，旧配置使用 `config.code`；版本 ID 与生命周期中的 config hash 用于跨服务追溯，Agent `call_record` 不单独保存 config hash。
 - 记录实际 ASR、LLM、TTS Provider/模型及配置或变量错误码，避免记录完整敏感变量。
 - 默认无响应流程为检测静默→生成并播放对应语言留言→按配置挂断；最大次数、时长和结束语以运行配置为准。
-- `allow_interruptions` 和 `max_call_duration_sec` 由远程配置驱动，不再读取进程环境中的旧同名默认值。
+- 当前 `call_policy.allow_interruptions` 和 `max_call_duration_sec` 没有被运行代码消费：Standard 使用进程环境打断配置，最大时长仍默认 180 秒；Realtime 的打断为硬编码关闭。这是已确认的配置生效缺口。
 
 ## 9.4 镜像构建依赖
 
-Realtime RNNoise 固定使用与当前 Pipecat 调用兼容的 `pyrnnoise==0.3.8` 和 `audiolab==0.3.6`。该版本提供 manylinux x86_64 wheel，标准 `deploy/Dockerfile-collection-agent` 已于 2026-12-08 完整构建并通过实际 RNNoise 降噪处理验证，不再使用 `docker cp` 作为部署方式。NLTK `punkt_tab` 使用最多 3 次非交互下载重试，以处理 GitHub 短暂断连。生产构建仍应使用内部制品/PyPI 镜像保存已验证 wheel，避免上游可用性影响发布。Dockerfile 的 `PIP_INDEX_URL` build arg 默认显式使用阿里云 PyPI 镜像，也可覆盖为内部镜像或官方 PyPI，避免 Docker builder 的隐式索引配置导致依赖版本不一致。
+Realtime RNNoise 固定使用 `pyrnnoise==0.3.8` 和 `audiolab==0.3.6`。NLTK `punkt_tab` 使用最多 3 次非交互下载重试；Dockerfile 的 `PIP_INDEX_URL` build arg 默认使用阿里云 PyPI 镜像，可覆盖。
 
-真实 PSTN 验收曾观察到：对端挂断后，标准 Bot 在 WebSocket 已关闭时继续发送 `completed`，随后路由层误发 `failed`，与 `CHANNEL_DESTROY` 竞争会把正常通话误报为 `AI_PROVIDER_FAILED`。当前 `SessionLifecycle.completed` 仅对可明确识别的断连异常按本地正常收尾处理，并抑制其后的 `failed`；`attached/ready` 断连和其他异常仍向上抛出。Transcript、指标和分析保存继续独立执行，不依赖该 ACK。
+`SessionLifecycle.completed` 仅对可明确识别的断连异常按本地正常收尾处理，并抑制其后的 `failed`；`attached/ready` 断连和其他异常仍向上抛出。Transcript、指标和分析保存继续独立执行，不依赖该 ACK。
 
-## 10. 基础设施与验收约束
+## 10. 验收约束
 
-- FreeSWITCH 与 Adapter 使用独立容器和受控网络；ESL 通过强密码与 Adapter 专用 ACL 放行，不向宿主机发布 8021。不得在验收中为了省事放宽生产 ACL 或 dialplan。
-- `mod-audio-stream` 固定 commit `a25fb1fe530ec6a612d321ff04f70be69b1a257c`，部署需满足 AGPL-3.0 或商业许可。
-- 本地 `/tmp` 下的运行脚本、runtime env、测试 CA 和 Webhook 接收端只用于验收，不属于生产组件；敏感配置不得输出或提交。
-- `FASTCALL_DISABLE_SSL_CERT_FILE=1` 仅用于本地 Agent 验收，防止测试 CA 覆盖生产 Provider 证书；Webhook Worker 仍按既有安全链路使用测试 CA。
-- 语音验收应使用明确的 8kHz 单声道 PCM 输入，不能只验证音频文件存在；还需确认 STT 转写、LLM 回复、TTS 播放、通话指标和 transcript 落库。
+真实语音验收应使用 8kHz 单声道 PCM 输入，并同时确认 STT 转写、有效 LLM 回复、TTS 播放、Provider 错误日志、通话指标和 transcript 落库；容器健康、音频文件存在或静态话术播放均不能替代这些证据。
 
-## 11. 新契约到现有运行配置的映射
-
-| `robot-app/v1` 配置 | 现有运行配置 |
-|---|---|
-| `app.code/name` | `config.code/name` |
-| 本次请求 `data.variables` | `config.variables` |
-| `prompt.system_template` | `promptConfig.content` |
-| `llm.provider/model` | `modelConfig.provider/name` |
-| `llm.temperature/context_rounds/max_tokens` | `modelConfig.config.temperature/contextRounds/maxTokens` |
-| `llm.top_p` | `modelConfig.config.topP` |
-| `llm.timeout_ms` | `modelConfig.config.llmTimeoutSecs`（毫秒转秒） |
-| `tts.voice_id` | `tts.name` |
-| `tts.speed/volume` | `ttsConfig.rate/volume` |
-| 其余 `tts` 字段 | `config.tts` |
-| `flow` | `flowConfig`，节点和子字段无损保留 |
-| 应用版本 ID | `config.robotVersionId` |
-
-`allow_interruptions` 和最大时长由新配置链路驱动；旧请求链路在兼容期保持原行为。新配置不得与请求中的其他局部配置合并，Resolve/编译失败时直接使用错误，不回退到代码默认供应商、模型或音色。
-
-## 12. 火山引擎 ASR/TTS WebSocket
+## 11. 火山引擎 ASR/TTS WebSocket
 
 - `services/volcengine_stt.py` 使用 `wss://openspeech.bytedance.com/api/v3/sauc/bigmodel` 的 full-client/audio-only 二进制协议，持续发送重采样后的 PCM16LE、单声道、16kHz 音频，并把中间结果和 `definite` 最终结果分别映射为 `InterimTranscriptionFrame` 与 `TranscriptionFrame`。只支持 `X-Api-Key`，不提供 V2 或旧配置别名。
 - `services/volcengine_tts.py` 使用 `wss://openspeech.bytedance.com/api/v3/tts/bidirection`，一条连接内串行执行多个合成 Session，输出 PCM16LE、单声道、8kHz；用户打断发送 `CancelSession`，结束使用 `FinishSession` 和 `FinishConnection`。**StartSession 只在开启新 session 时发送，同一 session 的后续文本仅发送 TaskRequest**；服务端 session 结束/取消/失败、用户打断、连接断开时清理 `_session_id` 跟踪，避免同连接重复 StartSession 触发 `session number limit exceeded: 1` 导致多句回复无声。
@@ -267,5 +215,5 @@ Realtime RNNoise 固定使用与当前 Pipecat 调用兼容的 `pyrnnoise==0.3.8
 - `provider_config.url` 可覆盖默认地址。凭据不进入 Robot JSON 或媒体 URL。
 - **ASR 保活**：`keepalive_timeout=2.0`、`keepalive_interval=1.0`，空闲 2 秒即补静音包。否则开场白播放期间（约 10 秒无音频包）会被服务端以 `Timeout waiting next packet` 结束会话，导致用户首句话零转写、机器人静默。
 - 注意：官方文档中 ASR 的 `audio.language` 参数仅流式输入模式（`bigmodel_nostream`）生效；双向流式接口默认模型识别中英文及方言，非中英文外呼需将 `asr.provider_config.url` 覆盖为 nostream 地址并实测。
-- 单元测试覆盖协议、连续音频、最终/中间转写、同 Session 多文本仅一次 StartSession、取消和清理。2026-11-29 已用真实火山凭据通过多通完整四轮对话验收（含优雅挂断与冷启动场景）。
+- 单元测试覆盖协议、连续音频、最终/中间转写、同 Session 多文本仅一次 StartSession、取消和清理。
 - 固定语音信箱缓存资源仍只支持 Cartesia，火山 TTS 按既有行为回退实时合成。火山 ASR/TTS 的价格未内置，成本报表在没有价格配置前不得当作供应商账单。

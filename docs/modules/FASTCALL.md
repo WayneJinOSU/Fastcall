@@ -1,7 +1,5 @@
 # Fast-Call 控制面设计
 
-> 维护说明（2026-12-06）：仅维护四份模块文档——`COLLECTION_AGENT.md`、`FASTCALL.md`、`FASTCALL_ADAPTER.md`、`FASTCALL_CORE.md`；其余 docs 均为历史资料，不再同步。
-
 ## 1. 职责与边界
 
 `fastcall` 是外呼控制面，同时承载 Robot Config。负责：
@@ -35,51 +33,14 @@ Scheduler 在预留时固定 `cell_id/freeswitch_instance_id/trunk_id`， dispat
 
 ## 2. 当前内部结构
 
-```text
-src/fastcall/
-├── api/
-│   ├── openapi/outbound.py          # 客户任务接口
-│   ├── adminapi/calls.py            # Admin 查询、reset、review 代理
-│   ├── console/                     # Console、Session v3、Tenant/凭据/Trunk 管理
-│   ├── management.py、resolve.py    # Robot 管理与内部 Resolve
-│   ├── health.py
-│   ├── dependencies.py              # 认证与能力注入，不创建具体 DAO/crypto
-│   ├── errors.py、requests.py、responses.py
-│   └── routes.py                    # 控制面路由集合
-├── application/
-│   ├── outbound_tasks.py            # 创建、名单、启动、暂停、恢复
-│   ├── task_control.py              # 取消事务与挂断通知
-│   ├── scheduler.py                 # 调度工作流
-│   ├── webhooks.py、webhook_delivery.py
-│   ├── callback_admin.py            # 回调地址/密钥/测试/投递查询用例
-│   ├── tenancy.py、tenant_admin.py、credentials.py、credential_admin.py
-│   ├── trunk_admin.py
-│   ├── event_worker.py
-│   ├── outbound_queries.py
-│   ├── robot_apps.py、publication.py、resolve.py、validation.py  # Robot 管理与独立共享额度
-│   └── voice_test.py
-├── domain/                          # Robot Config、变量、号码、校验和 diff
-├── infrastructure/
-│   ├── scheduler_repository.py      # 调度工作流 DAO 与调度子类
-│   ├── query_repository.py、task_control_repository.py
-│   ├── webhook_repository.py、event_worker_repository.py
-│   ├── callback_repository.py
-│   ├── repositories.py              # Robot 管理 DAO
-│   ├── dispatch_client.py            # Adapter dispatch Gateway
-│   ├── cell_router.py                # dispatch/hangup/review 的 Call→Cell 路由
-│   ├── hangup_client.py、review_client.py
-│   ├── database.py                  # 完整 schema 启动校验
-│   ├── security.py                  # 环境配置到 core crypto 的工厂
-│   ├── webhooks/security.py         # HTTPS/HMAC/DNS/IP 安全投递
-│   └── unit_of_work.py              # 控制面 UOW 组合
-├── capabilities/、console/、migrations/
-├── main.py                          # 应用工厂与控制面组合根
-├── local_main.py                    # 本地聚合进程
-├── scheduler_main.py、webhook_main.py
-└── settings.py
-```
+- `api/`：Open API、Admin、Console BFF、Management/Resolve 和健康路由；只处理协议、认证与用例调用。
+- `application/`：任务与名单导入、Scheduler、Webhook、Robot 发布、Tenant/凭据/Trunk 管理和查询用例。
+- `domain/`：Robot 配置契约、变量、号码、校验和 diff。
+- `infrastructure/`：控制面 DAO、UOW、数据库关键结构校验、Adapter/Agent 客户端和 Webhook 安全投递。
+- `capabilities/`：Provider 与 Runtime 能力目录；`console/`：React SPA 及构建产物。
+- `main.py`、`scheduler_main.py`、`webhook_main.py`、`local_main.py`：分别装配 API、Scheduler、Worker 和本地聚合入口。
 
-`fastcall/infrastructure/freeswitch/` 和 `fastcall/api/internal/` 中的空遗留目录不代表 Adapter 能力；实际电话运行代码在 `fastcall_adapter`。
+启动校验只覆盖运行所需的关键表、列、约束和生成列，不是完整 schema 比对。控制面不持有 ESL 或 FreeSWITCH 配置卷。
 
 ## 3. 启动入口与部署
 
@@ -140,7 +101,7 @@ Task 额度模式为 `task/app`：存量任务及显式提交 `max_concurrent_ca
 
 - **联系人解密隔离**：单条联系人出现 `DECRYPTION_FAILED` 时，不创建 Call；在同一事务中写入 `failed/DECRYPTION_FAILED`、结果版本和首次终态 `contact.completed`，随后继续其他任务，下一轮可选择同任务的下一联系人。没有其他待处理联系人时同时完成任务；密钥不可用、数据库故障等其他异常仍向上抛出，不伪装为联系人业务失败。
 - **完成扫描**：`SqlAlchemySchedulerRepository.list_completable_tasks` 用 `NOT EXISTS（未完成联系人）` 选出 running 候选任务，幂等调用 `CompleteTaskUseCase`，进入 completed 并产生 `task.completed` webhook。完成判定不再依赖"必须有通话收尾事件"。
-- **deadline（drain + grace）**：`scheduled_end_at` 到期后 `reserve_dialable` 停止新拨号、重试不再产生；在途通话自然结束后由完成扫描收尾。超过 `deadline + 600s` 宽限仍未结束时，调用 `CancelTaskUseCase` 强制终止，`reason=TASK_DEADLINE_EXCEEDED`（写入 `task.cancelled` webhook payload），挂断只写 `call.hangup_requested` 持久化队列，扫描循环不做网络调用。running 与 paused 任务均纳入到期检查。
+- **deadline（drain + grace）**：`scheduled_end_at` 到期后 `reserve_dialable` 停止新拨号、重试不再产生；在途通话自然结束后由完成扫描收尾。超过 `deadline + 600s` 宽限仍未结束时，调用 `CancelTaskUseCase` 强制终止，`reason=TASK_DEADLINE_EXCEEDED`（写入 `task.cancelled` webhook payload），deadline 取消路径只写 `call.hangup_requested` 持久化队列，不直接调用 Adapter；同轮后续正常派发仍按既有 HTTP 流程执行。running 与 paused 任务均纳入到期检查。
 - **在途看门狗（两阶段）**：`list_stale_active_calls` 按阶段计时——dialing/ringing 用 `dialing_at/ringing_at`（默认 300s）、answered 用 `answered_at`（600s）、talking 用 `conversation_started_at`（3600s），不统一使用 `created_at`，避免误杀正常通话。超时先写**版本化**挂断事件 `call.hangup_requested:watchdog:{call_id}:{state_version}`（带 `observed_status` 与 `expected_state_version`)。超过 `timeout + 120s` 后仍只能等待 Adapter 确认通道终止，不得仅凭事件存在强制 `failed/WATCHDOG_TIMEOUT`；通道仍存活或状态未知时保持 Contact 活动关系和容量并持续告警。每批最多 50 条；`checking` 归 Adapter 独占，`unknown` 不自动关闭。
 - **挂断状态栅栏**：Adapter 的 `ReconcileHangupsUseCase` 对看门狗指令先 `get_for_update` 持 Call 行锁，再核对 `observed_status/expected_state_version`；状态已推进（如 ringing 恢复 talking）则标记 `stale` 并丢弃，不执行 `kill_channel`。行锁覆盖状态检查到实际挂断的竞态窗口。deadline/人工取消不携带该栅栏。
 
@@ -150,18 +111,15 @@ Task 额度模式为 `task/app`：存量任务及显式提交 `max_concurrent_ca
 
 1. 按期望版本取消 Task。
 2. pending Contact 直接取消并生成相应 Outbox。
-3. 活动 Call 先锁定；未授权 reserved 直接终态化并写联系人 Outbox。
-4. 其余需要挂断的 Call 写 `call.hangup_requested`。
-5. 一次提交取消事务。
-6. 即时 Adapter 通知使用最多 10 个并发和 10 秒总截止时间；失败只告警并由对账兜底。
-7. 返回既有取消成功响应；相同旧版本的重复请求仍按原版本冲突处理。
+3. 活动 Call 先校验；未授权 reserved 通过终态事务锁定并写联系人 Outbox；仅当 `hangup_active=true` 时，其余需要挂断的 Call 写 `call.hangup_requested`。
+4. 一次提交取消事务。
+5. 仅当 `hangup_active=true` 时发送即时 Adapter 通知，最多 10 个并发和 10 秒总截止时间；失败只告警并由对账兜底。
+6. 返回既有取消成功响应；相同旧版本的重复请求仍按原版本冲突处理。
 
 ### 5.3 Webhook
 
-- **多地址 fan-out（2026-12 起）**：每个事件按 Tenant 全部 active `webhook_endpoint` 各写一条 delivery，独立重试、互不影响；幂等键为 `(endpoint_id, event_id)`，公开 event_id 各地址相同。地址软删除时取消其 pending 投递，Worker 发送前复查 active。
-- **合并单条通知**：`contact.completed` 每通电话每地址恰好一条。未接听立即发送；已接听进入最多 60 秒分析等待（独立 `waiting_analysis/analysis_wait_until/analysis_ready_at` 状态，等待不计投递次数）；Agent 分析回传后提前唤醒并合并 `analysis` 块；超时降级为无分析发送且不再补发。`analysis_status` 区分 `not_applicable/ready/timed_out`。
-- **payload 冻结**：首次发送前物化分析并冻结 body，重试与手动重投永远使用同一 event_id 和同一 payload；每次投递生成新 timestamp 并重新计算签名。
-- **Worker**：密钥按 `delivery.tenant_id` 从 DB 解密（AAD 与生成/测试路径一致），逐条处理并保留过期租约恢复；body 与 `X-FastCall-Event-Type` 头同时携带 event_type，body 为权威。
+- 事件生产、按 endpoint fan-out、分析等待和 payload 冻结由 core 统一维护，见 `FASTCALL_CORE.md`；控制面不另建一套事件语义。
+- **Worker**：密钥按 `delivery.tenant_id` 从 DB 解密（AAD 与生成/测试路径一致），逐条处理并保留过期租约恢复；body 与 `X-FastCall-Event-Type` 头同时携带 event_type，body 为权威。重试与手动重投沿用冻结的 event_id 和 payload，每次投递生成新 timestamp 并重新计算签名。
 - **多实例领取**：每次只领取一条 Delivery，使用不超过 64 字符的独立 attempt owner 和 60 秒租约；MySQL 使用 `FOR UPDATE SKIP LOCKED` 避免 Worker 间等待同一行。endpoint 校验和 analysis payload 冻结与领取在同一事务提交后才发送 HTTP，崩溃重试不得改变 body。完成或重试前锁行并重新读取 owner/status，旧 attempt 被新 Worker 接管后不得覆盖结果；提交前异常也在同一事务落 retry/failed，避免队首忙循环。
 - **投递边界**：DNS 解析最多 5 秒，HTTP connect/write/read 沿用独立超时；请求头同时包含 `X-FastCall-Event-Id` 和 `Idempotency-Key`。对外仍是 at-least-once，接收端必须按 event ID 幂等。
 - `FASTCALL_WEBHOOK_ENABLE_RESULT_CHANGED` 默认 false，行为不变。
@@ -181,7 +139,7 @@ GET    /outbound-tasks/{id}/webhook-deliveries
 POST   /webhook-deliveries/{id}/reset    # 仅 failed，沿用原 event_id/payload
 ```
 
-### 5.3.2 SIP 供应商管理（2026-12 起）
+### 5.3.2 SIP 供应商管理
 
 - `sip_trunk` 直接保存接入参数：`host/port/transport/outbound_proxy/auth_realm/from_domain/register/sip_username/from_user/caller_id_in_from/outbound_plus_replacement`；`sip_trunk_secret` 一对一保存密码密文（AES-GCM + AAD=`sip_trunk_secret:{trunk_id}:password`），只重置不回显。
 - 三种认证形态：账号密码注册（如 12voip）、纯 IP 白名单（register=false 无凭据）、免注册 + digest 认证（register=false 有凭据）。`outbound_plus_replacement` 仅在 Adapter originate 前替换被叫前导 `+`（如 `00`），路由仍按原始 E.164。
@@ -191,11 +149,11 @@ POST   /webhook-deliveries/{id}/reset    # 仅 failed，沿用原 event_id/paylo
 
 ### 5.4 控制台任务创建与工单导入
 
-- Console BFF 新增 `POST /console/api/v1/outbound-tasks`（multipart：任务字段 + 工单文件）与 `POST /console/api/v1/outbound-tasks/import-preview`（只预检不落库）。
+- Console BFF 提供 `POST /console/api/v1/outbound-tasks`（multipart：任务字段 + 工单文件）与 `POST /console/api/v1/outbound-tasks/import-preview`（只预检不落库）。
 - 只允许已发布且启用的机器人；变量定义取**当前发布版本**（不是草稿），与启动时 Resolve 的口径一致。
 - `application/contact_import.py` 负责解析与预检：CSV（先 UTF-8-SIG、再 GB18030）与 XLSX（openpyxl `read_only/data_only`）；保留列 `phone`、`customer_contact_id`；其余列即机器人变量 key；未知/重复/空表头、缺 phone 列直接报错；行级错误带行号/列/错误码；变量显式类型转换后走 `validate_contact_variables`（默认值生效）；全文件重复号码与工单号检测；单文件 500 行上限。号码优先按 E.164 校验；无 `+` 的纯数字若已包含默认国家码且构成有效 E.164，也按国际号码接受，无法判断地区的本地号码仍要求显式 `+`。
 - `OutboundTasksUseCase.create_with_contacts` 以 `commit=False` 串起创建与导入，单事务提交，失败整体回滚。任务创建（Console 与 OpenAPI）均不再接受 `callback_url/callback_secret_ref`；回调统一按 Tenant 地址广播。
-- 前端 `/tasks/new` 向导：基本信息、起止时间（立即/预约）、模板下载（按发布版变量生成）、上传预检预览（行数/错误/重复/脱敏样例）、高级参数；创建后进详情页手动启动。
+- 前端 `/tasks/new` 向导：基本信息、起止时间（立即/预约）、模板下载（按发布版变量生成）、上传预检预览（行数/错误/重复/脱敏样例）；创建后进详情页手动启动。
 
 ## 6. 事务与依赖规则
 
@@ -208,15 +166,11 @@ POST   /webhook-deliveries/{id}/reset    # 仅 failed，沿用原 event_id/paylo
 
 ## 7. 配置与数据所有权
 
-配置统一使用 `FASTCALL_*`（通用 `DATABASE_URL` 除外）。Adapter 地址使用 `FASTCALL_ADAPTER_INTERNAL_URL`，Agent 地址使用 `COLLECTION_AGENT_WS_URL` 和 `COLLECTION_AGENT_HTTP_URL`。`FASTCALL_TENANT_RBAC_ENABLED` 控制 Session v3 与 membership 授权；额外 Tenant 创建默认 disabled，只可在测试或服务端 allowlist 灰度；Tenant code 由系统生成（`tenant-<uuid>`），不开放填写。拨号统一按 DB 线路与租户额度选路，`FASTCALL_AUTO_ROUTING_ENABLED` 及旧 env/inventory 网关配置已移除。Mock 配置和入口已移除；SIP 是当前唯一电话运行能力，`FASTCALL_SIP_ENABLED=false` 会拒绝启动。
+配置以 `FASTCALL_*` 为主，例外为 `DATABASE_URL`、`APP_ENV`、`COLLECTION_AGENT_WS_URL` 和 `COLLECTION_AGENT_HTTP_URL`。Adapter 地址使用 `FASTCALL_ADAPTER_INTERNAL_URL`，Agent 地址使用 `COLLECTION_AGENT_WS_URL` 和 `COLLECTION_AGENT_HTTP_URL`。`FASTCALL_TENANT_RBAC_ENABLED` 控制 Session v3 与 membership 授权；Tenant 创建支持 `disabled/test/allowlist/ga`，`ga` 必须同时启用 RBAC。Tenant code 由系统生成。拨号只按 DB 线路与租户额度选路，运行时代码不读取旧 env/inventory 网关配置；部署示例中的陈旧条目不构成能力。SIP 是当前唯一电话能力，`FASTCALL_SIP_ENABLED=false` 会拒绝启动。
 
-控制面启动要求 MySQL PyMySQL URL、七种互不相同的 API/内部 token，以及 Console actor、密码哈希和至少 32 字符 session secret。还必须提供 `FASTCALL_ENCRYPTION_KEYS_JSON`、`FASTCALL_ENCRYPTION_ACTIVE_VERSION`、`FASTCALL_HMAC_KEYS_JSON`、`FASTCALL_HMAC_ACTIVE_VERSION`。仅配置外呼 Open API 凭据不足以启动完整控制面。
+每次启动都要求 `APP_ENV=dev/test/prod`、MySQL PyMySQL URL、七种互不相同的 API/内部 token、至少 32 字符的 Console session secret，以及加密/HMAC key JSON 和 active 版本。Console actor 与密码哈希只在 `console_user` 空表首次初始化时必需，表非空后不再作为登录回退。
 
-Fast-Call 当前 schema 由 `deploy/mysql/fastcall_current_schema.sql` 提供，包含 Organization/Tenant/membership、credential、Webhook endpoint/secret/delivery、Trunk 接入参数/secret/grant/health、App 可选共享额度、归属与 route failover 字段。开发库升级脚本：`fastcall_provider_upgrade.sql`（供应商管理）、`fastcall_callback_upgrade.sql`（回调管理）、`fastcall_app_quota_upgrade.sql`（App 共享额度）、`fastcall_app_only_quota_upgrade.sql`（Task `quota_mode`、旧额度 nullable 与 CHECK）、`fastcall_call_history_upgrade.sql`（Tenant 通话历史索引）、`adapter_owner_upgrade.sql`（Cell 内 owner epoch/lease/originate deadline）、`adapter_cell_upgrade.sql`（默认 Cell 与 FreeSWITCH incarnation）、`adapter_cell_trunk_upgrade.sql`（Cell+Trunk 复合健康键、当前 writer 元组和双外键）、`adapter_cell_lifecycle_upgrade.sql`（与人工状态分离的 lifecycle drain 字段）、`fastcall_trunk_routing_upgrade.sql`（可空信令代理、鉴权域和主叫域）。
-
-应用-only 上线先执行 DDL，再部署 Adapter，最后部署 Fastcall API/Scheduler；全部组件支持 `quota_mode` 前不得创建 `app` 模式 Task。
-
-Trunk 路由/身份字段上线同样必须先执行 `fastcall_trunk_routing_upgrade.sql`，再把**全部 Cell 的 Adapter** 升级到支持新字段的版本并确认既有配置收敛，之后才能升级 Fastcall API/Console 或开始配置三个新字段。旧 Adapter 不识别新列，混合版本期间若提前修改配置，可能把未渲染的新 revision 错标为 applied。回滚旧二进制前必须先用新版本清空三个字段，等待全部 Cell applied 且健康，再回滚；不得在新二进制运行期间删除这些列。存在非终态 `app` 模式 Task 时禁止回滚到不识别该模式的旧二进制，避免旧版本把 NULL 当作 Task 数值或重新叠加任务容量。旧模式 Task 在新组件上继续保持原语义。全新数据库直接导入该文件；启动时检查实际必需表和关键字段，不依赖 Alembic 或版本表。前 Tenant 旧库必须备份后显式执行 `deploy/mysql/fastcall_tenant_upgrade.sql`，不做启动时自动迁移；业务测试仍必须使用独立数据库。
+当前 schema 以 `deploy/mysql/fastcall_current_schema.sql` 为准，新库直接导入；`deploy/mysql/*_upgrade.sql` 均需在备份后手动执行，不使用 Alembic 或自动迁移。启动只检查关键结构，不保证所有表和列完整。新增字段若改变 Adapter 渲染或终态语义，必须先执行 DDL 并升级全部相关 Cell，再开放控制面配置；混合版本不得把未渲染的 revision 标记为 applied。存在非终态新配额模式 Task 时不得回滚到不能正确解释 NULL 额度的旧二进制。
 
 ## 8. 测试与修改指引
 
@@ -227,7 +181,7 @@ Trunk 路由/身份字段上线同样必须先执行 `fastcall_trunk_routing_upg
 - `tests/integration/test_outbound_e2e`：跨模块模拟闭环。
 - `tests/integration/fastcall_mysql/`：真实 MySQL，仅允许独立测试库。
 
-修改公开 API 时同步更新业务契约、总览和本分册。新增控制面 DAO 不得泄入 core；新增 Adapter 行为不得通过控制面直接操作 FreeSWITCH。
+修改公开 API 时同步更新本分册。新增控制面 DAO 不得泄入 core；新增 Adapter 行为不得通过控制面直接操作 FreeSWITCH。
 
 ## 9. Robot Config 配置与版本契约
 
@@ -235,18 +189,18 @@ Trunk 路由/身份字段上线同样必须先执行 `fastcall_trunk_routing_upg
 
 配置契约版本为 `robot-app/v1`，一个应用版本保存一份完整 JSON。主要配置块包括：
 
-- `app`：应用标识、名称和启用状态。
+- `app`：只允许应用 `code/name`；启停状态保存在 `robot_app`，不属于发布 JSON。
 - `prompt`：系统 Prompt 和变量引用。
 - `variables`：变量 key、类型、必填、敏感、长度、默认值等。
-- `asr`：Deepgram Provider、模型、语言、采样率和 interim 行为。
+- `asr`：Provider、模型、语言、采样率和 interim 行为。
 - `llm`：Provider、模型、temperature、上下文轮次、max tokens、top_p、超时等。
-- `tts`：Cartesia 模型、voice_id、语言、语速、音量、采样率和编码。
+- `tts`：Provider、模型、voice_id、语言、语速、音量、采样率和编码。
 - `flow`：欢迎、结束、无响应、语音信箱及完整子字段。
 - `call_policy`：打断和最大通话时长。
 
-发布版本只保存变量定义，不保存真实姓名、金额等通话变量值；实际值由每次请求传入。Flow 和其他已知/未知子字段必须完整保存，不能仅保存页面展示的少数字段。Provider 密钥只存在于 Agent 部署环境，不进入配置 JSON、管理响应或审计。
+发布版本只保存变量定义，不保存真实姓名、金额等通话变量值；实际值由每次请求传入。Flow 和其他已知/未知子字段必须完整保存，不能仅保存页面展示的少数字段。可用 Provider、模型和 Runtime 由 capability catalog 决定；密钥只存在于 Agent 部署环境，不进入配置 JSON、管理响应或审计。
 
-当前第一阶段管理 Standard；Realtime 可识别和编辑草稿，但在远程 Adapter 启用前不得发布，不能提供“看似可用”的发布入口。
+Realtime 可识别和编辑草稿，但当前 `remote_runtime_supported=false` 的版本不得发布；Standard 按目录能力发布。
 
 ### 9.2 草稿、版本和发布
 
@@ -286,9 +240,9 @@ Console 现已增加任务列表/详情、联系人、Call、启动/暂停/恢�
 - actor 由服务端 Session 取得，浏览器不能通过 `X-Actor-Id` 冒充。
 - Session 和浏览器存储不保存内部 Token 或配置草稿。
 - 未认证返回 401，CSRF 失败返回 403。
-- 单管理员配置为 `FASTCALL_CONSOLE_ADMIN_ACTOR_ID`、`FASTCALL_CONSOLE_ADMIN_PASSWORD_HASH`、`FASTCALL_CONSOLE_SESSION_SECRET`；只保存密码哈希，后续可用 SSO 替换认证适配器。
+- 单管理员配置为 `FASTCALL_CONSOLE_ADMIN_ACTOR_ID`、`FASTCALL_CONSOLE_ADMIN_PASSWORD_HASH`、`FASTCALL_CONSOLE_SESSION_SECRET`；只保存密码哈希。
 
-**账号、Organization 与 Tenant（2026-12 起）**：
+**账号、Organization 与 Tenant**：
 
 - 产品是**账号创建制**，不是邀请制。`POST /users` 只创建 `console_user` 并返回一次初始密码，不授予任何 membership；`POST /tenant-members` 只把已有账号加入当前 Tenant；`POST /organization-owners/{user_id}` 独立分配 owner。旧 `/users/invite` 仅为兼容保留。
 - owner 可通过 `PUT /tenants/{tenant_id}/status` 停用/恢复 Tenant。停用操作按 Organization → Tenant 锁序串行并保护最后一个 active Tenant；owner 的 Tenant 列表保留 disabled 记录用于恢复，普通成员只看到 active membership。
@@ -303,7 +257,7 @@ Console 现已增加任务列表/详情、联系人、Call、启动/暂停/恢�
 ### 10.3 编辑器与版本管理
 
 - 应用列表支持新建、搜索、启停和状态摘要；停用需确认，提示只影响新 Resolve。
-- 编辑页按 Prompt、变量、Runtime、Flow、通话策略分段；结构化表单与完整 JSON 高级编辑共享同一草稿，切换不得丢失未知子字段。
+- 编辑页按 Prompt、变量、Runtime、Flow、通话策略进行结构化分段编辑；草稿 API 保存完整对象，切换分段不得丢失未知子字段。
 - 保存始终提交完整配置和 revision；冲突时允许查看或重新基于最新草稿编辑，不自动覆盖。
 - 历史版本在同一编辑器中只读展示；返回当前草稿时恢复之前编辑状态，回滚不覆盖当前草稿。
 - 发布前调用 Validate；重复发布返回已有版本。
@@ -314,7 +268,7 @@ Console 现已增加任务列表/详情、联系人、Call、启动/暂停/恢�
 - `/console/api/v1` 先处理 BFF，`/console/assets` 提供哈希静态资源，`/console/{path:path}` 做 SPA fallback。
 - API 404 必须返回 JSON，不能被 SPA fallback 捕获。
 - 带哈希的 JS/CSS 长期缓存，`index.html` 使用 `no-cache`；不启用 Service Worker。
-- Node 只用于 Docker 构建阶段，生产只有 FastAPI 一个进程和端口 8766，不运行 Vite/Node 服务，不增加前端 Deployment。
+- Node 只用于 Docker 构建阶段；Console 静态资源仅由 API 容器的 FastAPI/8766 提供，不运行 Vite/Node 服务，不增加前端 Deployment。Scheduler 和 Webhook 仍是独立进程。
 - 生产启动检查 `console/dist` 存在；构建产物不手工修改。
 
 ## 11. Review 请求与审计约束
@@ -341,33 +295,32 @@ Robot 版本和配置审计只追加，不允许 UPDATE/DELETE；数据库 Trigg
 
 ## 12. 命名与兼容约定
 
-- 控制面镜像为 `deploy/Dockerfile-fastcall`，控制面部署为 `deploy/k8s/fastcall-api-deploy.yaml`；当前 schema 快照为 `deploy/mysql/fastcall_current_schema.sql`。
+- 控制面镜像为 `deploy/Dockerfile-fastcall`；API 清单为 `deploy/k8s/fastcall-api-deploy.yaml`，Scheduler/Webhook 为 `fastcall-outbound-deploy.yaml`，Cell 为 `cell-deploy.yaml`，Agent 为 `collection-agent-deploy.yaml`。
 - `FASTCALL_IMAGE`、`FASTCALL_ADAPTER_IMAGE` 和 `COLLECTION_AGENT_IMAGE` 分别对应三个独立镜像。
-- 配置统一使用 `FASTCALL_*`（通用 `DATABASE_URL` 除外），不再读取旧 `ROBOT_CONFIG_*` 环境变量。
-- 不再要求或维护 `robot_config_alembic_version`；既有库若含该历史表，不影响运行，也不再参与启动校验。
-- Kubernetes 使用 `fastcall-api` 和 `fastcall-secret`。上线新名称前需创建对应 Secret，并确认原 `robot-config-service` 的 DNS/调用方已完成迁移；不得只修改 Manifest 名称而忽略外部依赖。
-- Console 仅接受 `fastcall_console_session`，旧 `robot_config_console_session` 不再用于认证。
+- 配置以 `FASTCALL_*` 为主，例外为 `DATABASE_URL`、`APP_ENV`、`COLLECTION_AGENT_WS_URL` 和 `COLLECTION_AGENT_HTTP_URL`，不再读取旧 `ROBOT_CONFIG_*` 环境变量。
+- Kubernetes 使用 `fastcall-api` 和 `fastcall-secret`；Console 仅接受 `fastcall_console_session`，旧 `robot_config_console_session` 不再用于认证。
 
-## 13. Console 前端技术规范与目录规划
+## 13. Console 前端实现约束
 
-本节记录已经评审并实施的 Console 能力及其目标结构。任务、Call、Agent 技术报表、任务控制、任务创建、名单导入和 transcript 查看均已实现；所有实现保持第 10 节的同源 BFF、认证和静态托管契约，不增加前端 Deployment。
+Console 保持第 10 节的同源 BFF、认证和静态托管契约，不增加前端 Deployment。
 
 ### 13.1 技术边界
 
 - 沿用 React 18、React Router、TypeScript strict、Vite、Vitest、Testing Library 和原生 CSS，不新增 UI、状态管理、图表、Tailwind、React Query 或 MSW 依赖。
 - 统一 Fastcall Console 和 AppShell，但不把任务、Call、Agent 报表融入 Robot 应用或做成全系统单页。Robot 是配置对象，任务、Call 和 Agent 记录是运行对象。
-- 页面使用本地 `useState/useEffect` 获取数据；共享 `api/client.ts` 继续负责同源 fetch、Session 失效和 CSRF，不建立全局 store。
-- 首期手动刷新，不增加 WebSocket 推送或实时大屏；不为少量路由增加 lazy-load。
-- 不预建通用 DataTable、hooks、services、constants 或格式工具集合。第二个真实调用点出现后再提取共享组件或工具，语义不同的统计卡不得为了复用强行统一。
+- 页面使用本地 `useState/useEffect` 获取数据，不建立全局 store。
+- 页面手动刷新，不使用 WebSocket 推送或全局前端 store。
+- 共享 `api/client.ts` 负责同源 fetch、Session 失效和 CSRF；共享 DTO 和记录读取放在 `api/`，feature 之间不复制请求实现或互相 import 私有组件。
 - 组件和 API 返回内容继续纯文本渲染，不使用 `dangerouslySetInnerHTML`，不在浏览器存储内部 Token、完整号码、变量、transcript 或录音。
 
 ### 13.2 路由与导航
 
 SPA base 保持 `/console/`：
 
-| 目标路由 | 页面 | 说明 |
+| 当前路由 | 页面 | 说明 |
 |---|---|---|
 | `/tasks` | 外呼任务列表 | 默认首页；状态、Robot、搜索和分页可恢复 |
+| `/tasks/new` | 新建外呼任务 | 基本信息、起止时间、模板下载和名单预检导入 |
 | `/tasks/:taskId` | 任务详情 | 联系人、Call 记录、回调投递（failed 可重投）、只读任务配置和状态操作 |
 | `/calls` | 通话记录列表 | Call ID/时间/状态、任务/结束结果五维搜索；行内右侧抽屉快速查看 |
 | `/calls/:callId?record=:recordId&from=:source` | 统一 Call 详情 | 主 Call、Agent 记录与 transcript 独立加载；`record` 可选，`from=tasks|reports|calls` 与受校验 return_to 用于导航 |
@@ -380,93 +333,15 @@ SPA base 保持 `/console/`：
 | `/apps` | Robot 应用列表 | 当前 Tenant 隔离；服务端名称/Code 搜索、启停/发布筛选、游标分页和全局概览 |
 | `/apps/:appId/edit` | Robot 配置编辑 | 保留现有能力，应用导航保持高亮 |
 
-- `/` 和未知路径默认跳转 `/tasks`，不改变 `/console/api/v1` 的 JSON 404。
-- AppShell 使用显式路由元数据统一维护导航项、当前高亮、页面标题和面包屑，替换固定 `active` 与固定标题写法。导航按外呼运营、技术观测、Robot 配置、Tenant 管理和组织管理分组，并继续按角色过滤。
+- `/` 和未知路径默认跳转 `/tasks`，`/team` 兼容重定向到当前 Tenant 的 `/tenants/{tenant_id}`，不改变 `/console/api/v1` 的 JSON 404。
+- AppShell 分别通过 `navigationGroups()` 和 `breadcrumb()` 维护导航、当前高亮和面包屑，`App.tsx` 单独维护 Routes；导航按角色过滤。
 - `CommandPalette` 提供 `Ctrl/Cmd+K` 快速导航和“新建外呼任务”快捷操作；支持文本过滤、上下键、Enter、Escape、鼠标选择和焦点恢复，不改变实际路由或权限。
 - 窄屏使用可关闭的移动侧栏，打开时限制主内容交互并管理焦点，关闭后恢复页面滚动和菜单按钮焦点。
 - Agent 报表不另建重复的记录详情页；点击记录进入统一 Call 页并通过 `record` 选中记录。
 - `record` 不存在、已不可用或请求失败时，主 Call 不受影响；默认选中首条可用记录并显示记录级错误。
 - 直接打开 Call 页时提供明确回退；从任务进入时可依据主 Call 的 `task_id` 返回任务，从报表进入时返回 `/reports/agent`。不得依赖不稳定的内存页面状态才能返回。
 
-### 13.3 前端目标目录
-
-```text
-src/fastcall/console/
-├── package.json
-├── vite.config.ts
-├── tsconfig.json
-└── src/
-    ├── App.tsx                       # Session、Routes、默认路由；不另建路由框架
-    ├── main.tsx
-    ├── api/
-    │   ├── client.ts                 # 同源 fetch、ApiError、CSRF、401 事件
-    │   ├── types.ts                  # 现有类型及少量真正跨 feature 的稳定 DTO
-    │   └── agentRecords.ts           # 报表与 Call 页真实复用的 Agent 记录 API
-    ├── components/
-    │   ├── AppShell.tsx              # 分组导航、面包屑、移动侧栏与命令面板装配
-    │   ├── AppShell.css              # Shell、移动导航与命令面板样式
-    │   ├── BrandMark.tsx             # 登录页与侧栏共用的品牌标识
-    │   ├── CommandPalette.tsx        # Ctrl/Cmd+K 搜索、键盘导航与焦点恢复
-    │   ├── ShellIcon.tsx             # 导航与命令项共享的 SVG 图标集合
-    │   ├── LoginPage.tsx
-    │   ├── LoginPage.css             # 独立品牌登录页样式
-    │   └── ui/                       # 不预建；仅在真实复用出现后提取
-    ├── features/
-    │   ├── apps/                     # 保留现有应用列表
-    │   ├── editor/                   # 保留现有编辑器与语音测试
-    │   ├── tasks/
-    │   │   ├── api.ts
-    │   │   ├── types.ts
-    │   │   ├── TaskListPage.tsx
-    │   │   ├── TaskDetailPage.tsx
-    │   │   ├── TaskActions.tsx
-    │   │   ├── TaskStatsStrip.tsx
-    │   │   ├── ContactTable.tsx
-    │   │   ├── TaskCallTable.tsx
-    │   │   ├── TaskConfigPanel.tsx
-    │   │   ├── tasks.css
-    │   │   └── *.test.tsx
-    │   ├── calls/
-    │   │   ├── api.ts
-    │   │   ├── types.ts
-    │   │   ├── CallDetailPage.tsx
-    │   │   ├── TelephonyFacts.tsx
-    │   │   ├── CallTimeline.tsx
-    │   │   ├── AgentRecordPanel.tsx
-    │   │   ├── calls.css
-    │   │   └── *.test.tsx
-    │   └── agent-reports/
-    │       ├── api.ts                # 只放报表专属查询封装；记录读取复用 api/agentRecords
-    │       ├── types.ts
-    │       ├── AgentReportsPage.tsx
-    │       ├── AgentReportFilters.tsx
-    │       ├── AgentReportSummary.tsx
-    │       ├── AgentTrendChart.tsx     # 通用垂直趋势面板，含 NULL 断线
-    │       ├── AgentDailyTable.tsx     # 每日指标与 Provider 行展开
-    │       ├── DateTimeRangePicker.tsx
-    │       ├── calendar.ts
-    │       ├── agent-reports.css
-    │       └── *.test.tsx
-    ├── utils/
-    │   ├── datetime.ts               # 仅放真实共享的 UTC/本地时间处理
-    │   └── numbers.ts                # 仅放真实共享的数字、时长和 USD 格式
-    ├── styles/
-    │   ├── tokens.css
-    │   ├── experience.css            # 当前登录页、卡片、按钮和交互体验的集中增量样式
-    │   └── global.css
-    └── test/
-        └── setup.ts
-```
-
-目录约束：
-
-- `agent-reports` 使用完整业务名称，不使用宽泛的 `reports`，避免未来混入业务分析或 Webhook 报表。
-- `AgentTechnicalRecordListItem`、`AgentTechnicalRecordDetail` 是报表和 Call 页共享的稳定契约，可放入 `api/types.ts`；任务和 Call 页面专属类型留在各自 feature。
-- `calls` 不得反向 import `agent-reports` 的页面组件或私有类型；共享记录读取由 `api/agentRecords.ts` 承担，不复制两份 DTO 和请求实现。
-- 单 feature 使用的格式化函数就近放置，不新建 `utils/format.ts` 杂物模块。
-- `components/ui` 不作为首批文件清单；EmptyState/ErrorState 等出现第二个真实调用点后再提取。
-
-### 13.4 页面组件与状态契约
+### 13.3 页面组件与状态契约
 
 - AppShell 本地维护命令面板和移动侧栏开关；`CommandPalette` 维护查询文本与活动选项，打开时聚焦搜索框并锁定背景滚动，关闭时恢复原焦点，不引入全局 UI store。
 - `TaskListPage` 拥有筛选、列表、汇总和分页状态；当前页任务及聚合数据由 BFF 一次返回，前端不循环请求任务详情。
@@ -479,7 +354,7 @@ src/fastcall/console/
 - 趋势图包含会话量、语音信箱占比、平均 Agent 会话、平均轮次、成本、重试重连，以及单张 ASR/LLM/TTS 平均/P50/P80/P95 TTFB 分布图；没有指标切换控件。
 - 所有空值显示 `—`，不得把缺失指标渲染成 0；成本显示 USD 估算和缺失计数，TTFB 显示有效轮次样本数、覆盖记录数和截断状态。
 
-### 13.5 请求、URL 与类型规范
+### 13.4 请求、URL 与类型规范
 
 - feature API 使用共享 `api<T>()`，请求参数通过 `URLSearchParams` 构造；列表筛选进入 URL，筛选变化清除旧 cursor，分页和浏览器前进后退可恢复。
 - 每次请求使用 `AbortController` 或等效请求序号防止慢响应覆盖新筛选；组件卸载后不再更新状态。
@@ -488,10 +363,12 @@ src/fastcall/console/
 - BI 看板使用绝对 UTC `[start,end)` 和固定 Asia/Shanghai 自然日，不提供用户时区选择。自定义日期时间最多 92 个自然日，结束时间不得晚于当前时间；手动刷新推进边界。
 - 报表与统一 Call 页共享记录 DTO，但 Call 页必须按 `source=all` 查询，避免默认正式外呼筛选隐藏历史记录。
 
-目标 Console BFF 接口：
+当前核心 Console BFF 接口（不包含全部管理端点）：
 
 ```text
 GET  /console/api/v1/outbound-tasks
+POST /console/api/v1/outbound-tasks
+POST /console/api/v1/outbound-tasks/import-preview
 GET  /console/api/v1/outbound-tasks/{task_id}
 GET  /console/api/v1/outbound-tasks/{task_id}/contacts
 GET  /console/api/v1/outbound-tasks/{task_id}/calls
@@ -504,39 +381,25 @@ GET  /console/api/v1/agent-call-records/summary
 GET  /console/api/v1/agent-call-records/daily
 GET  /console/api/v1/agent-call-records/facets
 GET  /console/api/v1/agent-call-records/{record_id}
+GET  /console/api/v1/agent-unassigned-records  # 仅 owner
 ```
 
 GET 使用 Console Session，写操作额外要求 CSRF。Agent 记录由 Fast-Call BFF 服务端调用 Agent 内部只读 API，浏览器不接触 Agent token、内部地址或 Agent 数据库。
 
-### 13.6 样式与视觉实现
+### 13.5 样式与视觉实现
 
 - `tokens.css` 继续维护页面、表面、文字、边框、主色和状态色；`global.css` 只放基础元素、共享布局与已有组件。
 - 新 feature 样式分别放入 `tasks.css`、`calls.css`、`agent-reports.css`，使用 `tasks-`、`calls-`、`agent-reports-` 前缀，避免继续向全局样式追加无前缀类名。现有 editor 样式不做无关重写。
 - 延续内容优先：浅灰背景、白色侧栏、细边框、圆角和低饱和状态色，当前主色以紫色系为主。登录页使用独立品牌视觉、语音波形和渐变，`experience.css` 集中维护这些增量体验，避免把登录页视觉扩散成第二套业务组件体系。
 - `BrandMark` 与 `ShellIcon` 统一品牌和导航 SVG 图标；按钮、卡片、Modal、Select、焦点可见状态和减少动画偏好由共享增量样式覆盖，窄屏继续响应式降级。Modal 层级高于 sticky 顶栏和侧栏；居中弹窗限制在视口高度内并内部滚动，操作区吸底，避免长 Trunk 表单无法保存。
 - 当前页标题约 29px，区块标题约 13px，正文与表格以 11–13px 为主；数字右对齐，ID 使用等宽字体。
-- 表格先使用语义化 HTML，不提前建立配置驱动的通用 DataTable。布局必须覆盖 1440px 桌面视口，窄屏沿用现有响应式策略，不为首期增加独立移动端应用。
+- 表格先使用语义化 HTML，不提前建立配置驱动的通用 DataTable。布局必须覆盖 1440px 桌面视口，窄屏沿用现有响应式策略，不增加独立移动端应用。
 
-### 13.7 后端配套目录
+### 13.6 Agent 记录访问边界
 
-```text
-src/fastcall/
-├── api/console/
-│   ├── routes.py                   # 现有 Robot BFF
-│   ├── voice_test.py               # 现有语音测试 BFF
-│   ├── outbound.py                 # 新增任务、联系人、Call BFF
-│   └── agent_reports.py            # 新增 Agent 报表 BFF
-├── application/outbound_queries.py # 扩展任务列表与批量聚合查询
-└── infrastructure/agent_report_client.py
+组合根显式装配 `COLLECTION_AGENT_HTTP_URL` 和 `AgentReportClient`，不从 WebSocket URL 推导报表地址。Fast-Call BFF 通过 Agent 内部只读 API 获取数据，不跨库查询；Agent 新字段同步更新其当前 MySQL 快照，旧库仍手动升级。
 
-src/collection_agents/
-├── server/report_routes.py         # 内部只读 GET，不写业务数据
-└── storage/reports.py              # Agent 自有 call_record 查询与字段白名单
-```
-
-`fastcall/api/routes.py` 只负责注册新增 BFF 路由；组合根显式装配 Agent HTTP 地址和 client。不得从 WebSocket URL 推导报表地址，不新增服务或跨库查询。Agent 新字段需要同步更新当前 MySQL 快照；旧库在项目外备份并自行升级，不能依赖 `CREATE TABLE IF NOT EXISTS` 给旧表补列。
-
-### 13.8 测试与验收
+### 13.7 测试与验收
 
 前端测试继续与组件同目录，使用 Vitest 和 Testing Library，mock feature API 或 fetch，不新增测试框架：
 
@@ -546,7 +409,7 @@ src/collection_agents/
 - Call：主 Call 成功/Agent 失败、主 Call 失败/Agent 成功、双侧空态及记录切换，验证两侧互不影响；使用 `source=all` 验证同一 `call_uuid` 的正式、测试和历史 NULL 来源记录均不会因报表默认过滤而消失。
 - 安全：渲染内容转义，页面和浏览器存储不出现内部 Token、完整号码、变量、transcript 或录音。
 
-每个实施阶段至少执行：
+前端修改至少执行：
 
 ```text
 cd src/fastcall/console
@@ -556,19 +419,7 @@ npm run build
 
 后端同步运行 Console、Outbound、Agent 报表、路由集合和架构边界测试。最终通过真实 Fast-Call BFF 在浏览器验收“任务列表 → 任务详情 → Call 详情 → Agent 记录 → 返回来源”，并单独验证 Agent 404、超时和不可用降级；不能只以 import、编译或静态截图代替行为验收。
 
-### 13.9 实施状态与后续顺序
-
-1. 已实现：数据契约与当前 schema 快照，包括来源、claim generation、价格元数据、绝对时间边界和白名单 DTO。
-2. 已实现：AppShell 路由元数据、任务只读列表/详情和批量聚合 BFF。
-3. 已实现：Agent 只读 API、报表页、统一 Call 页及双侧独立降级。
-4. 已实现：任务启动、暂停、恢复和取消；状态变更同时刷新联系人和 Call 子表。
-5. 已实现：全局通话技术分析、日期时间日历、七张垂直趋势图、合并 TTFB 分布和每日报表；测试通话不写技术指标。
-6. 已实现（2026-12）：任务创建与名单导入；SIP 供应商管理页；回调设置页与任务投递页签；顶栏租户切换器（统一自定义 Select 组件）、初始密码/Token 一次性 Modal。
-7. 已实现：全局通话记录、五维搜索、右侧快速详情抽屉、单段历史对话与折叠技术详情；后续为回调 payload 脱敏查看抽屉。
-8. 已实现（2026-12-06）：`Ctrl/Cmd+K` 命令面板与快捷新建任务、分组导航、移动侧栏焦点管理、统一品牌标识和登录页，以及 `experience.css` 的当前视觉与交互体验。
-9. 已实现（2026-12-06）：Robot、全局账号、Tenant 和 SIP 线路的服务端搜索、稳定游标分页及当前页批量投影；无参数旧列表保持兼容。
-
-### 13.10 管理列表搜索与分页
+### 13.8 管理列表搜索与分页
 
 - Robot、Users、Tenant、Trunks 管理页显式传 `search`、资源筛选、`limit` 和 `cursor`；响应包含 `items/total/next_cursor`。Robot 额外返回未应用搜索和筛选的 `summary`，不能用当前页应用数替代全局概览。
 - 搜索统一为大小写敏感、重音敏感的 `INSTR` 语义；MySQL 显式 `utf8mb4_bin`，SQLite 使用二进制文本语义，`%`、`_` 只按普通字符匹配，不依赖默认 collation。

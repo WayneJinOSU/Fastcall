@@ -1,14 +1,12 @@
 # Fast-Call Core 共享内核设计
 
-> 维护说明（2026-12-06）：仅维护四份模块文档——`COLLECTION_AGENT.md`、`FASTCALL.md`、`FASTCALL_ADAPTER.md`、`FASTCALL_CORE.md`；其余 docs 均为历史资料，不再同步。
-
 ## 1. 定位与目标
 
 `fastcall_core` 是 Fast-Call 控制面与 Adapter 的共享 Python 库，不是运行服务。它解决的是当前真实共享：
 
 - 同一套 Task/Contact/Call 领域状态、Tenant 归属和结果语义。
 - 同一套终态、一次 route failover、任务完成、Session、Analysis 和 Outbox 事务逻辑。
-- Organization/Tenant/membership、Trunk/grant/health 的共享 ORM 与恢复探测 DAO。
+- Tenant、Trunk/grant/health 的共享 ORM 与恢复探测 DAO；Organization/membership ORM 留在控制面。
 - 同一套 ORM、共享 DAO、数据库连接和 UOW。
 - 同一套加密/HMAC 纯能力和精确 Robot 版本读取。
 
@@ -16,41 +14,10 @@ core 不追求通用框架，也不表示 Fast-Call 与 Adapter 已成为完全�
 
 ## 2. 当前结构
 
-```text
-src/fastcall_core/
-├── domain/
-│   ├── outbound_tasks.py          # Task/Contact 状态与转换
-│   ├── calls.py                   # Call/Session 状态与活动集合
-│   ├── calling_windows.py         # 时间窗、DST 与排除日期
-│   ├── retry_policy.py
-│   ├── telephony_results.py
-│   ├── tenancy.py、route_failover.py
-│   └── errors.py
-├── application/
-│   ├── call_results.py            # FinalizeCallUseCase、CompleteTaskUseCase、事件 payload
-│   ├── call_events.py             # AgentSessionUseCase
-│   ├── call_analysis.py             # 分析回传：代际/version 幂等、原子 upsert、唤醒等待投递
-│   ├── webhook_events.py            # 按 Tenant 端点 fan-out 的唯一入口（enqueue_event）
-│   ├── resolve_exact.py           # 精确版本读取
-│   ├── reservations.py            # 未授权预留释放/取消终态
-│   ├── views.py                   # Task/Contact/Call 共享响应视图
-│   ├── dto.py                     # ID、UTC、时间序列化
-│   ├── records.py                 # Robot 记录 DTO
-│   └── outbound_ports.py          # 共享记录与 Protocol
-└── infrastructure/
-    ├── orm.py、outbound_orm.py（含 webhook_endpoint/delivery/analysis）、tenant_orm.py、routing_orm.py（含 sip_trunk 接入参数与 sip_trunk_secret）
-    ├── outbound_repositories.py   # 共享叶子 DAO
-    ├── recovery_repository.py     # recovering 单探针 CAS/释放
-    ├── result_repository.py       # 多表终态原子操作
-    ├── session_repository.py
-    ├── analysis_repository.py
-    ├── pinned_version_repository.py
-    ├── outbound_unit_of_work.py   # Core UOW
-    ├── database.py                # 连接/ping/close，不含控制面完整校验
-    └── crypto.py                  # 纯 SecretCodec（支持可选 AAD；InvalidTag 归一化为 DECRYPTION_FAILED）/PhoneHmac 与 key 解码
-```
-
-`call_results.py` 当前仍是终态与任务完成的共同事务模块。若未来拆成 finalize/complete/payload 文件，不得拆散其原子事务或改变提交顺序。
+- `domain/`：Task/Contact/Call 状态、Cell、时间窗、重试、路由 failover 和结果规则。
+- `application/`：终态与完成、Agent Session、分析、Webhook 事件、未授权释放、精确版本读取、共享视图和锁重试。
+- `infrastructure/`：共享 ORM/DAO、Core UOW、数据库连接、结果/Session/分析/版本仓储和加密/HMAC 纯能力。
+- `call_results.py` 同时持有终态与任务完成事务；修改时不得拆散原子操作或改变提交顺序。
 
 ## 3. 明确不包含
 
@@ -89,7 +56,7 @@ src/fastcall_core/
 
 精确版本读取通过 `pinned_versions` DAO 完成；Robot 管理和发布 DAO 留在 Fast-Call。
 
-### 4.3 Webhook 事件 fan-out 与分析合并（2026-12 起）
+### 4.3 Webhook 事件 fan-out 与分析合并
 
 - 所有对外事件只能经 `webhook_events.enqueue_event` 产生：读取 Tenant active 端点，逐端点写 delivery；body 注入 `event_type`；幂等键 `(endpoint_id, event_id)`。
 - 接听电话的 `contact.completed` 置 `waiting_analysis` + `analysis_wait_until=now+60s`，`next_delivery_at` 初始为窗口终点；`SaveCallAnalysisUseCase` 在分析到达时提前唤醒（`next_delivery_at=now`、`analysis_ready_at`），无有效对话时直接按 `not_applicable` 唤醒。
@@ -112,20 +79,18 @@ src/fastcall_core/
 
 共享路由/终态链路按 `scheduler_state → App → Task → Contact → Cell → Tenant → Trunk → Grant → CellTrunkHealth → Call` 获取行锁。`lock_routed` 在 Contact 后先锁 Call 所属 Cell，再依次锁 Tenant 和其余路由聚合；Cell 注册与新 Trunk 的交叉状态补建也先锁 `scheduler_state`。取消流程不得提前锁 Call，再进入终态用例反向锁 Contact。FastCall/Adapter 的 MySQL 明确使用 `READ COMMITTED`，使等待 `scheduler_state` 后的配额聚合读取最新提交；聚合只读且不加行锁，避免与事件链形成 ABBA。后续修改必须保持该顺序，不得在网络调用期间扩大事务范围。
 
-MySQL `1213/1205` 仅由 `run_with_lock_retry` 包裹纯数据库预留、恢复和授权段：每次 rollback/close 后新建 UOW，最多 3 次并带短退避与随机抖动。不得把 HTTP dispatch、ESL originate、媒体或其他外部副作用纳入重试边界。
+MySQL `1213/1205` 仅由 `run_with_lock_retry` 重试，每次 rollback/close 后新建 UOW，最多 3 次并带短退避与随机抖动。Scheduler 的预留/恢复段为纯数据库操作；**当前 Adapter 的授权重试段还包含 `probe_gateway()` 网络探测**，ESL originate 本身不在重试边界内。不得把该现状误写成整个授权段都是纯数据库事务，也不得把 HTTP dispatch、媒体或 originate 纳入锁重试。
 
 ### 共享 DAO
 
 core 提供 Task/Contact/Call、事件、Outbox、结果、Session、Analysis、Robot 版本读取、blacklist 和 `scheduler_state` 的唯一共享实现。共享 Call DAO 同时提供按 `Call → Task → robot_app_id` 的 App 活动容量单查与批量聚合；不在 Call 上冗余 App ID，不持久化额度余额。
 
-### 不整类搬迁混合职责
-
-当前旧仓储曾混合共享读取、调度和 Adapter 操作。拆分按方法及完整事务职责：
+### 当前职责归属
 
 - `list_due`、重试提升、调度筛选、`reserve_dialable` 归 Fast-Call。
 - `authorize`、`acknowledge`、`mark_checking` 归 Adapter。
 - 共享读取和 `release_unauthorized_reservation` 等共同操作留 core。
-- 不把完整多表事务方法拆到不同 UOW。
+- 完整多表事务方法不得拆到不同 UOW。
 
 ### 三种组合
 
@@ -166,32 +131,11 @@ Fast-Call/Adapter 组合根注入实际配置读取函数。终态和 review 用
 
 ### 8.1 状态和容量
 
-Task 状态：
+状态集合以 `domain/outbound_tasks.py` 和 `domain/calls.py` 为准：
 
-```text
-draft → scheduled → running ↔ paused
-  │         │          │
-  └─────────┴──────────┴──→ cancelled
-running → completed
-```
-
-Contact 状态：
-
-```text
-pending → calling → succeeded/failed/unknown
-  │       │       └──→ waiting_retry → pending
-  │       └──────→ pending_failover → calling/waiting_retry/failed/cancelled
-  └───────┴──────────→ cancelled
-```
-
-Call 状态：
-
-```text
-reserved → dialing → ringing → answered → talking
-              │                         │
-              │                         └──→ succeeded/failed/cancelled
-              └──→ checking → succeeded/failed/unknown
-```
+- Task：`draft/scheduled/running/paused/completed/cancelled`。
+- Contact：`pending/calling/waiting_retry/pending_failover/succeeded/failed/unknown/cancelled`。
+- Call：主链路为 `reserved → dialing → ringing → answered → talking`，并有 `checking/unknown/succeeded/failed/cancelled`。`reserved` 也可直接进入 `checking` 或终态，`checking` 在证据充分时可回到 `answered`；不能用一个简单箭头图排除这些路径。
 
 - `reserved` 占容量但未授权拨号；只有确认 `dial_requested_at IS NULL` 才能回收。
 - `answered` 表示已接听但 Agent 未 ready；`talking` 要求 `session_ready_at` 非空。
@@ -227,7 +171,7 @@ reserved → dialing → ringing → answered → talking
 | `MEDIA_BACKPRESSURE_OVERFLOW` | 终结旧 Call；可按任务配置用新 Call 重试 |
 | `AI_PROVIDER_FAILED` | 终结旧 Call；可按任务配置用新 Call 重试 |
 
-重试使用新 Call 和新 `call_no`，历史不覆盖。`max_retries` 不含首次呼叫，间隔数必须等于重试次数；仅当前结果属于 `retry_on` 且额度未用完时消耗额度。等待容量、健康预检、未授权系统退避、`unknown`、禁呼、空号和人工修订不占自动重试额度；已接听后的 Agent/媒体技术失败只有显式配置对应 `retry_on` 才占额度重试，且旧通道未确认停止前不得释放重试。
+`dial_requested_at` 是授权/计次边界；授权提交结果未知时必须重读，不得据此重复 originate。重试使用新 Call 和新 `call_no`，历史不覆盖。`max_retries` 不含首次呼叫，间隔数必须等于重试次数；仅当前结果属于 `retry_on` 且额度未用完时消耗额度。`retry_count` 是已消耗额度和最近安排的重试序号，不等于已完成重拨数。等待容量、健康预检、未授权系统退避、`unknown`、禁呼、空号和人工修订不占自动重试额度；已接听后的 Agent/媒体技术失败只有显式配置对应 `retry_on` 才占额度重试，且旧通道未确认停止前不得释放重试。
 
 ## 9. 数据模型、事件与安全契约
 
@@ -235,7 +179,7 @@ reserved → dialing → ringing → answered → talking
 
 | 表 | 职责与关键约束 |
 |---|---|
-| `organization`、`tenant`、membership | 固定 default 归属、账号与 Organization/Tenant 角色关系 |
+| `tenant` | core 共享的 Tenant 归属与状态；Organization、console_user 和 membership ORM 留在控制面 |
 | `adapter_cell` | Cell 固定 dispatch 地址、人工启停、独立 lifecycle drain、容量、注册代际、当前 Adapter boot 和 FreeSWITCH incarnation |
 | `sip_trunk`、`sip_trunk_secret`、`tenant_trunk_grant`、`sip_trunk_health` | 公司级线路（含接入参数与 config_revision）、加密密码、Tenant 保障额度、按 `(cell_id,trunk_id)` 隔离的健康/熔断/恢复探测与 apply 状态；健康行同时绑定 Cell 当前 incarnation/registration epoch，并分别外键引用 Cell 和 Trunk |
 | `robot_app` | 稳定应用归属、启停、草稿，以及可选共享并发/CPM、pacing 和独立 quota_version；额度不进入发布版本 |
@@ -249,7 +193,7 @@ reserved → dialing → ringing → answered → talking
 | `scheduler_state` | 单行全局 `next_dial_at`，不作为 Scheduler 所有权或 fencing |
 | `outbound_call_analysis` | 独立业务分析（含 analysis_id/version/claim_generation 幂等字段），不改变电话技术结果或触发重试 |
 
-号码使用 E.164 和带版本认证加密，去重/禁呼使用 keyed HMAC。HMAC 轮换时新 key 写入 active、旧 key 保留只读，查询和写入均带版本；在所有接受中的版本上查重，重建完成且旧版本无命中后才移除旧 key，冲突时停止切换而非删除数据。
+号码使用 E.164 和带版本认证加密，去重/禁呼使用 keyed HMAC。新记录使用 active HMAC key 签名，查询可遍历所有接受中的版本。仓库目前只提供多版本签名与查询能力，不提供自动 HMAC 重建、无旧命中校验或旧 key 删除流程。
 
 ### 9.2 事件 ID 与 FreeSWITCH 事实
 
@@ -268,21 +212,6 @@ FreeSWITCH 事件 ID 组合实例/Core UUID、boot/stream epoch、通道 UUID、
 
 内部结果修订始终更新 `result_revision`。只有显式开启时才生成/投递 `contact.result_changed`；默认关闭不影响 API 查询和对账，但不能要求客户仅靠 Webhook 得到后续修订。
 
-## 10. 重试策略示例
-
-```json
-{
-  "max_retries": 3,
-  "retry_intervals_sec": [60, 60, 60],
-  "retry_on": ["NO_ANSWER", "USER_BUSY", "TEMPORARY_NETWORK_FAILURE"]
-}
-```
-
-- 第 `n` 次重试使用 `retry_intervals_sec[n-1]`。
-- `retry_count` 是已消耗额度和最近安排的重试序号，不等于已完成重拨数。
-- `max_retries=0` 使用空数组，间隔数量必须等于 `max_retries`。
-- `dial_requested_at` 是计次边界：提交前不计，提交后保守计一次，结果未知时先重读，不能据此重复发送。
-
-## 9. 历史 Mock 数据兼容
+## 10. 历史 Mock 数据兼容
 
 Mock Call 运行功能已移除。历史 `outbound_task.origin=mock_call` 和 `outbound_call.mock_browser_uuid` 字段继续保留，用于读取既有 Task、Call、Agent 和 Webhook 事实；不基于这些字段创建新任务或媒体通道。正式任务仍只使用 `origin=outbound`。
