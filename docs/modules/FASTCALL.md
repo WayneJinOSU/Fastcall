@@ -55,6 +55,18 @@ Scheduler 在预留时固定 `cell_id/freeswitch_instance_id/trunk_id`， dispat
 
 生产 Scheduler/Webhook 使用 `FASTCALL_IMAGE`，Adapter 使用 `FASTCALL_ADAPTER_IMAGE`。生产不使用本地聚合入口。Fast-Call 镜像使用 `requirements-fastcall.txt` 只安装控制面与 core 的实际依赖，不携带 Agent 专用 Provider、RNNoise 或 Pipecat 依赖。
 
+### VPS K3s 一键部署
+
+```bash
+cp deploy/compose.env.example deploy/.env.compose
+# 填写数据库、Provider、VPS 公网 IP 等配置
+./scripts/bootstrap_k8s.sh
+```
+
+`bootstrap_k8s.py` 复用 Compose 的环境生成、四个镜像和现有清单，完成镜像构建/导入、namespace/Secret、MySQL、Agent 和 Cell 部署及就绪检查。`FREESWITCH_EXTERNAL_IPS` 未填写时按 Cell 数重复 `FREESWITCH_EXTERNAL_IP`；模型 PVC 必须已经存在。重复执行使用同一入口，`--skip-build` 可复用已导入镜像。
+
+MySQL 使用同名 `mysql-data` PVC，不执行删库、删表或删除 PVC；所需表齐全时跳过初始化，空库或首次导入中断导致缺表时按当前 schema 幂等补齐。启动 K3s Cell 前若 Compose FreeSWITCH 仍在运行，脚本会先检查活动 Call，存在活动 Call 时拒绝切换；无活动 Call 才停止 Compose 电话服务。K3s 自身升级沿用既有 drain/滚动发布，数据库备份与升级 SQL 仍按第 7 节执行。
+
 ## 4. 外部接口
 
 ### Open API

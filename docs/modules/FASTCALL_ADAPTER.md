@@ -128,6 +128,7 @@ review 在 Adapter 中完成 gateway 检查、必要挂断、结果修订、事�
 - Fast-Call 控制面只校验自身 SIP 能力，不读取 gateway/host 或 dial mode。
 - 拨号授权额外要求 `apply_state=applied` 且双 revision 匹配（`ROUTE_CONFIG_STALE`），注册型 gateway 必须处于 `REGED`，IP-auth gateway 验证配置存在；SIP 故障返回 `SIP_UNAVAILABLE`，不得返回成功语义的 `not_authorized`。遗留 Mock origin 返回 `MOCK_CALL_DISABLED`，不发起拨号。
 - `deploy/Dockerfile-fastcall-adapter` 只复制 `fastcall_adapter` 和 `fastcall_core`，入口为 `python -m fastcall_adapter.main`。
+- VPS 一键入口为 `scripts/bootstrap_k8s.sh`，复用同一 `.env.compose` 构建/导入镜像并部署全部组件；手工渲染仍可使用下述模板。
 - Kubernetes Cell 清单位于 `deploy/k8s/cell-deploy.yaml`，由 `scripts/render_cell_deploy.py` 生成；每个 Pod 为 FreeSWITCH 原生 sidecar + 单 Adapter，使用稳定 Pod DNS、loopback ESL/媒体、preStop drain 和有序滚动更新。渲染必须提供每 Cell 一个 `FREESWITCH_EXTERNAL_IPS`；每 ordinal 的 LoadBalancer Service 固定选择 Pod，SIP/WSS/RTP 端口 1:1 映射。清单解析和本地测试不构成真实集群或公网 SIP/RTP 验收。
 
 主要测试位于 `tests/unit/fastcall_adapter/`，覆盖 dispatch、Session、媒体、ESL、核查、review、挂断、API 认证与 `test_trunk_provisioning.py`（渲染/原子写/失败保留/缺失凭据）。共享事务另由 core 测试、架构测试和模拟 e2e 保护。

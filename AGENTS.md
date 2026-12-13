@@ -33,7 +33,7 @@
 
 - 后端：`venv/bin/python -m pytest tests/unit`（`fastcall/`、`fastcall_adapter/`、`fastcall_core/`、`architecture/` 按包对应；根级 `test_*.py` 多为 Agent 测试）。
 - 前端：`cd src/fastcall/console && npx vitest run && npm run build`。
-- Docker 部署：`docker compose -p fastcall --env-file deploy/.env.compose -f deploy/compose.yaml build|up`；FreeSWITCH 镜像构建需 `SIGNALWIRE_TOKEN`（见 `deploy/runtime/signalwire_token`）。Agent 独立部署使用 `deploy/collection-agent-compose.yaml`；K8s 模板由 `scripts/render_collection_agent_deploy.py` 渲染，详见 `docs/modules/COLLECTION_AGENT.md`。
+- Docker 部署：`docker compose -p fastcall --env-file deploy/.env.compose -f deploy/compose.yaml build|up`；FreeSWITCH 镜像构建需 `SIGNALWIRE_TOKEN`（见 `deploy/runtime/signalwire_token`）。Agent 独立部署使用 `deploy/collection-agent-compose.yaml`；VPS K3s 一键部署使用 `./scripts/bootstrap_k8s.sh`（复用同一 `.env.compose`），模板也可由 `scripts/render_collection_agent_deploy.py` 渲染，详见 `docs/modules/COLLECTION_AGENT.md`。
 - dev 库升级：`deploy/mysql/*_upgrade.sql` 需手动执行；新库直接导入 `*_current_schema.sql`。
 
 ## 已知既有问题（勿误判为回归）

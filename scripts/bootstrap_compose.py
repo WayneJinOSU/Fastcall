@@ -25,6 +25,18 @@ PROVIDER_KEYS = (
     "AZURE_REALTIME_TRANSCRIPTION_MODEL", "AZURE_REALTIME_API_KEY",
     "VOLCENGINE_API_KEY", "VOSK_MODEL_PATH",
 )
+K8S_KEYS = (
+    "PROJECT", "FASTCALL_CELL_REPLICAS", "FREESWITCH_EXTERNAL_IPS",
+    "FASTCALL_CELL_NAME", "FASTCALL_CELL_MAX_CONCURRENT",
+    "FASTCALL_CELL_HEARTBEAT_SECONDS", "FASTCALL_CELL_DRAIN_TIMEOUT_SECONDS",
+    "FASTCALL_CELL_STALE_SECONDS", "COLLECTION_AGENT_REPLICAS",
+    "COLLECTION_AGENT_MODELS_PVC", "COLLECTION_AGENT_VERSION",
+    "COLLECTION_AGENT_IMAGE_PULL_POLICY", "WSS_TLS_SECRET",
+    "REQUESTS_CPU", "REQUESTS_MEMORY", "LIMITS_CPU", "LIMITS_MEMORY",
+    "K8S_MYSQL_IMAGE", "K8S_MYSQL_STORAGE", "K8S_MYSQL_ROOT_PASSWORD",
+    "FREESWITCH_RTP_PORTS_PER_CELL",
+    "FREESWITCH_ECHO_CANCEL_TAIL_SAMPLES",
+)
 
 
 def read_env(path):
@@ -311,8 +323,9 @@ def ensure_signalwire_token():
     os.environ["SIGNALWIRE_TOKEN"] = token
 
 
-def main():
-    ensure_signalwire_token()
+def prepare_environment(require_signalwire_token=True):
+    if require_signalwire_token:
+        ensure_signalwire_token()
     source = read_env(ROOT / ".env")
     source.update(read_env(ENV_FILE))
     source.update(os.environ)
@@ -366,8 +379,7 @@ def main():
     }
     generated_sip_password = not source.get("FREESWITCH_LOCAL_PASSWORD")
     result.update(sip_settings({**source, "APP_ENV": result["APP_ENV"]}))
-    if source.get("MYSQL_ROOT_PASSWORD"):
-        result["MYSQL_ROOT_PASSWORD"] = source["MYSQL_ROOT_PASSWORD"]
+    result["MYSQL_ROOT_PASSWORD"] = source.get("MYSQL_ROOT_PASSWORD") or secrets.token_urlsafe(24)
     for key in PROVIDER_KEYS:
         if source.get(key):
             result[key] = source[key]
@@ -391,6 +403,10 @@ def main():
     result["FASTCALL_HMAC_KEYS_JSON"] = source.get("FASTCALL_HMAC_KEYS_JSON") or json.dumps(
         {"v1": base64.b64encode(secrets.token_bytes(32)).decode()}, separators=(",", ":")
     )
+
+    for key in K8S_KEYS:
+        if source.get(key) is not None:
+            result[key] = source[key]
 
     generated_password = None
     if source.get("FASTCALL_CONSOLE_ADMIN_PASSWORD"):
@@ -418,12 +434,16 @@ def main():
         f"Agent={urlsplit(agent_db).hostname}/{agent_name}",
         flush=True,
     )
+    return result, generated_password, generated_sip_password
 
+
+def main():
+    result, generated_password, generated_sip_password = prepare_environment()
     command = [
         "docker", "compose", "-p", "fastcall", "-f", "deploy/compose.yaml",
         "--env-file", "deploy/.env.compose",
     ]
-    if not external_agent:
+    if result["FASTCALL_AGENT_EXTERNAL"] != "true":
         command.extend(["--profile", "internal-agent"])
     command.extend([
         "up", "-d", "--build", "--wait", "--wait-timeout", "180",
