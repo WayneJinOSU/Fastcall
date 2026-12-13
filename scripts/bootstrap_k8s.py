@@ -363,8 +363,9 @@ def main():
         "agent": render_with_environment("render_collection_agent_deploy.py", values),
         "cell": render_with_environment("render_cell_deploy.py", values),
     }
-    for command in ("docker", "kubectl", "k3s"):
+    for command in ("docker", "kubectl"):
         run([command, "version"], capture=True)
+    run(["k3s", "--version"], capture=True)
     kubectl(["get", "nodes"], capture=True)
     namespace_yaml = run([
         "kubectl", "create", "namespace", values["PROJECT"], "--dry-run=client", "-o", "yaml",
