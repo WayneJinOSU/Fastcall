@@ -90,7 +90,7 @@ Task 额度模式为 `task/app`：存量任务及显式提交 `max_concurrent_ca
 ### Admin 与 review 代理
 
 - Admin 查询和 delivery reset 由控制面 Service/DAO 处理。Tenant 启用后，delivery reset 必须经过 Session 或 Tenant-bound credential 的 scope 校验；旧部署级 Admin Token 仅兼容 default Tenant，内部 Admin review 的跨 Tenant 能力不自动延伸到 reset。
-- 每个 Tenant 最多一个 active 主 Token（`kind=tenant`），同时覆盖 Robot management 与外呼 OpenAPI。哈希用于认证，SecretCodec 密文用于 owner/admin 随时复制；创建、轮换、复制响应均 `Cache-Control: no-store`，轮换先撤销旧值再写新值，管理动作写审计。环境 Token 不再自动入库或绕过主 Token。`scripts/sip_quickstart.py` 与 `scripts/sip_trunk_acceptance.py` 优先使用进程显式 Token；未显式设置时通过运行中的 FastCall 容器读取 `tenant_default` 当前主 Token，环境文件只作后备，因此轮换后无需再同步旧环境 Token。非默认 Tenant 必须显式提供其主 Token。Webhook 签名密钥按 Tenant 加密保存（SecretCodec + AAD=`tenant:{tenant_id}:webhook-secret`），owner/admin 在 Console 生成或轮换，明文只显示一次；旧 env secret 与 `secret_ref` 绑定模型已移除。
+- 每个 Tenant 最多一个 active 主 Token（`kind=tenant`），同时覆盖 Robot management 与外呼 OpenAPI。哈希用于认证，SecretCodec 密文用于 owner/admin 随时复制；创建、轮换、复制响应均 `Cache-Control: no-store`，轮换先撤销旧值再写新值，管理动作写审计。环境 Token 不再自动入库或绕过主 Token。`scripts/sip_quickstart.py` 与 `scripts/sip_trunk_acceptance.py` 优先使用进程显式 Token；未显式设置时通过运行中的 FastCall 容器或 K3s API Pod 读取 `tenant_default` 当前主 Token，环境文件只作后备，因此轮换后无需再同步旧环境 Token。非默认 Tenant 必须显式提供其主 Token。Webhook 签名密钥按 Tenant 加密保存（SecretCodec + AAD=`tenant:{tenant_id}:webhook-secret`），owner/admin 在 Console 生成或轮换，明文只显示一次；旧 env secret 与 `secret_ref` 绑定模型已移除。
 - `POST /adminapi/v1/calls/{call_id}/review` 保留控制面地址，但只做认证和固定 Adapter 上游代理。
 - 代理转发 payload 和 actor，不透出上游地址，不跟随重定向，不在控制面操作 review 数据库事务。
 - Adapter 超时/网络错误映射为结构化 504/502；其他响应状态和 body 保持。

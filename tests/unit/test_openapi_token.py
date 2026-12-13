@@ -23,6 +23,21 @@ class OpenApiTokenTests(unittest.TestCase):
             "docker", "exec", "fastcall-fastcall-api-1",
         ])
 
+    def test_k3s_current_credential_is_used_when_compose_is_unavailable(self):
+        result = Mock(stdout="k3s-token\n")
+        with patch.dict(os.environ, {}, clear=True):
+            with patch(
+                "scripts.openapi_token.subprocess.run",
+                side_effect=[subprocess.CalledProcessError(1, "docker"), result],
+            ) as run:
+                token = resolve_openapi_token({
+                    "FASTCALL_OPENAPI_TOKEN": "stale-token", "PROJECT": "fastcall-k8s",
+                })
+        self.assertEqual(token, "k3s-token")
+        self.assertEqual(run.call_args_list[1].args[0][:5], [
+            "kubectl", "-n", "fastcall-k8s", "exec", "deployment/fastcall-api",
+        ])
+
     def test_file_token_is_only_a_fallback_when_container_is_unavailable(self):
         with patch.dict(os.environ, {}, clear=True):
             with patch(

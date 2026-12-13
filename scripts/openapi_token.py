@@ -25,6 +25,16 @@ print(token)
 """
 
 
+def read_current_token(arguments):
+    try:
+        result = subprocess.run(
+            arguments, check=True, capture_output=True, text=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return ""
+    return result.stdout.strip()
+
+
 def resolve_openapi_token(config):
     explicit = os.getenv("FASTCALL_OPENAPI_TOKEN", "").strip()
     if explicit:
@@ -34,16 +44,18 @@ def resolve_openapi_token(config):
         or config.get("FASTCALL_API_CONTAINER")
         or "fastcall-fastcall-api-1"
     )
-    token = ""
-    try:
-        result = subprocess.run(
-            ["docker", "exec", container, "python", "-c", CREDENTIAL_READER],
-            check=True, capture_output=True, text=True,
+    token = read_current_token([
+        "docker", "exec", container, "python", "-c", CREDENTIAL_READER,
+    ])
+    if not token:
+        namespace = (
+            os.getenv("K8S_NAMESPACE") or config.get("K8S_NAMESPACE")
+            or config.get("PROJECT") or "fastcall-k8s"
         )
-    except (OSError, subprocess.CalledProcessError):
-        result = None
-    if result is not None:
-        token = result.stdout.strip()
+        token = read_current_token([
+            "kubectl", "-n", namespace, "exec", "deployment/fastcall-api",
+            "--", "python", "-c", CREDENTIAL_READER,
+        ])
     if not token:
         token = config.get("FASTCALL_OPENAPI_TOKEN", "").strip()
     if not token:
