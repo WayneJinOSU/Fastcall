@@ -199,16 +199,16 @@ reserved → dialing → ringing → answered → talking
 - `unknown` 保留 `contact.active_call_id` 和容量，不阻塞 Task completed，但需要可靠终态或 review 释放。
 - Webhook 投递失败不改变 Task/Contact/Call 状态。
 
-技术成功要求电话接听、当前代际 ready 已持久化并 ACK，以及正常挂断、结束语、无响应策略、语音信箱或最大时长结束。ready 前用户挂断为 `AGENT_READY_TIMEOUT`；ready 后普通用户挂断可为 `USER_HANGUP` 成功。Agent/媒体/Provider 异常优先于普通挂机原因。
+技术成功要求电话接听、当前代际 ready 已持久化并 ACK，以及正常挂断、结束语、无响应策略、语音信箱或最大时长结束。ready 前用户挂断为 `AGENT_READY_TIMEOUT`；ready 后普通用户挂断可为 `USER_HANGUP` 成功。Agent 断连、媒体异常和已转化为技术失败意图的 Provider 异常优先于普通挂机原因。**当前已知缺口**：Standard 链路的单次 LLM 请求错误（例如 Azure 401）可能只形成 Pipecat `ErrorFrame`，未转成上述技术失败意图；后续静态无响应话术与挂断仍可能把零 LLM 轮次的 Call 收敛为成功。该行为不是成功语义原则，验收必须同时检查有效 LLM 轮次和 Provider 错误日志。
 
 ### 8.2 标识与计次
 
 - `task_id/contact_id/call_id` 是内部主键；`customer_task_id/customer_contact_id` 是客户幂等标识。
 - `call_id` 同时用于 dispatch、Agent `callUUID`、Session registry 和 FreeSWITCH `fastcall_call_id`。
 - `origination_uuid` 用于关联早到事件，`freeswitch_uuid` 用于实际媒体和挂断；正常相同但分别保存校验。
-- `adapter_boot_id` 区分 Adapter 启动实例并清理此前 boot 的未 ready Session；新 Call 的 `claim_generation` 固定为 1，历史值仅用于兼容旧记录和事件。单副本 owner 基础新增 `adapter_owner_epoch/adapter_owner_lease_until/originate_deadline_at`：初始授权写 epoch=1，续租不改业务 `state_version`，存量初始化和过期自接管使用数据库时间；多副本接管尚未开放。
+- `adapter_boot_id` 区分 Adapter 启动实例并清理此前 boot 的未 ready Session；新 Call 的 `claim_generation` 固定为 1，历史值仅用于兼容旧记录和事件。`adapter_owner_epoch/adapter_owner_lease_until/originate_deadline_at` 是 **Cell 内**的授权与恢复栅栏：初始授权写 epoch=1，续租不改业务 `state_version`，存量初始化和过期自接管使用数据库时间。当前可部署多个独立 Cell；同一 Cell/incarnation 内支持新 Adapter 对过期 lease 的接管并递增 owner epoch，但不允许并发多 writer，也不开放跨 Cell/incarnation 接管；旧 Cell 的媒体和 Agent 不迁移。
 - `bgapi` Job-UUID 只用于诊断，不作为业务或通道标识。
-- `call_count` 按 `dial_requested_at IS NOT NULL` 的 Call 数派生；`last_call_id` 取最大 `call_no`，不重复持久化。
+- `call_count` 按 `dial_requested_at IS NOT NULL` 的 Call 数派生；`last_call_id` 取最大 `call_no`，不重复持久化。该计数与 `answered_at/ended_at/duration_sec` 是系统内部呼叫事实，不是运营商计费次数、billable seconds 或账单金额；费率、租户扣费和运营商 CDR 计次对账不属于当前已实现能力。
 
 ### 8.3 结果码与重试
 

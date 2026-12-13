@@ -49,7 +49,7 @@ src/collection_agents/
 | `WS /ws-v2` | 标准/实时电话 Bot；Fast-Call 也使用该入口 |
 | `WS /ws-ai-copilot` | Copilot 事件驱动交互 |
 | `GET /state/up` | 存活检查；只检查进程，不依赖外部服务 |
-| `GET /state/ready` | 就绪检查；2 秒内完成 MySQL `SELECT 1`，失败返回 503 |
+| `GET /state/ready` | 就绪检查；2 秒内完成 MySQL `SELECT 1`，失败返回 503；不验证 STT/LLM/TTS 凭据、模型或真实 Provider 请求，不能据此判定语音链路可用 |
 | `GET /internal/v1/call-records` | 统一 Call 的 Agent 记录列表；内部 Bearer 认证、只读 |
 | `GET /internal/v1/call-records/summary` | 全局区间汇总；内部 Bearer 认证、只读 |
 | `GET /internal/v1/call-records/daily` | 固定 Asia/Shanghai 自然日的指标聚合；内部 Bearer 认证、只读 |
@@ -103,6 +103,7 @@ WebSocket 音频 → Telephony Serializer → VAD/轮次与中断
 ```
 
 - Provider 创建集中在 `services/`，不进入 Fast-Call 任务模型。
+- 固定欢迎语、无响应追问和结束语可以直接进入 TTS，不代表 LLM 已产生有效对话。当前 Standard 链路对单次 LLM 请求级错误（例如 Azure 401）可能只记录 Pipecat `ErrorFrame`，随后仍执行静态无响应与挂断策略，使 `llm_dialogue_turns=0`、prompt/completion tokens 为 0 的通话表现为正常结束；这是已确认的错误传播缺口，不能作为电话技术成功的判据。Provider 鉴权/模型验收必须检查真实 LLM 轮次与错误日志。
 - 通用处理器只暴露检测事件，不包含具体响应动作。
 - Handler 不反向依赖 Bot 装配。
 - 语音信箱检测与留言播放分离，业务结果不改变 Fast-Call 的电话技术结果。
@@ -127,7 +128,7 @@ BI 按固定 Asia/Shanghai 自然日聚合，日界线由 `zoneinfo` 转为 UTC 
 
 正常外呼的整通 WAV 由 Adapter 在接听后通过 FreeSWITCH `uuid_record` 写入 `/var/log/freeswitch/fastcall-{call_id}.wav`，由 `freeswitch-logs` 卷持久化。Agent 不复制音频、不负责录音存储、下载或生命周期管理；分析回传仍只包含白名单摘要，不包含录音。
 
-**分析回传（2026-12 起）**：`_build_collection_note` 保存本地分析后调用 `push_analysis_to_fastcall`，向 Adapter `POST /internal/v1/calls/{call_id}/analysis` 推送（Bearer Agent token，`FASTCALL_ADAPTER_INTERNAL_URL` 默认 `http://adapter:8767`）。请求带 `claim_generation`、`analysis_id=analysis:{call_id}:{generation}`、`version` 与 `has_valid_dialogue`；仅白名单摘要字段（summary/tags/intent/label/businessResult，单字段最长 2000 字符），内部 workOrderId、call UUID、transcript 不透出。最多 3 次指数退避重试，失败只记录日志，不影响本地落库与通话。Fast-Call 侧在 60 秒窗口内把分析合并进 `contact.completed`；超时按无分析发送，不再补发。
+**分析回传（2026-12 起）**：`_build_collection_note` 保存本地分析后调用 `push_analysis_to_fastcall`，向 Adapter `POST /internal/v1/calls/{call_id}/analysis` 推送（Bearer Agent token，`FASTCALL_ADAPTER_INTERNAL_URL` 默认 `http://adapter:8767`）。该地址是静态配置；多 Cell 环境的共享 Service 可将请求送到任一 Cell，接口按 Call/generation 写共享 MySQL，并不保证回到 Call 所属 Adapter。请求带 `claim_generation`、`analysis_id=analysis:{call_id}:{generation}`、`version` 与 `has_valid_dialogue`；仅白名单摘要字段（summary/tags/intent/label/businessResult，单字段最长 2000 字符），内部 workOrderId、call UUID、transcript 不透出。最多 3 次指数退避重试，失败只记录日志，不影响本地落库与通话。Fast-Call 侧在 60 秒窗口内把分析合并进 `contact.completed`；超时按无分析发送，不再补发。
 
 ## 7. 启动、资源与配置
 
@@ -173,7 +174,7 @@ python3 scripts/render_collection_agent_deploy.py | kubectl apply -f -
 kubectl -n "$PROJECT" rollout status deployment/collection-agent
 ```
 
-同一 namespace 的 Adapter/API 分别使用 `ws://collection-agent/ws-v2` 与 `http://collection-agent`；Agent 默认回传 `http://fastcall-adapter:8767`。Service 保持 ClusterIP，不提供原清单中的公网 Ingress。每通电话建立 WebSocket 后固定在一个 Pod，无需 sticky session；进程内 slot registry 只保护该 Pod 上的 attach，不需要为 Agent 横向扩容引入 Redis。若以后 Adapter 也多副本并可能并发 attach 同一 Call，必须先在既有 claim/session 数据上实现跨实例原子占用，不能仅扩大 Agent 副本数。
+同一 namespace 的 Adapter/API 分别使用 `ws://collection-agent/ws-v2` 与 `http://collection-agent`；Agent 默认回传 `http://fastcall-adapter:8767`。Service 保持 ClusterIP，不提供原清单中的公网 Ingress。每通电话建立 WebSocket 后固定在一个 Pod，无需 sticky session；进程内 slot registry 只保护该 Pod 上的 attach，不需要为 Agent 横向扩容引入 Redis。当前 Adapter 已按 Cell 多实例部署，Call 在正常 dispatch 路径中固定 Cell，媒体启动前由所属 Adapter 校验 Cell/incarnation；共享 MySQL 的 Call/claim 状态和固定 `claim_generation` 再阻止第二个 Claim。Agent Pod 内的 slot registry 不是跨实例锁，Agent `/ws-v2` 与 `session-claim` 边界自身也不提供完整的 Cell fencing，不能拒绝所有“错误 Cell 的第一次 Claim”；调用方必须走 Call 所属 Adapter 的正常链路，不能把数据库 Claim 唯一性误当成完整的跨 Cell 隔离。
 
 每 Pod 的 `data` 和 `generated_tts` 使用 `emptyDir`，缓存可丢失并可独立重建，不能挂载共享可写 PVC 让多个进程竞争同一个 JSON registry。资源默认值只是起始配置，正式容量需按单 Pod 通话并发、Vosk/RNNoise 内存和数据库连接数压测；本轮不自动配置 HPA。
 

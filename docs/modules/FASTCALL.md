@@ -16,6 +16,23 @@
 
 不负责：直接发送 FreeSWITCH 命令、originate、Agent Pipeline 或媒体处理。拨号和挂断执行归属 `fastcall_adapter`。
 
+### 当前运行拓扑
+
+```text
+Console/Open API → FastCall API ─┐
+Task/Contact 调度 → Scheduler ───┼→ fastcall_core + 共享 MySQL
+回调投递 → Webhook Worker ───────┘
+                                  │ 按 Call 固定 Cell + Trunk
+                                  ▼
+                 Cell A = FreeSWITCH A + Adapter A
+                 Cell B = FreeSWITCH B + Adapter B
+                                  │ 每通 Call 一条 Agent WebSocket
+                                  ▼
+                    Collection Agent（可独立多副本）
+```
+
+Scheduler 在预留时固定 `cell_id/freeswitch_instance_id/trunk_id`， dispatch、事件、媒体、挂断和 review 均沿该归属执行。一个 Cell 始终只有一个 FreeSWITCH 和一个 Adapter；K8s 使用 StatefulSet 有序扩展多个 Cell，不是多个 Adapter 共用同一 FreeSWITCH。Cell 失效后其他 Cell 只承接新 Call，不接管旧媒体，也不补发 originate。Agent 可独立多副本，但单通 WebSocket 固定在一个 Agent Pod，通话不跨 Pod 迁移。分析回传是例外：当前 Agent 使用静态 `FASTCALL_ADAPTER_INTERNAL_URL`，K8s 的共享 Adapter Service 可把请求送到任一 Cell；分析接口依据 Call/generation 在共享 MySQL 幂等落库，不保证由 Call 所属 Adapter 接收，也不能把接收节点当作媒体归属证据。
+
 ## 2. 当前内部结构
 
 ```text
@@ -100,7 +117,7 @@ Task 额度模式为 `task/app`：存量任务及显式提交 `max_concurrent_ca
 ### Admin 与 review 代理
 
 - Admin 查询和 delivery reset 由控制面 Service/DAO 处理。Tenant 启用后，delivery reset 必须经过 Session 或 Tenant-bound credential 的 scope 校验；旧部署级 Admin Token 仅兼容 default Tenant，内部 Admin review 的跨 Tenant 能力不自动延伸到 reset。
-- 每个 Tenant 最多一个 active 主 Token（`kind=tenant`），同时覆盖 Robot management 与外呼 OpenAPI。哈希用于认证，SecretCodec 密文用于 owner/admin 随时复制；创建、轮换、复制响应均 `Cache-Control: no-store`，轮换先撤销旧值再写新值，管理动作写审计。环境 Token 不再自动入库或绕过主 Token。Webhook 签名密钥按 Tenant 加密保存（SecretCodec + AAD=`tenant:{tenant_id}:webhook-secret`），owner/admin 在 Console 生成或轮换，明文只显示一次；旧 env secret 与 `secret_ref` 绑定模型已移除。
+- 每个 Tenant 最多一个 active 主 Token（`kind=tenant`），同时覆盖 Robot management 与外呼 OpenAPI。哈希用于认证，SecretCodec 密文用于 owner/admin 随时复制；创建、轮换、复制响应均 `Cache-Control: no-store`，轮换先撤销旧值再写新值，管理动作写审计。环境 Token 不再自动入库或绕过主 Token。`scripts/sip_quickstart.py` 与 `scripts/sip_trunk_acceptance.py` 优先使用进程显式 Token；未显式设置时通过运行中的 FastCall 容器读取 `tenant_default` 当前主 Token，环境文件只作后备，因此轮换后无需再同步旧环境 Token。非默认 Tenant 必须显式提供其主 Token。Webhook 签名密钥按 Tenant 加密保存（SecretCodec + AAD=`tenant:{tenant_id}:webhook-secret`），owner/admin 在 Console 生成或轮换，明文只显示一次；旧 env secret 与 `secret_ref` 绑定模型已移除。
 - `POST /adminapi/v1/calls/{call_id}/review` 保留控制面地址，但只做认证和固定 Adapter 上游代理。
 - 代理转发 payload 和 actor，不透出上游地址，不跟随重定向，不在控制面操作 review 数据库事务。
 - Adapter 超时/网络错误映射为结构化 504/502；其他响应状态和 body 保持。
@@ -195,7 +212,7 @@ POST   /webhook-deliveries/{id}/reset    # 仅 failed，沿用原 event_id/paylo
 
 控制面启动要求 MySQL PyMySQL URL、七种互不相同的 API/内部 token，以及 Console actor、密码哈希和至少 32 字符 session secret。还必须提供 `FASTCALL_ENCRYPTION_KEYS_JSON`、`FASTCALL_ENCRYPTION_ACTIVE_VERSION`、`FASTCALL_HMAC_KEYS_JSON`、`FASTCALL_HMAC_ACTIVE_VERSION`。仅配置外呼 Open API 凭据不足以启动完整控制面。
 
-Fast-Call 当前 schema 由 `deploy/mysql/fastcall_current_schema.sql` 提供，包含 Organization/Tenant/membership、credential、Webhook endpoint/secret/delivery、Trunk 接入参数/secret/grant/health、App 可选共享额度、归属与 route failover 字段。开发库升级脚本：`fastcall_provider_upgrade.sql`（供应商管理）、`fastcall_callback_upgrade.sql`（回调管理）、`fastcall_app_quota_upgrade.sql`（App 共享额度）、`fastcall_app_only_quota_upgrade.sql`（Task `quota_mode`、旧额度 nullable 与 CHECK）、`fastcall_call_history_upgrade.sql`（Tenant 通话历史索引）、`adapter_owner_upgrade.sql`（单副本 owner epoch/lease/originate deadline）、`adapter_cell_upgrade.sql`（默认 Cell 与 FreeSWITCH incarnation）、`adapter_cell_trunk_upgrade.sql`（Cell+Trunk 复合健康键、当前 writer 元组和双外键）、`adapter_cell_lifecycle_upgrade.sql`（与人工状态分离的 lifecycle drain 字段）、`fastcall_trunk_routing_upgrade.sql`（可空信令代理、鉴权域和主叫域）。
+Fast-Call 当前 schema 由 `deploy/mysql/fastcall_current_schema.sql` 提供，包含 Organization/Tenant/membership、credential、Webhook endpoint/secret/delivery、Trunk 接入参数/secret/grant/health、App 可选共享额度、归属与 route failover 字段。开发库升级脚本：`fastcall_provider_upgrade.sql`（供应商管理）、`fastcall_callback_upgrade.sql`（回调管理）、`fastcall_app_quota_upgrade.sql`（App 共享额度）、`fastcall_app_only_quota_upgrade.sql`（Task `quota_mode`、旧额度 nullable 与 CHECK）、`fastcall_call_history_upgrade.sql`（Tenant 通话历史索引）、`adapter_owner_upgrade.sql`（Cell 内 owner epoch/lease/originate deadline）、`adapter_cell_upgrade.sql`（默认 Cell 与 FreeSWITCH incarnation）、`adapter_cell_trunk_upgrade.sql`（Cell+Trunk 复合健康键、当前 writer 元组和双外键）、`adapter_cell_lifecycle_upgrade.sql`（与人工状态分离的 lifecycle drain 字段）、`fastcall_trunk_routing_upgrade.sql`（可空信令代理、鉴权域和主叫域）。
 
 应用-only 上线先执行 DDL，再部署 Adapter，最后部署 Fastcall API/Scheduler；全部组件支持 `quota_mode` 前不得创建 `app` 模式 Task。
 
@@ -496,7 +513,7 @@ GET 使用 Console Session，写操作额外要求 CSRF。Agent 记录由 Fast-C
 - `tokens.css` 继续维护页面、表面、文字、边框、主色和状态色；`global.css` 只放基础元素、共享布局与已有组件。
 - 新 feature 样式分别放入 `tasks.css`、`calls.css`、`agent-reports.css`，使用 `tasks-`、`calls-`、`agent-reports-` 前缀，避免继续向全局样式追加无前缀类名。现有 editor 样式不做无关重写。
 - 延续内容优先：浅灰背景、白色侧栏、细边框、圆角和低饱和状态色，当前主色以紫色系为主。登录页使用独立品牌视觉、语音波形和渐变，`experience.css` 集中维护这些增量体验，避免把登录页视觉扩散成第二套业务组件体系。
-- `BrandMark` 与 `ShellIcon` 统一品牌和导航 SVG 图标；按钮、卡片、Modal、Select、焦点可见状态和减少动画偏好由共享增量样式覆盖，窄屏继续响应式降级。
+- `BrandMark` 与 `ShellIcon` 统一品牌和导航 SVG 图标；按钮、卡片、Modal、Select、焦点可见状态和减少动画偏好由共享增量样式覆盖，窄屏继续响应式降级。Modal 层级高于 sticky 顶栏和侧栏；居中弹窗限制在视口高度内并内部滚动，操作区吸底，避免长 Trunk 表单无法保存。
 - 当前页标题约 29px，区块标题约 13px，正文与表格以 11–13px 为主；数字右对齐，ID 使用等宽字体。
 - 表格先使用语义化 HTML，不提前建立配置驱动的通用 DataTable。布局必须覆盖 1440px 桌面视口，窄屏沿用现有响应式策略，不为首期增加独立移动端应用。
 
