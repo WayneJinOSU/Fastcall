@@ -171,6 +171,10 @@ export function createGrant(trunkId: string, tenantId: string, maxConcurrent: nu
   });
 }
 
+export function updateGrant(grantId: string, value: Record<string, string | number>) {
+  return api<GrantItem>(`/grants/${grantId}`, { method: 'PUT', body: JSON.stringify(value) });
+}
+
 export function listTenantGrants() {
   return api<{ items: GrantItem[] }>('/tenant-grants');
 }

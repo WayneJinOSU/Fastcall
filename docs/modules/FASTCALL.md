@@ -356,7 +356,7 @@ SPA base 保持 `/console/`：
 | `/calls/:callId?record=:recordId&from=:source` | 统一 Call 详情 | 主 Call、Agent 记录与 transcript 独立加载；`record` 可选，`from=tasks|reports|calls` 与受校验 return_to 用于导航 |
 | `/reports/agent` | 通话技术分析 | 当前 Tenant 汇总、垂直趋势图和每日报表；不含记录明细或 Call 搜索 |
 | `/tenants` | Tenant 列表 | owner 创建、停用、恢复和进入 Tenant；服务端名称/Code 搜索、状态筛选和游标分页 |
-| `/tenants/:tenantId` | Tenant 详情 | 成员、API 凭据、线路额度三个页签；owner 不计入普通成员 |
+| `/tenants/:tenantId` | Tenant 详情 | 成员、API 凭据、线路额度三个页签；owner 可编辑既有 Grant 的并发、CPM 和状态，不计入普通成员 |
 | `/trunks` | SIP 线路 | owner 管理供应商；服务端线路搜索、管理/健康筛选、游标分页和当前页 Grant 容量聚合 |
 | `/callbacks` | 回调设置 | 地址列表（添加/删除/逐地址测试）、密钥生成轮换、最近问题列表、折叠接入说明 |
 | `/users` | 全局账号 | owner 创建、分配/转移、重置密码；服务端账号搜索、状态筛选和游标分页 |
@@ -376,6 +376,7 @@ SPA base 保持 `/console/`：
 - AppShell 本地维护命令面板和移动侧栏开关；`CommandPalette` 维护查询文本与活动选项，打开时聚焦搜索框并锁定背景滚动，关闭时恢复原焦点，不引入全局 UI store。
 - `TaskListPage` 拥有筛选、列表、汇总和分页状态；当前页任务及聚合数据由 BFF 一次返回，前端不循环请求任务详情。
 - `TaskDetailPage` 拥有任务、联系人、Call 和配置 Tab 状态。Tab 只组织同一任务的对象，不承担全局导航。
+- Tenant 线路额度编辑复用 `PUT /grants/{grant_id}`，携带当前 `expected_state_version`，只提交用户实际修改的并发、CPM 或状态字段；服务端重新校验物理线路总容量，失败时保留弹窗与输入并在弹窗内显示错误。版本冲突后加载最新 Grant 并展示最新值，未修改字段不会覆盖并发管理员的变更；保存请求进行中禁止关闭弹窗。
 - `TaskActions` 根据服务端任务状态展示启动、暂停、恢复和取消；写操作携带当前 `expected_state_version` 和 CSRF，进行中禁用重复提交。
 - 状态冲突或请求超时后重新读取任务，不自动覆盖、不盲目重发。取消默认 `hangup_active=true`，危险操作二次确认。
 - `CallDetailPage` 分别维护主 Call 与 Agent 记录的 loading/success/empty/error 状态，不使用一个聚合 Promise 让任一侧失败拖垮整页。
