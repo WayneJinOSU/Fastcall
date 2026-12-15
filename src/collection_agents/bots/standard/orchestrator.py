@@ -614,6 +614,7 @@ async def run_standard_bot(
                 GracefulHangupController(
                     hangup_state=hangup_state,
                     hangup_cb=partial(send_hangup_signal, websocket_client),
+                    end_pipeline_cb=partial(_queue_end_frame, "graceful_hangup"),
                     fallback_exit_delay=25,
                     post_bot_stop_delay=0.2,
                     end_frame_delay=0.5,

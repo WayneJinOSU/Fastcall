@@ -1,5 +1,6 @@
 import inspect
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from types import MethodType
 from typing import Any
@@ -239,11 +240,18 @@ async def send_hangup_signal(websocket_client):
             "data": {"code": 480},
         }
         logging.info("Sending hangup message")
-        await safe_send_text(
+        started = time.monotonic()
+        sent = await safe_send_text(
             websocket_client,
             json.dumps(hangup_message),
             description="bot hangup signal",
             logger=logging.getLogger(__name__),
+        )
+        logging.info(
+            "Hangup message send result=%s elapsed_ms=%.1f client_state=%s application_state=%s",
+            sent, (time.monotonic() - started) * 1000,
+            _state_name(getattr(websocket_client, "client_state", "unknown")),
+            _state_name(getattr(websocket_client, "application_state", "unknown")),
         )
     except Exception as exc:
         if "websocket.close" in str(exc) or "response already completed" in str(exc):

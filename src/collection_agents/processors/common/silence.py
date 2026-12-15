@@ -96,9 +96,8 @@ class SilenceDetector(FrameProcessor):
                 pass
 
     async def cleanup(self):
-        # EndFrame may be pushed mid-pipeline (e.g. by GracefulHangupController)
-        # and never reach this processor, leaving the monitor loop running as a
-        # zombie. cleanup() is guaranteed to be called on pipeline teardown.
+        # An early disconnect can bypass the normal EndFrame path. cleanup()
+        # is guaranteed to be called on pipeline teardown.
         await super().cleanup()
         await self._stop_monitor()
 

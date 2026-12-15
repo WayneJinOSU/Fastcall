@@ -31,6 +31,7 @@ class GracefulHangupController(FrameProcessor):
         self,
         *,
         hangup_state: HangupState,
+        end_pipeline_cb,
         hangup_cb=None,
         fallback_exit_delay=25.0,
         post_bot_stop_delay=0.2,
@@ -39,6 +40,7 @@ class GracefulHangupController(FrameProcessor):
         super().__init__()
         self._hangup_state = hangup_state
         self._hangup_cb = hangup_cb
+        self._end_pipeline_cb = end_pipeline_cb
         self._fallback_exit_delay = fallback_exit_delay
         self._post_bot_stop_delay = post_bot_stop_delay
         self._end_frame_delay = end_frame_delay
@@ -46,7 +48,6 @@ class GracefulHangupController(FrameProcessor):
         self._bot_stop_task = None
         self._hangup_command_sent = False
         self._is_ended = False
-        self._hangup_direction = None
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
@@ -59,16 +60,15 @@ class GracefulHangupController(FrameProcessor):
             return
 
         if self._should_control_hangup() and not self._hangup_command_sent:
-            self._hangup_direction = self._hangup_direction or direction
             if isinstance(frame, BotStartedSpeakingFrame):
                 # 流式 TTS 缓冲暂时耗尽也会触发 BotStoppedSpeakingFrame；
                 # 再次发声说明结束语尚未播完，取消挂断等待真正的停止。
                 self._cancel_bot_stop_task()
             elif isinstance(frame, BotStoppedSpeakingFrame):
                 self._cancel_fallback_task()
-                self._ensure_bot_stop_task(self._hangup_direction)
+                self._ensure_bot_stop_task()
             else:
-                self._ensure_fallback_task(self._hangup_direction)
+                self._ensure_fallback_task()
 
         await self.push_frame(frame, direction)
 
@@ -80,8 +80,11 @@ class GracefulHangupController(FrameProcessor):
             and not self._is_ended
         )
 
-    def _ensure_fallback_task(self, direction: FrameDirection):
-        if self._fallback_task or self._hangup_command_sent or self._is_ended:
+    def _ensure_fallback_task(self):
+        if (
+            self._fallback_task or self._bot_stop_task
+            or self._hangup_command_sent or self._is_ended
+        ):
             return
         logging.info(
             "[GracefulHangupController] Final phrase detected; "
@@ -90,14 +93,13 @@ class GracefulHangupController(FrameProcessor):
         )
         self._fallback_task = self.create_task(
             self._perform_hangup_sequence(
-                direction,
                 initial_delay=self._fallback_exit_delay,
                 reason="fallback",
             ),
             "graceful_hangup_fallback",
         )
 
-    def _ensure_bot_stop_task(self, direction: FrameDirection):
+    def _ensure_bot_stop_task(self):
         if self._bot_stop_task or self._hangup_command_sent or self._is_ended:
             return
         logging.info(
@@ -107,7 +109,6 @@ class GracefulHangupController(FrameProcessor):
         )
         self._bot_stop_task = self.create_task(
             self._perform_hangup_sequence(
-                direction,
                 initial_delay=self._post_bot_stop_delay,
                 reason="bot_stopped",
             ),
@@ -134,7 +135,6 @@ class GracefulHangupController(FrameProcessor):
 
     async def _perform_hangup_sequence(
         self,
-        direction: FrameDirection,
         *,
         initial_delay: float,
         reason: str,
@@ -159,9 +159,11 @@ class GracefulHangupController(FrameProcessor):
 
             await asyncio.sleep(self._end_frame_delay)
             if not self._is_ended:
+                logging.info("[GracefulHangupController] queueing EndFrame from pipeline root")
+                result = self._end_pipeline_cb()
+                if asyncio.iscoroutine(result):
+                    await result
                 self._is_ended = True
-                logging.info("[GracefulHangupController] pushing EndFrame")
-                await self.push_frame(EndFrame(), direction)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

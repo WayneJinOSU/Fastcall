@@ -83,9 +83,8 @@ class OpeningSilenceHandler(FrameProcessor):
         self._post_stop_task = None
 
     async def cleanup(self):
-        # EndFrame may be pushed mid-pipeline (e.g. by GracefulHangupController)
-        # and never reach this processor, leaving the timer tasks running as
-        # zombies. cleanup() is guaranteed to be called on pipeline teardown.
+        # An early disconnect can bypass the normal EndFrame path. cleanup()
+        # is guaranteed to be called on pipeline teardown.
         await super().cleanup()
         self._disarm()
 

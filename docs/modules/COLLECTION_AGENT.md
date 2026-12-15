@@ -73,7 +73,7 @@ agent:{call_id}:{claim_generation}:failed
 agent:{call_id}:{claim_generation}:completed
 ```
 
-Agent 存活期间按协议重试至 ACK。Fast-Call 的技术终态由 FreeSWITCH 兜底，不把 `session.completed` ACK 当作成功前置条件。
+Agent 存活期间按协议重试至 ACK。Fast-Call 的技术终态由 FreeSWITCH 兜底，不把 `session.completed` ACK 当作成功前置条件。生命周期日志记录事件发送结果、耗时、ACK 与超时重试；挂断信令记录是否实际发送及 WebSocket 状态，不以“开始发送”日志冒充送达证据。
 
 ## 5. Bot 与 Provider 内部协作
 
@@ -194,7 +194,7 @@ kubectl -n "$PROJECT" rollout status deployment/collection-agent
 
 - 新配置使用 `app.code`，旧配置使用 `config.code`；版本 ID 与生命周期中的 config hash 用于跨服务追溯，Agent `call_record` 不单独保存 config hash。
 - 记录实际 ASR、LLM、TTS Provider/模型及配置或变量错误码，避免记录完整敏感变量。
-- 默认无响应流程为检测静默→生成并播放对应语言留言→按配置挂断；最大次数、时长和结束语以运行配置为准。
+- 默认无响应流程为检测静默→生成并播放对应语言留言→按配置挂断；最大次数、时长和结束语以运行配置为准。结束语停止发声后的短延迟挂断等待期间不重建 25 秒 fallback，避免 Pipeline 结束后残留挂断任务。优雅挂断通过绑定 `PipelineTask.queue_frame(EndFrame())` 的回调从根结束整条 Pipeline，不再从中间节点继承偶然帧方向；根结束回调失败时保留未完成状态。
 - 当前 `call_policy.allow_interruptions` 和 `max_call_duration_sec` 没有被运行代码消费：Standard 使用进程环境打断配置，最大时长仍默认 180 秒；Realtime 的打断为硬编码关闭。这是已确认的配置生效缺口。
 
 ## 9.4 镜像构建依赖

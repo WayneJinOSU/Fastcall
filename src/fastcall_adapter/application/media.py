@@ -5,6 +5,7 @@ import logging
 from dataclasses import dataclass
 
 import websockets
+from websockets.exceptions import ConnectionClosed
 
 from fastcall_core.application.call_events import AgentSessionUseCase
 from fastcall_core.application.call_results import FinalizeCallUseCase
@@ -18,6 +19,8 @@ from fastcall_adapter.application.media_bridge import (
 
 
 logger = logging.getLogger(__name__)
+
+AGENT_ACK_TIMEOUT_SEC = 0.5
 
 
 @dataclass
@@ -107,17 +110,32 @@ class AdapterMediaRuntime:
             )
             return False
         pending = self._pending.get(call_id)
-        await pending.agent_ws.send(json.dumps({
+        if result["ack"] in ("terminal_duplicate", "failure_pending"):
+            await pending.agent_ws.send(json.dumps({
+                "event": "ack", "event_id": event["event_id"]
+            }))
+            return
+        ack = pending.agent_ws.send(json.dumps({
             "event": "ack", "event_id": event["event_id"]
         }))
-        if result["ack"] in ("terminal_duplicate", "failure_pending"):
-            return
+        try:
+            if action == "completed":
+                await asyncio.wait_for(ack, timeout=AGENT_ACK_TIMEOUT_SEC)
+            else:
+                await ack
+        except (ConnectionClosed, asyncio.TimeoutError) as error:
+            if action != "completed":
+                raise
+            logger.info(
+                "Agent completed ACK was not confirmed call_id=%s error=%s",
+                call_id, type(error).__name__,
+            )
+        if action == "completed":
+            await self._hangup(call_id, 480)
         if action == "ready":
             pending.ready_received = True
             if pending.bridge is not None:
                 await pending.bridge.mark_ready()
-        if action == "completed":
-            await self._hangup(call_id, 480)
         return True
 
     async def _hangup(self, call_id, code):

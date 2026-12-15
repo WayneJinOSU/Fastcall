@@ -78,12 +78,12 @@ Adapter 使用 `fastcall_adapter.api.app.create_app()`，不 import 控制面应
 - 任何代际的 `session.failed` 都阻止后续 Claim；新 Call 固定使用代际 1，不恢复旧 Call。
 - attached 持久化并 ACK 后才初始化 Agent Pipeline；旧代际 ready 无效。
 - Agent slot 在 Pipeline、Provider、媒体和清理结束后才释放；attached 等 ACK 时断线也由 Agent 的 `try/finally` 释放。
-- Agent 连接失败、pre-ready/ready 后断线均终结当前 Call，不重建原 Session。先验证事件并持久化技术失败待停止意图，再停止旧 FreeSWITCH 通道；CHANNEL_DESTROY 沿用该技术结果，不得覆盖为 USER_HANGUP。CHANNEL_HANGUP_COMPLETE 只记录事实，不单独终态化、释放重试、更新技术故障计数或恢复探针；同一通道首个非空原始 cause/SIP 事实优先，后续 CHANNEL_DESTROY 只补齐空白字段且其原始事件仍独立留存；CHANNEL_DESTROY 或明确 `uuid_exists=false` 确认停止后才允许 RetryPolicy 释放 Contact。
+- Agent 连接失败、pre-ready/ready 后无结束意图的断线均终结当前 Call，不重建原 Session。已接受 `session.completed`、成功处理 Agent 挂断或 FreeSWITCH 媒体已经结束后的连接关闭属于正常收尾，不误报 Provider 失败。先验证事件并持久化技术失败待停止意图，再停止旧 FreeSWITCH 通道；CHANNEL_DESTROY 沿用该技术结果，不得覆盖为 USER_HANGUP。CHANNEL_HANGUP_COMPLETE 只记录事实，不单独终态化、释放重试、更新技术故障计数或恢复探针；同一通道首个非空原始 cause/SIP 事实优先，后续 CHANNEL_DESTROY 只补齐空白字段且其原始事件仍独立留存；CHANNEL_DESTROY 或明确 `uuid_exists=false` 确认停止后才允许 RetryPolicy 释放 Contact。
 - FreeSWITCH 媒体正常结束可能早于终端事件事务提交；Adapter 最多等待 5 秒让 Call 进入终态，不把这段正常收尾竞态误报为 Agent 故障。等待后仍未终结则保留活动事实并告警，由终端事件、看门狗和核查继续处理，不伪造 Provider 失败；Agent WebSocket 异常断连仍立即按技术失败处理。
 - 停止失败时保持 Contact 活动关系并禁止并行重播；周期 reconciliation 根据持久化失败意图继续停止和终结当前 boot 或 ready 后的 Call。ESL `uuid_exists` 只接受明确 true/false，错误响应不能解释为通道已消失。
 - Adapter 启动清理此前 boot 遗留的未 ready Session，以及已 ready 但 Agent WebSocket 已随旧进程消失的孤儿 Session；后者按 `AI_PROVIDER_FAILED` 停止旧通道，不继续保留 talking，也不重连或新建原 Agent。迟到、重复、非法代际事件不得先挂断健康通道，非法代际事件在媒体边界忽略并告警，不进入通用 `AI_PROVIDER_FAILED` 路径；终态事件幂等 ACK，不影响重播产生的新 Call。
 
-媒体契约：signed PCM16 little-endian、单声道、8000Hz、320B/20ms 逻辑帧。FreeSWITCH→Adapter 使用 caller-only mono；双方队列最多 500ms。FreeSWITCH→Agent 队列溢出时丢最旧帧并递增进程内丢帧计数（当前无生产指标导出）；Agent 输出队列满时暂停读取并施加 WebSocket/TCP 背压，持续有成功输出就继续，连续 5 秒没有输出进展才以背压失败终止当前 Call。发送异常或通道结束仍按原路径退出。ready 前的音频只预缓冲，ready ACK 后先 answer 再释放。
+媒体契约：signed PCM16 little-endian、单声道、8000Hz、320B/20ms 逻辑帧。Agent 已提供实时输出节拍；Adapter 重组后立即由单一发送任务写入 FreeSWITCH，不再增加第二套 20ms 时钟，也不在晚醒后丢弃应发送的时间。FreeSWITCH→Adapter 使用 caller-only mono；双方队列最多 500ms。FreeSWITCH→Agent 队列溢出时丢最旧帧并递增进程内丢帧计数；Agent 输出队列满时丢弃最旧帧、保留最近 500ms，并继续读取后续控制信令，避免音频突发阻塞 hangup/completed；FreeSWITCH 输出看门狗仍在队列满且连续 5 秒没有输出进展时终止当前 Call。发送任务先发现关闭时最多等待接收任务 1 秒确认业务结果，只豁免与正常接收结束直接相关的关闭异常，不吞看门狗错误；接收始终无结果时仍按原发送异常失败。ready 前的音频只预缓冲，ready ACK 后先 answer 再释放。每通结束输出不含 PCM 内容的帧数、最大帧间隔、单消息字节/处理耗时、队列峰值、双向丢帧数和双向发送耗时汇总，慢于 500ms 的发送单独告警。媒体活跃或积压期间每秒输出到货/播放音频倍速、队列、丢帧增量和平均发送耗时，用于区分集中到货与播放侧落后。
 
 ## 6. 核查、review 与挂断
 
@@ -177,7 +177,7 @@ FreeSWITCH 负责 SIP codec 转码。Adapter 按字节流重组 320B 帧，不�
 
 - Agent `{"action":"hangup","data":{"code":480}}` 映射为实际 `freeswitch_uuid` 的 `uuid_kill`。
 - 重复挂断和通道已结束按幂等处理。
-- Agent 主动挂断后丢弃不可播放的尾部音频；完成事件能收到则处理并 ACK，但不把完成事件作为业务成功前置条件。
+- Agent 主动挂断后丢弃不可播放的尾部音频；完成事件能收到则处理并 ACK，但不把完成事件作为业务成功前置条件。`session.completed` 持久化并接受后先用最多 0.5 秒的有界等待尽力 ACK，再停止通道；ACK 已关闭、超时或阻塞都不能阻止挂断。
 - 用户挂机后停止媒体、关闭 Agent 连接并等待完整清理；FreeSWITCH 终态到达后即可开始资源清理。Ready 看门狗在 ready 后不得结束正常媒体任务；等待 Session ACK 时仅解析文本 ACK，跳过二进制音频，完成事件丢失仍由 FreeSWITCH 终态兜底。
 
 ### 9.4 基础设施约束

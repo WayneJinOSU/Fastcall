@@ -2,6 +2,11 @@ import asyncio
 import json
 import unittest
 from types import SimpleNamespace
+
+from websockets.exceptions import (
+    ConnectionClosedError,
+    ConnectionClosedOK,
+)
 from unittest.mock import AsyncMock, Mock, patch
 
 from collection_agents.session_lifecycle import SessionFastAPIWebsocketTransport, SessionLifecycle
@@ -26,7 +31,10 @@ class FakeAgentSocket:
         self.sent.append(value)
 
     async def recv(self):
-        return await self.incoming.get()
+        value = await self.incoming.get()
+        if isinstance(value, Exception):
+            raise value
+        return value
 
 
 class FakeFreeSwitchSocket:
@@ -98,33 +106,37 @@ class MediaTests(unittest.TestCase):
 
         asyncio.run(scenario())
 
-    def test_agent_output_overflow_fails_instead_of_growing_memory(self):
+    def test_agent_output_overflow_drops_oldest_frame_without_blocking(self):
         async def scenario():
-            bridge = MediaBridge(
-                FakeFreeSwitchSocket(), FakeAgentSocket(), "call_1",
-                backpressure_timeout_sec=0,
-            )
+            bridge = MediaBridge(FakeFreeSwitchSocket(), FakeAgentSocket(), "call_1")
             await bridge.accept_agent_bytes(b"a" * 160)
             await bridge.accept_agent_bytes(b"b" * 160)
-            self.assertEqual(bridge.agent_frames.qsize(), 1)
-            frame = bridge.agent_frames.get_nowait()
-            self.assertEqual(frame, b"a" * 160 + b"b" * 160)
+            self.assertEqual(bridge.agent_frames.get_nowait(), b"a" * 160 + b"b" * 160)
             await bridge.accept_agent_bytes(b"x" * (MAX_AUDIO_FRAMES * PCM_FRAME_BYTES))
-            with self.assertRaises(MediaBackpressureOverflow):
-                await bridge.accept_agent_bytes(b"y" * PCM_FRAME_BYTES)
+            await bridge.accept_agent_bytes(b"y" * PCM_FRAME_BYTES)
+            self.assertEqual(bridge.agent_frames.qsize(), MAX_AUDIO_FRAMES)
+            self.assertEqual(bridge.dropped_agent_frames, 1)
+            self.assertEqual(bridge.agent_frames.get_nowait(), b"x" * PCM_FRAME_BYTES)
 
         asyncio.run(scenario())
 
-    def test_agent_output_waits_for_consumer_during_initial_burst(self):
+    def test_agent_output_burst_does_not_wait_for_consumer(self):
         async def scenario():
             fs = FakeFreeSwitchSocket()
             bridge = MediaBridge(fs, FakeAgentSocket(), "call_1")
             await bridge.accept_agent_bytes(b"x" * (MAX_AUDIO_FRAMES * PCM_FRAME_BYTES))
             sender = asyncio.create_task(bridge._freeswitch_send())
-            await bridge.accept_agent_bytes(b"y" * PCM_FRAME_BYTES)
+            await asyncio.wait_for(
+                bridge.accept_agent_bytes(b"y" * PCM_FRAME_BYTES), timeout=0.1,
+            )
+            for _ in range(10):
+                if fs.binary:
+                    break
+                await asyncio.sleep(0)
             sender.cancel()
             await asyncio.gather(sender, return_exceptions=True)
             self.assertLessEqual(bridge.agent_frames.qsize(), MAX_AUDIO_FRAMES)
+            self.assertEqual(bridge.dropped_agent_frames, 1)
             self.assertGreater(len(fs.binary), 0)
 
         asyncio.run(scenario())
@@ -190,13 +202,26 @@ class MediaTests(unittest.TestCase):
 
         asyncio.run(scenario())
 
-    def test_agent_output_is_sent_as_raw_pcm_at_twenty_ms_pacing(self):
+    def test_agent_output_is_forwarded_without_second_pacing_clock(self):
         async def scenario():
             fs = FakeFreeSwitchSocket()
+            sent = asyncio.Event()
+
+            async def send_bytes(data):
+                fs.binary.append(data)
+                if len(fs.binary) == 2:
+                    sent.set()
+
+            fs.send_bytes = send_bytes
             bridge = MediaBridge(fs, FakeAgentSocket(), "call_1")
-            task = asyncio.create_task(bridge._freeswitch_send())
-            await bridge.accept_agent_bytes(b"a" * 640)
-            await asyncio.sleep(0.06)
+            with patch(
+                "fastcall_adapter.application.media_bridge.asyncio.sleep",
+                new_callable=AsyncMock,
+            ) as sleep:
+                task = asyncio.create_task(bridge._freeswitch_send())
+                await bridge.accept_agent_bytes(b"a" * 640)
+                await asyncio.wait_for(sent.wait(), timeout=1)
+                sleep.assert_not_awaited()
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             header = json.loads(fs.text[0])
@@ -243,6 +268,292 @@ class MediaTests(unittest.TestCase):
             self.assertEqual(bridge.agent_frames.qsize(), 0)
             self.assertTrue(bridge.hangup_requested)
             self.assertTrue(bridge._agent_completed.is_set())
+
+        asyncio.run(scenario())
+
+    def test_large_audio_burst_does_not_delay_hangup_or_completion(self):
+        async def scenario():
+            agent = FakeAgentSocket()
+            on_hangup = AsyncMock()
+            bridge = MediaBridge(
+                FakeFreeSwitchSocket(), agent, "call_1",
+                on_hangup=on_hangup, on_agent_event=AsyncMock(),
+            )
+            frame_count = 35 * 50
+            await agent.incoming.put(b"x" * (frame_count * PCM_FRAME_BYTES))
+            await agent.incoming.put(json.dumps({"action": "hangup", "data": {"code": 480}}))
+            await agent.incoming.put(json.dumps({"event": "session.completed"}))
+            await asyncio.wait_for(bridge._agent_receive(), timeout=0.5)
+            on_hangup.assert_awaited_once_with(480)
+            self.assertEqual(bridge.agent_frames.qsize(), MAX_AUDIO_FRAMES)
+            self.assertEqual(
+                bridge.dropped_agent_frames, frame_count - MAX_AUDIO_FRAMES
+            )
+            self.assertTrue(bridge._agent_completed.is_set())
+
+        asyncio.run(scenario())
+
+    def test_agent_send_close_does_not_beat_queued_session_completed(self):
+        async def scenario():
+            agent = FakeAgentSocket()
+            send_attempted = asyncio.Event()
+
+            async def send(value):
+                if isinstance(value, bytes):
+                    send_attempted.set()
+                    raise ConnectionClosedError(None, None, None)
+                await agent.send(value)
+
+            agent.send = send
+            on_agent_event = AsyncMock()
+            bridge = MediaBridge(
+                FakeFreeSwitchSocket(), agent, "call_1", on_agent_event=on_agent_event,
+            )
+            bridge.ready.set()
+            await bridge.caller_frames.put(b"x" * PCM_FRAME_BYTES)
+            run_task = asyncio.create_task(bridge.run())
+            await asyncio.wait_for(send_attempted.wait(), timeout=1)
+            await asyncio.sleep(0)
+            self.assertFalse(run_task.done())
+            await agent.incoming.put(json.dumps({"event": "session.completed"}))
+            await asyncio.wait_for(run_task, timeout=2)
+            self.assertTrue(bridge._agent_completed.is_set())
+            on_agent_event.assert_awaited_once()
+
+        asyncio.run(scenario())
+
+    def test_agent_hangup_allows_close_without_session_completed(self):
+        async def scenario():
+            agent = FakeAgentSocket()
+            on_hangup = AsyncMock()
+            bridge = MediaBridge(
+                FakeFreeSwitchSocket(), agent, "call_1", on_hangup=on_hangup,
+            )
+            await agent.incoming.put(json.dumps({"action": "hangup", "data": {"code": 480}}))
+            await agent.incoming.put(ConnectionClosedOK(None, None))
+            await asyncio.wait_for(bridge.run(), timeout=1)
+            on_hangup.assert_awaited_once_with(480)
+
+        asyncio.run(scenario())
+
+    def test_active_agent_close_ok_is_still_a_provider_failure(self):
+        async def scenario():
+            agent = FakeAgentSocket()
+            bridge = MediaBridge(FakeFreeSwitchSocket(), agent, "call_1")
+            await agent.incoming.put(ConnectionClosedOK(None, None))
+            with self.assertRaises(ConnectionClosedOK):
+                await asyncio.wait_for(bridge.run(), timeout=1)
+
+        asyncio.run(scenario())
+
+    def test_freeswitch_disconnect_wins_over_output_close(self):
+        async def scenario():
+            fs = FakeFreeSwitchSocket()
+            fs.receive = AsyncMock(return_value={
+                "type": "websocket.disconnect", "code": 1000, "reason": "normal",
+            })
+            fs.send_bytes = AsyncMock(side_effect=RuntimeError("disconnected"))
+            agent = FakeAgentSocket()
+            bridge = MediaBridge(fs, agent, "call_1")
+            bridge.ready.set()
+            await bridge.agent_frames.put(b"x" * PCM_FRAME_BYTES)
+            await asyncio.wait_for(bridge.run(), timeout=1)
+
+        asyncio.run(scenario())
+
+    def test_completed_ack_close_still_hangs_up_channel(self):
+        async def scenario():
+            agent = FakeAgentSocket()
+            agent.send = AsyncMock(
+                side_effect=ConnectionClosedOK(None, None)
+            )
+            gateway = SimpleNamespace(kill_channel=AsyncMock())
+            call = SimpleNamespace(status="talking", freeswitch_uuid="channel-1")
+            uow = SimpleNamespace(
+                calls=SimpleNamespace(get=Mock(return_value=call)), close=Mock(),
+            )
+            runtime = AdapterMediaRuntime(
+                Mock(return_value=uow), Mock(), gateway, "ws://unused", "token"
+            )
+            runtime._pending["call_1"] = _PendingMedia(1, agent)
+            event = {
+                "event": "session.completed", "event_id": "event-completed",
+                "claim_generation": 1, "agent_version": "agent-test",
+                "occurred_at": "2026-12-15T00:00:00Z", "detail": {},
+            }
+            with patch(
+                "fastcall_adapter.application.media.AgentSessionUseCase"
+            ) as session_use_case:
+                session_use_case.return_value.handle.return_value = {"ack": "processed"}
+                self.assertTrue(await runtime._agent_event("call_1", event))
+            gateway.kill_channel.assert_awaited_once_with("channel-1", "480")
+
+        asyncio.run(scenario())
+
+    def test_freeswitch_send_failure_is_not_left_waiting_without_disconnect(self):
+        async def scenario():
+            fs = FakeFreeSwitchSocket()
+            fs.send_bytes = AsyncMock(side_effect=RuntimeError("write failed"))
+            bridge = MediaBridge(fs, FakeAgentSocket(), "call_1")
+            await bridge.agent_frames.put(b"x" * PCM_FRAME_BYTES)
+            with patch(
+                "fastcall_adapter.application.media_bridge.SEND_CLOSE_GRACE_SEC", 0.01
+            ):
+                with self.assertRaisesRegex(RuntimeError, "write failed"):
+                    await asyncio.wait_for(bridge.run(), timeout=1)
+
+        asyncio.run(scenario())
+
+    def test_normal_receive_does_not_hide_watchdog_failure(self):
+        async def scenario():
+            bridge = MediaBridge(FakeFreeSwitchSocket(), FakeAgentSocket(), "call_1")
+            with patch.object(
+                bridge, "_agent_receive", new_callable=AsyncMock
+            ), patch.object(
+                bridge, "_ready_watchdog", new_callable=AsyncMock,
+                side_effect=AgentReadyTimeout("not ready"),
+            ):
+                with self.assertRaises(AgentReadyTimeout):
+                    await asyncio.wait_for(bridge.run(), timeout=1)
+
+        asyncio.run(scenario())
+
+    def test_watchdog_failure_during_sender_grace_is_not_hidden(self):
+        async def scenario():
+            agent = FakeAgentSocket()
+            agent.send = AsyncMock(
+                side_effect=ConnectionClosedError(None, None, None)
+            )
+            bridge = MediaBridge(FakeFreeSwitchSocket(), agent, "call_1")
+
+            async def fail_ready():
+                await asyncio.sleep(0.01)
+                raise AgentReadyTimeout("not ready")
+
+            bridge._ready_watchdog = fail_ready
+            await bridge.caller_frames.put(b"x" * PCM_FRAME_BYTES)
+            with self.assertRaises(AgentReadyTimeout):
+                await asyncio.wait_for(bridge.run(), timeout=1)
+
+        asyncio.run(scenario())
+
+    def test_watchdog_after_normal_receive_during_sender_grace_is_not_hidden(self):
+        async def scenario():
+            agent = FakeAgentSocket()
+            agent.send = AsyncMock(
+                side_effect=ConnectionClosedError(None, None, None)
+            )
+            bridge = MediaBridge(FakeFreeSwitchSocket(), agent, "call_1")
+
+            async def finish_freeswitch():
+                await asyncio.sleep(0.01)
+
+            async def fail_ready():
+                await asyncio.sleep(0.02)
+                raise AgentReadyTimeout("not ready")
+
+            bridge._freeswitch_receive = finish_freeswitch
+            bridge._ready_watchdog = fail_ready
+            await bridge.caller_frames.put(b"x" * PCM_FRAME_BYTES)
+            with self.assertRaises(AgentReadyTimeout):
+                await asyncio.wait_for(bridge.run(), timeout=1)
+
+        asyncio.run(scenario())
+
+    def test_watchdog_after_simultaneous_sender_and_receive_is_not_hidden(self):
+        async def scenario():
+            agent = FakeAgentSocket()
+            agent.send = AsyncMock(
+                side_effect=ConnectionClosedError(None, None, None)
+            )
+            fs = FakeFreeSwitchSocket()
+            fs.receive = AsyncMock(return_value={"type": "websocket.disconnect"})
+            bridge = MediaBridge(fs, agent, "call_1")
+
+            async def fail_ready():
+                await asyncio.sleep(0.02)
+                raise AgentReadyTimeout("not ready")
+
+            bridge._ready_watchdog = fail_ready
+            await bridge.caller_frames.put(b"x" * PCM_FRAME_BYTES)
+            with self.assertRaises(AgentReadyTimeout):
+                await asyncio.wait_for(bridge.run(), timeout=1)
+
+        asyncio.run(scenario())
+
+    def test_normal_receive_does_not_hide_unrelated_freeswitch_write_error(self):
+        async def scenario():
+            fs = FakeFreeSwitchSocket()
+            fs.receive = AsyncMock(return_value={"type": "websocket.disconnect"})
+            fs.send_bytes = AsyncMock(side_effect=RuntimeError("write failed"))
+            bridge = MediaBridge(fs, FakeAgentSocket(), "call_1")
+            await bridge.agent_frames.put(b"x" * PCM_FRAME_BYTES)
+            with self.assertRaisesRegex(RuntimeError, "write failed"):
+                await asyncio.wait_for(bridge.run(), timeout=1)
+
+        asyncio.run(scenario())
+
+    def test_terminal_duplicate_still_acknowledges_without_hanging_up(self):
+        async def scenario():
+            agent = FakeAgentSocket()
+            gateway = SimpleNamespace(kill_channel=AsyncMock())
+            runtime = AdapterMediaRuntime(
+                Mock(), Mock(), gateway, "ws://unused", "token"
+            )
+            runtime._pending["call_1"] = _PendingMedia(1, agent)
+            event = {
+                "event": "session.completed", "event_id": "event-completed",
+                "claim_generation": 1, "agent_version": "agent-test",
+                "occurred_at": "2026-12-15T00:00:00Z", "detail": {},
+            }
+            with patch(
+                "fastcall_adapter.application.media.AgentSessionUseCase"
+            ) as session_use_case:
+                session_use_case.return_value.handle.return_value = {
+                    "ack": "terminal_duplicate"
+                }
+                await runtime._agent_event("call_1", event)
+            self.assertEqual(json.loads(agent.sent[0]), {
+                "event": "ack", "event_id": "event-completed",
+            })
+            gateway.kill_channel.assert_not_awaited()
+
+        asyncio.run(scenario())
+
+    def test_completed_hangup_bounds_blocked_ack(self):
+        async def scenario():
+            agent = FakeAgentSocket()
+
+            async def blocked_send(value):
+                await asyncio.Event().wait()
+
+            agent.send = AsyncMock(side_effect=blocked_send)
+            hangup_finished = asyncio.Event()
+            gateway = SimpleNamespace(kill_channel=AsyncMock(
+                side_effect=lambda *args: hangup_finished.set()
+            ))
+            call = SimpleNamespace(status="talking", freeswitch_uuid="channel-1")
+            uow = SimpleNamespace(
+                calls=SimpleNamespace(get=Mock(return_value=call)), close=Mock(),
+            )
+            runtime = AdapterMediaRuntime(
+                Mock(return_value=uow), Mock(), gateway, "ws://unused", "token"
+            )
+            runtime._pending["call_1"] = _PendingMedia(1, agent)
+            event = {
+                "event": "session.completed", "event_id": "event-completed",
+                "claim_generation": 1, "agent_version": "agent-test",
+                "occurred_at": "2026-12-15T00:00:00Z", "detail": {},
+            }
+            with patch(
+                "fastcall_adapter.application.media.AgentSessionUseCase"
+            ) as session_use_case, patch(
+                "fastcall_adapter.application.media.AGENT_ACK_TIMEOUT_SEC", 0.01
+            ):
+                session_use_case.return_value.handle.return_value = {"ack": "processed"}
+                self.assertTrue(await runtime._agent_event("call_1", event))
+            self.assertTrue(hangup_finished.is_set())
+            gateway.kill_channel.assert_awaited_once_with("channel-1", "480")
 
         asyncio.run(scenario())
 

@@ -1,11 +1,16 @@
 import asyncio
 import datetime
 import json
+import logging
 import os
+import time
 
 from pipecat.transports.websocket.fastapi import FastAPIWebsocketTransport
 
 from collection_agents.transport.websocket_safe_send import is_expected_disconnect_error
+
+
+logger = logging.getLogger(__name__)
 
 
 class SessionDisconnected(RuntimeError):
@@ -46,7 +51,12 @@ class SessionLifecycle:
             "detail": detail or {},
         }
         while True:
+            send_started = time.monotonic()
             await self.websocket.send_json(event)
+            logger.info(
+                "Session event sent call_id=%s action=%s elapsed_ms=%.1f",
+                self.call_id, action, (time.monotonic() - send_started) * 1000,
+            )
             try:
                 message = await asyncio.wait_for(self.websocket.receive(), timeout=2)
                 if message["type"] == "websocket.disconnect":
@@ -56,8 +66,16 @@ class SessionLifecycle:
                 ack = json.loads(message["text"])
                 if ack.get("event") == "ack" and ack.get("event_id") == event_id:
                     self.state = action
+                    logger.info(
+                        "Session event acknowledged call_id=%s action=%s",
+                        self.call_id, action,
+                    )
                     return
             except asyncio.TimeoutError:
+                logger.warning(
+                    "Session event ACK timed out call_id=%s action=%s; retrying",
+                    self.call_id, action,
+                )
                 continue
 
     async def attached(self):

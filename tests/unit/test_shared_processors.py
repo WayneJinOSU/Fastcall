@@ -1,11 +1,14 @@
 import asyncio
 import unittest
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from pipecat.clocks.system_clock import SystemClock
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
+    EndFrame,
+    Frame,
     LLMFullResponseEndFrame,
     LLMTextFrame,
     TextFrame,
@@ -13,6 +16,9 @@ from pipecat.frames.frames import (
     TTSSpeakFrame,
     TTSTextFrame,
 )
+from pipecat.pipeline.base_task import PipelineTaskParams
+from pipecat.pipeline.pipeline import Pipeline
+from pipecat.pipeline.task import PipelineTask
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessorSetup
 from pipecat.utils.asyncio.task_manager import TaskManager, TaskManagerParams
 
@@ -172,6 +178,7 @@ class GracefulHangupControllerTests(unittest.IsolatedAsyncioTestCase):
         state.is_hanging_up = True
         state.final_phrase_detected = True
         hangup_calls = []
+        end_calls = []
 
         class RecordingController(RecordingPushMixin, GracefulHangupController):
             pass
@@ -179,6 +186,7 @@ class GracefulHangupControllerTests(unittest.IsolatedAsyncioTestCase):
         controller = RecordingController(
             hangup_state=state,
             hangup_cb=lambda: hangup_calls.append(1),
+            end_pipeline_cb=lambda: end_calls.append(1),
             post_bot_stop_delay=0.05,
             fallback_exit_delay=5.0,
             end_frame_delay=0.01,
@@ -207,6 +215,71 @@ class GracefulHangupControllerTests(unittest.IsolatedAsyncioTestCase):
         )
         await asyncio.sleep(0.2)
         self.assertEqual(hangup_calls, [1])
+
+    async def test_real_pipeline_ends_from_root_for_both_trigger_directions(self):
+        for direction in (FrameDirection.UPSTREAM, FrameDirection.DOWNSTREAM):
+            with self.subTest(direction=direction):
+                state = HangupState()
+                state.is_hanging_up = True
+                state.final_phrase_detected = True
+                task = None
+                controller = GracefulHangupController(
+                    hangup_state=state,
+                    end_pipeline_cb=lambda: task.queue_frame(EndFrame()),
+                    post_bot_stop_delay=0,
+                    end_frame_delay=0,
+                )
+                task = PipelineTask(Pipeline([controller]))
+                run_task = asyncio.create_task(task.run(PipelineTaskParams(
+                    loop=asyncio.get_running_loop()
+                )))
+                await asyncio.sleep(0.01)
+                await controller.process_frame(BotStoppedSpeakingFrame(), direction)
+                await asyncio.wait_for(run_task, timeout=1)
+                self.assertTrue(controller._is_ended)
+
+    async def test_failed_root_end_callback_keeps_retry_state(self):
+        controller = GracefulHangupController(
+            hangup_state=HangupState(),
+            end_pipeline_cb=Mock(side_effect=RuntimeError("queue unavailable")),
+        )
+        await controller._perform_hangup_sequence(
+            initial_delay=0, reason="test"
+        )
+        self.assertFalse(controller._is_ended)
+
+    async def test_bot_stop_wait_does_not_recreate_fallback(self):
+        state = HangupState()
+        state.is_hanging_up = True
+        state.final_phrase_detected = True
+
+        class RecordingController(RecordingPushMixin, GracefulHangupController):
+            pass
+
+        controller = RecordingController(
+            hangup_state=state,
+            end_pipeline_cb=lambda: None,
+            post_bot_stop_delay=5.0,
+            fallback_exit_delay=5.0,
+        )
+        task_manager = TaskManager()
+        task_manager.setup(TaskManagerParams(loop=asyncio.get_running_loop()))
+        clock = SystemClock()
+        clock.start()
+        await controller.setup(
+            FrameProcessorSetup(clock=clock, task_manager=task_manager)
+        )
+
+        await controller.process_frame(
+            BotStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM
+        )
+        await controller.process_frame(Frame(), FrameDirection.DOWNSTREAM)
+
+        self.assertIsNotNone(controller._bot_stop_task)
+        self.assertIsNone(controller._fallback_task)
+        await asyncio.sleep(0)
+        controller._bot_stop_task.cancel()
+        await asyncio.gather(controller._bot_stop_task, return_exceptions=True)
 
 
 if __name__ == "__main__":
