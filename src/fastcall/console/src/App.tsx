@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { api, setCsrfToken } from './api/client';
 import { ConsoleSession, TenantSummary } from './api/types';
 import AppShell from './components/AppShell';
@@ -39,6 +39,7 @@ function TenantDetailRoute({ session, tenants, onSwitch }: {
 
 export default function App() {
   const navigate = useNavigate();
+  const location = useLocation();
   const [session, setSession] = useState<ConsoleSession | null>(null);
   const [tenants, setTenants] = useState<TenantSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -69,12 +70,15 @@ export default function App() {
       .catch(() => setTenants([]));
   }, [session]);
 
-  async function switchTenant(tenantId: string, destination = '/tasks') {
+  async function switchTenant(tenantId: string, destination?: string) {
     const value = await api<ConsoleSession>('/tenant-switch', {
       method: 'POST', body: JSON.stringify({ tenant_id: tenantId }),
     });
     setCsrfToken(value.csrf_token);
-    navigate(destination);
+    const currentDestination = location.pathname.startsWith('/tenants/')
+      ? `/tenants/${tenantId}`
+      : `${location.pathname}${location.search}`;
+    navigate(destination ?? currentDestination);
     setSession(value);
   }
 

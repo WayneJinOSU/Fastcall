@@ -366,6 +366,7 @@ SPA base 保持 `/console/`：
 
 - `/` 和未知路径默认跳转 `/tasks`，`/team` 兼容重定向到当前 Tenant 的 `/tenants/{tenant_id}`，不改变 `/console/api/v1` 的 JSON 404。
 - AppShell 分别通过 `navigationGroups()` 和 `breadcrumb()` 维护导航、当前高亮和面包屑，`App.tsx` 单独维护 Routes；导航按角色过滤。
+- 顶部切换 Tenant 后保留当前路径和查询参数并重新加载当前页数据；在 Tenant 详情页切换时进入目标 Tenant 的详情，从 Tenant 列表进入时仍显式跳转目标详情。
 - `CommandPalette` 提供 `Ctrl/Cmd+K` 快速导航和“新建外呼任务”快捷操作；支持文本过滤、上下键、Enter、Escape、鼠标选择和焦点恢复，不改变实际路由或权限。
 - 窄屏使用可关闭的移动侧栏，打开时限制主内容交互并管理焦点，关闭后恢复页面滚动和菜单按钮焦点。
 - Agent 报表不另建重复的记录详情页；点击记录进入统一 Call 页并通过 `record` 选中记录。

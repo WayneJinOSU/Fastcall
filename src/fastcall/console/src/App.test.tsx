@@ -45,13 +45,13 @@ describe('App', () => {
     });
   });
 
-  it('uses client-side navigation after switching tenants', async () => {
+  it('stays on the current page after switching tenants', async () => {
     render(<MemoryRouter initialEntries={['/apps']}><App /></MemoryRouter>);
     await switchToTenantB();
 
     await waitFor(() => expect(apiMock).toHaveBeenCalledWith('/tenant-switch', expect.objectContaining({ method: 'POST' })));
-    expect(await screen.findByText('任务列表')).toBeInTheDocument();
-    expect(screen.queryByText('应用列表')).not.toBeInTheDocument();
+    expect(await screen.findByText('应用列表')).toBeInTheDocument();
+    expect(screen.queryByText('任务列表')).not.toBeInTheDocument();
   });
 
   it('reloads the current page data when the tenant changes', async () => {
@@ -64,11 +64,11 @@ describe('App', () => {
     await waitFor(() => expect(taskListMounts).toHaveBeenCalledTimes(2));
   });
 
-  it('does not switch back when leaving a Tenant detail page', async () => {
+  it('opens the selected Tenant detail without switching back', async () => {
     render(<MemoryRouter initialEntries={['/tenants/tenant-a']}><App /></MemoryRouter>);
     await switchToTenantB();
 
-    expect(await screen.findByText('任务列表')).toBeInTheDocument();
+    expect(await screen.findByText('Tenant B详情')).toBeInTheDocument();
     const switches = apiMock.mock.calls.filter(([path]) => path === '/tenant-switch');
     expect(switches).toHaveLength(1);
     expect(JSON.parse(String(switches[0][1]?.body)).tenant_id).toBe('tenant-b');
