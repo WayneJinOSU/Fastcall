@@ -18,9 +18,13 @@ from fastcall_core.infrastructure.routing_orm import (
 from fastcall.infrastructure.tenant_orm import TenantModel
 
 
+HEALTH_OBSERVATION_STALE_SECONDS = 30
+
+
 class SqlAlchemyRoutingRepository:
-    def __init__(self, session):
+    def __init__(self, session, cell_stale_seconds=30):
         self.session = session
+        self.cell_stale_seconds = cell_stale_seconds
 
     def list_trunks(self, organization_id):
         return self.session.execute(
@@ -41,24 +45,20 @@ class SqlAlchemyRoutingRepository:
         if admin_status in {"enabled", "draining", "disabled"}:
             conditions.append(SipTrunkModel.admin_status == admin_status)
         if health_state != "all":
-            available = select(SipTrunkHealthModel.cell_id).join(
-                AdapterCellModel,
-                AdapterCellModel.id == SipTrunkHealthModel.cell_id,
-            ).where(
-                SipTrunkHealthModel.trunk_id == SipTrunkModel.id,
-                *self._current_health_conditions(),
-                *self._available_health_conditions(utcnow()),
-            )
-            if health_state == "unknown":
-                conditions.append(~available.where(
-                    SipTrunkHealthModel.health_state.in_([
-                        "healthy", "suspect", "recovering", "unhealthy",
-                    ])
-                ).exists())
-            else:
-                conditions.append(available.where(
-                    SipTrunkHealthModel.health_state == health_state
-                ).exists())
+            trunk_ids = self.session.execute(
+                select(SipTrunkModel.id).where(
+                    SipTrunkModel.organization_id == organization_id
+                )
+            ).scalars().all()
+            projections = self.list_health_by_trunks(trunk_ids)
+            matching_ids = [
+                trunk_id for trunk_id in trunk_ids
+                if (
+                    projections[trunk_id].health_state
+                    if projections.get(trunk_id) is not None else "unknown"
+                ) == health_state
+            ]
+            conditions.append(SipTrunkModel.id.in_(matching_ids))
         return conditions
 
     def browse_trunks(self, organization_id, search, admin_status, health_state, after, limit):
@@ -124,24 +124,27 @@ class SqlAlchemyRoutingRepository:
             SipTrunkHealthModel.registration_epoch == AdapterCellModel.registration_epoch,
         )
 
-    @staticmethod
-    def _available_health_conditions(now):
-        threshold = now - datetime.timedelta(seconds=30)
+    def _available_health_conditions(self, now):
+        heartbeat_threshold = now - datetime.timedelta(seconds=self.cell_stale_seconds)
+        observation_threshold = now - datetime.timedelta(
+            seconds=HEALTH_OBSERVATION_STALE_SECONDS
+        )
         return (
             AdapterCellModel.admin_status == "enabled",
+            AdapterCellModel.lifecycle_drain_epoch.is_(None),
+            AdapterCellModel.freeswitch_instance_id.is_not(None),
             AdapterCellModel.last_heartbeat_at.is_not(None),
-            AdapterCellModel.last_heartbeat_at >= threshold,
+            AdapterCellModel.last_heartbeat_at >= heartbeat_threshold,
             SipTrunkHealthModel.observed_at.is_not(None),
-            SipTrunkHealthModel.observed_at >= threshold,
+            SipTrunkHealthModel.observed_at >= observation_threshold,
         )
 
-    @staticmethod
-    def _health_is_available(health, cell, now):
-        threshold = now - datetime.timedelta(seconds=30)
+    def _health_is_available(self, health, cell, now):
+        threshold = now - datetime.timedelta(
+            seconds=HEALTH_OBSERVATION_STALE_SECONDS
+        )
         return (
-            cell.admin_status == "enabled"
-            and cell.last_heartbeat_at is not None
-            and cell.last_heartbeat_at >= threshold
+            self._cell_eligible(cell, now, self.cell_stale_seconds)
             and health.observed_at is not None
             and health.observed_at >= threshold
         )
@@ -157,26 +160,41 @@ class SqlAlchemyRoutingRepository:
                 *self._current_health_conditions(),
             )
         ).all()
+        cells = self.session.execute(select(AdapterCellModel)).scalars().all()
         grouped = {}
         for health, cell in rows:
             grouped.setdefault(health.trunk_id, []).append((health, cell))
         now = utcnow()
-        return {
-            trunk_id: self._aggregate_health(
+        current_cells = [
+            cell for cell in cells if self._cell_eligible(cell, now, self.cell_stale_seconds)
+        ]
+        result = {}
+        for trunk_id in trunk_ids:
+            pairs = [
+                (health, cell) for health, cell in grouped.get(trunk_id, [])
+                if self._cell_eligible(cell, now, self.cell_stale_seconds)
+            ]
+            cells_with_health = {cell.id for _, cell in pairs}
+            missing_health = any(cell.id not in cells_with_health for cell in current_cells)
+            result[trunk_id] = self._aggregate_health(
                 [health for health, _ in pairs],
                 [
                     health for health, cell in pairs
                     if self._health_is_available(health, cell, now)
                 ],
+                missing_health=missing_health,
             )
-            for trunk_id, pairs in grouped.items()
-        }
+        return result
 
     @staticmethod
-    def _aggregate_health(rows, available_rows):
-        def consistent(field):
-            values = [getattr(row, field) for row in rows]
-            return values[0] if all(value == values[0] for value in values) else None
+    def _aggregate_health(rows, available_rows, missing_health=False):
+        def consistent(field, source):
+            values = [getattr(row, field) for row in source]
+            return (
+                values[0]
+                if values and all(value == values[0] for value in values)
+                else None
+            )
 
         health_states = {row.health_state for row in available_rows}
         apply_states = {row.apply_state for row in rows}
@@ -198,11 +216,13 @@ class SqlAlchemyRoutingRepository:
             ),
             apply_state=(
                 "failed" if "failed" in apply_states
-                else "applied" if apply_states == {"applied"}
+                else "applied" if apply_states == {"applied"} and not missing_health
                 else "pending"
             ),
-            applied_config_revision=consistent("applied_config_revision"),
-            health_observed_config_revision=consistent("health_observed_config_revision"),
+            applied_config_revision=consistent("applied_config_revision", rows),
+            health_observed_config_revision=consistent(
+                "health_observed_config_revision", available_rows
+            ),
             apply_error=next((row.apply_error for row in rows if row.apply_error), None),
             apply_failed_at=max(
                 (row.apply_failed_at for row in rows if row.apply_failed_at is not None),
@@ -220,24 +240,27 @@ class SqlAlchemyRoutingRepository:
         self.session.flush()
 
     def has_ready_health(self, trunk, now):
-        models = self.session.execute(
-            select(SipTrunkHealthModel).join(
+        rows = self.session.execute(
+            select(SipTrunkHealthModel, AdapterCellModel).join(
                 AdapterCellModel, AdapterCellModel.id == SipTrunkHealthModel.cell_id
             ).where(
                 SipTrunkHealthModel.trunk_id == trunk.id,
                 *self._current_health_conditions(),
                 *self._available_health_conditions(now),
             )
-        ).scalars().all()
+        ).all()
         return any(
-            health.inventory_present
+            self._cell_eligible(cell, now, self.cell_stale_seconds)
+            and health.inventory_present
             and health.apply_state == "applied"
             and health.applied_config_revision == trunk.config_revision
             and health.health_observed_config_revision == trunk.config_revision
             and health.health_state in {"healthy", "suspect", "recovering"}
             and health.observed_at is not None
-            and now - health.observed_at <= datetime.timedelta(seconds=30)
-            for health in models
+            and now - health.observed_at <= datetime.timedelta(
+                seconds=HEALTH_OBSERVATION_STALE_SECONDS
+            )
+            for health, cell in rows
         )
 
     def list_secrets_by_trunks(self, trunk_ids):

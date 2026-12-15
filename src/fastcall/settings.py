@@ -40,6 +40,7 @@ class Settings:
     tenant_rbac_enabled: bool = False
     tenant_creation_mode: str = "disabled"
     tenant_allowlist: tuple[str, ...] = ()
+    cell_stale_seconds: int = 30
 
     @classmethod
     def from_env(cls):
@@ -75,6 +76,7 @@ class Settings:
             tenant_allowlist=tuple(filter(None, (
                 value.strip() for value in os.getenv("FASTCALL_TENANT_ALLOWLIST", "").split(",")
             ))),
+            cell_stale_seconds=int(os.getenv("FASTCALL_CELL_STALE_SECONDS", "30")),
         )
 
     def validate(self):
@@ -100,3 +102,5 @@ class Settings:
             raise RuntimeError("FASTCALL_TENANT_CREATION_MODE must be disabled, test, allowlist or ga")
         if self.tenant_creation_mode == "ga" and not self.tenant_rbac_enabled:
             raise RuntimeError("Tenant GA requires FASTCALL_TENANT_RBAC_ENABLED=true")
+        if self.cell_stale_seconds <= 0:
+            raise RuntimeError("FASTCALL_CELL_STALE_SECONDS must be positive")

@@ -175,6 +175,7 @@ POST   /webhook-deliveries/{id}/reset    # 仅 failed，沿用原 event_id/paylo
 - 三种认证形态：账号密码注册（如 12voip）、纯 IP 白名单（register=false 无凭据）、免注册 + digest 认证（register=false 有凭据）。`outbound_plus_replacement` 仅在 Adapter originate 前替换被叫前导 `+`（如 `00`），路由仍按原始 E.164。
 - 可选路由/身份配置相互独立：信令路由为 `outbound_proxy`，缺省为 `host:port`；鉴权域为 `auth_realm or host`；主叫域为 `from_domain or host`。代理可写 DNS 名或 IPv4，并可省略端口使用 `port`；鉴权域和主叫域不接受端口。Console 高级选项可填写或用空字符串清除，清除后保存为 NULL。普通/SRV 供应商三项留空即保持原行为；只有供应商明确要求时才固定代理，不把代理 IP 用作鉴权域或主叫域，也不全局关闭 SRV。
 - **三 revision**：`state_version` 仅乐观锁；`config_revision` 仅在 Gateway 配置字段或密码变化时递增；Adapter 回写 `applied_config_revision`，健康探测回写 `health_observed_config_revision`。enable/drain/disable 不动 config_revision；启用要求已应用、双 revision 匹配且健康新鲜（后端强制）。
+- Grant 是 Trunk/Tenant 的全局容量，不含 Cell 维度。Console 的发布与健康投影只纳入 enabled、未 lifecycle drain、心跳新鲜且 FreeSWITCH/dispatch 身份有效的当前 Cell，心跳阈值与 Scheduler 共用 `FASTCALL_CELL_STALE_SECONDS`；发布聚合不依赖健康观测时间，当前 Cell 缺健康行也显示 pending，任一当前 Cell failed 即显示 failed。健康字段另要求观测新鲜，观测窗口与 Scheduler/Adapter 继续统一为 30 秒，不随 Cell 心跳配置拆分。离线、disabled 或 draining Cell 的历史行保留但不参与当前投影，不通过自动物理删除或伪造 applied 修正状态。没有当前目标时显示 health unknown、apply pending，revision/error 为空。启用门槛仍表达“至少一条健康可服务路径”，与全量发布投影分开。
 - 线路 Code 自动生成（`trunk-<12hex>`），不在表单暴露；trunk/grant 全部管理动作写审计。
 
 ### 5.4 控制台任务创建与工单导入

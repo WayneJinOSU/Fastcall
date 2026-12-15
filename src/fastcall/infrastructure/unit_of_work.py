@@ -22,7 +22,7 @@ from fastcall.infrastructure.webhook_repository import SqlAlchemyWebhookWorkerRe
 
 
 class SqlAlchemyUnitOfWork(SqlAlchemyOutboundUnitOfWork):
-    def __init__(self, session, result_changed_enabled=None):
+    def __init__(self, session, result_changed_enabled=None, cell_stale_seconds=30):
         super().__init__(session, result_changed_enabled)
         self.contacts = SqlAlchemySchedulingContactRepository(session)
         self.calls = SqlAlchemySchedulingCallRepository(session)
@@ -38,5 +38,7 @@ class SqlAlchemyUnitOfWork(SqlAlchemyOutboundUnitOfWork):
         self.console_users = SqlAlchemyConsoleUserRepository(session)
         self.tenants = SqlAlchemyTenantRepository(session)
         self.credentials = SqlAlchemyCredentialRepository(session)
-        self.routing = SqlAlchemyRoutingRepository(session)
+        self.routing = SqlAlchemyRoutingRepository(
+            session, cell_stale_seconds=cell_stale_seconds
+        )
         self.callbacks = SqlAlchemyCallbackRepository(session)

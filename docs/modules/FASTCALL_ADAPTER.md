@@ -66,7 +66,7 @@ Adapter 使用 `fastcall_adapter.api.app.create_app()`，不 import 控制面应
 
 ### 4.3 Cell、owner 与事件基础
 
-- `FASTCALL_CELL_ID` 使用稳定小写标识，每个 Cell 始终只有一个 FreeSWITCH 和一个 Adapter；K8s 通过 StatefulSet 扩展多个相互独立的 Cell，而不是让多个 Adapter 共用同一 FreeSWITCH。Adapter 启动读取 FreeSWITCH Core-UUID，注册 `adapter_cell` 的合法 dispatch 地址、容量、registration epoch 和 incarnation，并按独立周期任务心跳；registration 失租或 incarnation 改变会终止进程以便重建。incarnation 改变时，注册后以不带 Cell 行锁的独立事务将旧实例的已授权活动 Call 按 `FREESWITCH_RESTARTED` 收口且不自动重试/failover，同时吸收遗留 `observed` 事件；originate 前后均复核注册和 Core-UUID，命令发出后失租会尽力停止通道并进入 checking，尚未发出时以 `ADAPTER_CELL_LOST` 失败且不伪装成结果未知。
+- `FASTCALL_CELL_ID` 使用稳定小写标识，每个 Cell 始终只有一个 FreeSWITCH 和一个 Adapter；K8s 通过 StatefulSet 扩展多个相互独立的 Cell，而不是让多个 Adapter 共用同一 FreeSWITCH。Adapter 启动读取 FreeSWITCH Core-UUID，注册 `adapter_cell` 的合法 dispatch 地址、容量、registration epoch 和 incarnation，并按独立周期任务心跳；registration 失租或 incarnation 改变会终止进程以便重建。incarnation 改变时，注册后以不带 Cell 行锁的独立事务将旧实例的已授权活动 Call 按 `FREESWITCH_RESTARTED` 收口且不自动重试/failover，同时吸收遗留 `observed` 事件；originate 前后均复核注册和 Core-UUID，命令发出后失租会尽力停止通道并进入 checking，尚未发出时以 `ADAPTER_CELL_LOST` 失败且不伪装成结果未知。缩容或替换留下的 Cell/健康行是历史记录，不参与 Console 当前发布与健康投影；不自动物理删除，避免破坏外键、历史 Call 归属和重新注册代际。
 - 新 Call 持久化 `cell_id/freeswitch_instance_id`。dispatch、hangup、review 和持久化挂断均按 Cell 路由或过滤；错误 Cell/incarnation 在状态写入和 ESL 副作用前返回 `409 CALL_CELL_MISMATCH`。
 - 初始授权写 `adapter_owner_epoch=1`、owner lease 和 originate deadline；ESL originate 前复核 Cell+incarnation+boot+epoch+lease。续租只更新 lease，不增加业务 `state_version`；adopt/takeover/renew、恢复扫描和事件泵均限制在当前 Cell/incarnation。
 - FreeSWITCH 原始事件先写 `observed`，当前 owner 应用后在同一事务标 `processed`；非 owner 只保留事实。应用失败保留 `observed` 并由不超过 1 秒的 owner 事件泵重试，最多 10 次后进入 `dead` 并告警；通用 EventWorker 不领取这些状态。其他 Cell 只承接新 Call，不接管旧媒体；旧 FreeSWITCH incarnation 的 Call 不被误恢复。

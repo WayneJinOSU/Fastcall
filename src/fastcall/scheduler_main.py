@@ -21,7 +21,9 @@ async def run_scheduler():
     settings.validate()
     database = Database.create(settings.database_url)
     database.verify()
-    uow_factory = lambda: SqlAlchemyUnitOfWork(database.session_factory())
+    uow_factory = lambda: SqlAlchemyUnitOfWork(
+        database.session_factory(), cell_stale_seconds=settings.cell_stale_seconds
+    )
     global_max_concurrent = int(os.getenv("FASTCALL_GLOBAL_MAX_CONCURRENT", "50"))
     global_calls_per_minute = int(os.getenv("FASTCALL_GLOBAL_CALLS_PER_MINUTE", "60"))
     quota_uow = uow_factory()
@@ -40,7 +42,7 @@ async def run_scheduler():
         uow_factory, dispatcher, secret_codec_from_env(), phone_hmac_from_env(),
         global_max_concurrent=global_max_concurrent,
         global_calls_per_minute=global_calls_per_minute,
-        cell_stale_seconds=int(os.getenv("FASTCALL_CELL_STALE_SECONDS", "30")),
+        cell_stale_seconds=settings.cell_stale_seconds,
     )
     try:
         await scheduler.run()

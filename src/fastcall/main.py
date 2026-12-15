@@ -28,6 +28,7 @@ def _default_uow_factory(app):
     return SqlAlchemyUnitOfWork(
         app.state.database.session_factory(),
         result_changed_enabled=result_changed_events_enabled,
+        cell_stale_seconds=app.state.settings.cell_stale_seconds,
     )
 
 
