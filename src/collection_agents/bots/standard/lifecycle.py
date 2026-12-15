@@ -62,6 +62,10 @@ async def finalize_call(call_ctx, svc, session_context, context, duration_monito
     logging.info('finally - standard')
     await send_hangup_signal(websocket_client)
 
+    pcm_recorder = session_context.get("outbound_pcm_recorder")
+    if pcm_recorder:
+        await pcm_recorder.close()
+
     if metrics_collector:
         metrics_collector.finalize(datetime.datetime.now())
 

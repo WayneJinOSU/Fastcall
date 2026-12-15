@@ -13,6 +13,8 @@ DEFAULTS = {
     "COLLECTION_AGENT_REPLICAS": "2",
     "COLLECTION_AGENT_MODELS_PVC": "collection-agent-models",
     "VOSK_MODEL_PATH": "/models/vosk-model-small-es-0.42",
+    "COLLECTION_AGENT_PCM_CAPTURE_ENABLED": "false",
+    "COLLECTION_AGENT_PCM_CAPTURE_DIR": "/app/data/recordings",
     "FASTCALL_ADAPTER_INTERNAL_URL": "http://fastcall-adapter:8767",
     "REQUESTS_CPU": "500m",
     "REQUESTS_MEMORY": "1Gi",

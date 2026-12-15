@@ -49,6 +49,10 @@ spec:
               value: ${FASTCALL_ADAPTER_INTERNAL_URL}
             - name: VOSK_MODEL_PATH
               value: ${VOSK_MODEL_PATH}
+            - name: COLLECTION_AGENT_PCM_CAPTURE_ENABLED
+              value: ${COLLECTION_AGENT_PCM_CAPTURE_ENABLED}
+            - name: COLLECTION_AGENT_PCM_CAPTURE_DIR
+              value: ${COLLECTION_AGENT_PCM_CAPTURE_DIR}
           envFrom:
             - secretRef:
                 name: collection-agent-secret

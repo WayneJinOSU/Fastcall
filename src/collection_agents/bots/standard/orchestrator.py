@@ -25,6 +25,7 @@ from collection_agents.transport.telephony_websocket import (
     TelephonyEventRouter,
 )
 from collection_agents.session_lifecycle import SessionFastAPIWebsocketTransport
+from collection_agents.transport.outbound_pcm_recorder import create_outbound_pcm_recorder
 from collection_agents.transport.websocket_safe_send import harden_pipecat_websocket_transport
 from pipecat.transports.websocket.fastapi import (
     FastAPIWebsocketParams,
@@ -200,6 +201,9 @@ async def run_standard_bot(
                 },
             )
 
+            session_context["outbound_pcm_recorder"] = create_outbound_pcm_recorder(
+                call_ctx["call_uuid"]
+            )
             logging.info(f"Call data config: {config_manager.config}")
             logging.info(
                 "Voicemail node action=%r, hangup on detection: %s",
@@ -366,6 +370,7 @@ async def run_standard_bot(
                 ),
                 logger=logging.getLogger(__name__),
                 description="standard Pipecat websocket transport send",
+                pcm_recorder=session_context["outbound_pcm_recorder"],
             )
 
             # Timeout monitor

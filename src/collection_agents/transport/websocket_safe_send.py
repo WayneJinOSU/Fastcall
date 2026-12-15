@@ -84,10 +84,15 @@ async def _guarded_pipecat_transport_send(client, data: str | bytes) -> None:
         "_collection_agents_send_description",
         "Pipecat websocket transport send",
     )
+    recorder = getattr(client, "_collection_agents_pcm_recorder", None)
     if websocket is None:
+        if recorder is not None and isinstance(data, bytes):
+            recorder.mark_skipped(data)
         return
 
     if getattr(client, "_closing", False) or not _is_websocket_open_for_transport(websocket):
+        if recorder is not None and isinstance(data, bytes):
+            recorder.mark_skipped(data)
         client._closing = True
         client_state, application_state = _get_websocket_states(websocket)
         logger.info(
@@ -103,9 +108,13 @@ async def _guarded_pipecat_transport_send(client, data: str | bytes) -> None:
     try:
         if isinstance(data, bytes):
             await websocket.send_bytes(data)
+            if recorder is not None:
+                recorder.record(data)
         else:
             await websocket.send_text(data)
     except Exception as exc:
+        if recorder is not None and isinstance(data, bytes):
+            recorder.mark_failed(data)
         if is_expected_disconnect_error(exc) or not _is_websocket_open_for_transport(websocket):
             client._closing = True
             client_state, application_state = _get_websocket_states(websocket)
@@ -129,6 +138,7 @@ def harden_pipecat_websocket_transport(
     on_disconnect: Callable[[], Awaitable[Any] | Any] | None = None,
     logger: logging.Logger | None = None,
     description: str = "Pipecat websocket transport send",
+    pcm_recorder=None,
 ) -> bool:
     """Guard Pipecat FastAPI websocket transport sends after client disconnects."""
     client = getattr(transport, "_client", None)
@@ -143,6 +153,7 @@ def harden_pipecat_websocket_transport(
     client._collection_agents_on_disconnect = on_disconnect
     client._collection_agents_logger = logger
     client._collection_agents_send_description = description
+    client._collection_agents_pcm_recorder = pcm_recorder
 
     if getattr(client, "_collection_agents_send_guard", False):
         return True

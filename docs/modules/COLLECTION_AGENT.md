@@ -109,7 +109,7 @@ BI 按固定 Asia/Shanghai 自然日聚合，日界线由 `zoneinfo` 转为 UTC 
 
 完整对话、号码、变量和录音不得因为 Fast-Call 集成而进入客户 Webhook。
 
-Agent 不复制、存储或管理通话录音，也不提供下载和生命周期管理；分析回传不包含录音。录音实现归 Adapter。
+正式通话录音归 Adapter，Agent 不提供录音下载或生命周期管理，分析回传也不包含录音。为诊断 AI 音频卡顿，可通过 `COLLECTION_AGENT_PCM_CAPTURE_ENABLED=true` 临时启用 Agent 侧出站 PCM 采集：在 Pipecat 二进制消息成功写入 WebSocket 后，将原始 8 kHz、PCM16、单声道音频按发送顺序写入 `COLLECTION_AGENT_PCM_CAPTURE_DIR/{call_id}-{session_id}.wav`（默认 `/app/data/recordings`，`session_id` 为每次 Session 独立的随机 ID，避免重试覆盖），同名 `.json` 保存首帧时间、每条二进制消息（含成功、失败和跳过尝试）的相对单调时间与处理结果、字节数及丢弃计数。WAV 本身只拼接成功写入的 PCM，不自动补发送间隔或缺失段；对比时必须使用 sidecar 时间轴，且只有 `status=complete` 才能直接做完整内容对齐，任何发送失败、跳过、丢弃或写盘错误都会标为 `degraded`。采集使用独立写盘线程和有界队列，不改变文本信令、挂断或发送失败语义；队列写满或写盘失败时只降低诊断文件完整性，不阻塞媒体发送，收尾等待最多 5 秒，超时后由后台线程继续完成。该文件用于与 Adapter/FreeSWITCH 录音做时间对齐和内容对比，不是正式录音，也不证明公网 RTP 或接听端实际听感。
 
 **分析回传**：`_build_collection_note` 在本地分析尝试后调用 `push_analysis_to_fastcall`，失败时也可能推送 fallback。请求使用 Bearer Agent token，目标为静态 `FASTCALL_ADAPTER_INTERNAL_URL`（默认 `http://adapter:8767`）；多 Cell 环境的共享 Service 可将请求送到任一 Cell，接口按 Call/generation 写共享 MySQL，不保证回到 Call 所属 Adapter。DTO 包含 `claim_generation`、`analysis_id=analysis:{call_id}:{generation}`、`version=1` 和 `has_valid_dialogue`；后者缺省为 `true`，调用方未显式传入时可能高估有效对话，属于当前限制。公开摘要仅含 `summary/tags/businessResult/business_result`，`intent/label` 也归一为 `tags`，单字段最长 2000 字符；workOrderId、call UUID、transcript 和录音不透出。最多 3 次指数退避，失败只记录日志，不影响本地落库与通话。Fast-Call 在 60 秒窗口内合并进 `contact.completed`，超时按无分析发送，不再补发。
 
@@ -161,7 +161,7 @@ kubectl -n "$PROJECT" rollout status deployment/collection-agent
 
 同一 namespace 的 Adapter/API 分别使用 `ws://collection-agent/ws-v2` 与 `http://collection-agent`；Agent 默认回传 `http://fastcall-adapter:8767`。Service 保持 ClusterIP，不提供原清单中的公网 Ingress。每通电话建立 WebSocket 后固定在一个 Pod，无需 sticky session；进程内 slot registry 只保护该 Pod 上的 attach，不需要为 Agent 横向扩容引入 Redis。当前 Adapter 已按 Cell 多实例部署，Call 在正常 dispatch 路径中固定 Cell，媒体启动前由所属 Adapter 校验 Cell/incarnation；共享 MySQL 的 Call/claim 状态和固定 `claim_generation` 再阻止第二个 Claim。Agent Pod 内的 slot registry 不是跨实例锁，Agent `/ws-v2` 与 `session-claim` 边界自身也不提供完整的 Cell fencing，不能拒绝所有“错误 Cell 的第一次 Claim”；调用方必须走 Call 所属 Adapter 的正常链路，不能把数据库 Claim 唯一性误当成完整的跨 Cell 隔离。
 
-每 Pod 的 `data` 和 `generated_tts` 使用 `emptyDir`，缓存可丢失并可独立重建，不能挂载共享可写 PVC 让多个进程竞争同一个 JSON registry。
+每 Pod 的 `data` 和 `generated_tts` 使用 `emptyDir`，缓存可丢失并可独立重建，不能挂载共享可写 PVC 让多个进程竞争同一个 JSON registry。临时 PCM 采集也位于 Pod 的 `emptyDir`，必须在 Pod 重建前取回；它不是生产录音持久化方案。
 
 ## 8. 测试与修改约束
 

@@ -80,6 +80,7 @@ from collection_agents.transport.telephony_websocket import (
     TelephonyFrameSerializer,
     TelephonyEventRouter,
 )
+from collection_agents.transport.outbound_pcm_recorder import create_outbound_pcm_recorder
 from collection_agents.transport.websocket_safe_send import (
     harden_pipecat_websocket_transport,
     send_hangup_signal,
@@ -369,6 +370,10 @@ async def _finalize_realtime_call(call_ctx, svc, session_context, context, durat
     logging.info("finally - realtime")
     await send_hangup_signal(websocket_client)
 
+    pcm_recorder = session_context.get("outbound_pcm_recorder")
+    if pcm_recorder:
+        await pcm_recorder.close()
+
     if metrics_collector:
         metrics_collector.finalize(datetime.datetime.now())
 
@@ -417,6 +422,9 @@ async def run_realtime_bot(
 
         async with aiohttp.ClientSession():
             session_context = build_session_state(websocket_client, stream_sid, config_manager)
+            session_context["outbound_pcm_recorder"] = create_outbound_pcm_recorder(
+                call_ctx["call_uuid"]
+            )
 
             logging.info(f"Realtime alpha call data config: {config_manager.config}")
             logging.info(
@@ -595,6 +603,7 @@ async def run_realtime_bot(
                 ),
                 logger=logging.getLogger(__name__),
                 description="realtime Pipecat websocket transport send",
+                pcm_recorder=session_context["outbound_pcm_recorder"],
             )
 
 
