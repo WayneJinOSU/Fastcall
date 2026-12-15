@@ -30,8 +30,7 @@ class _SendContext:
 class DispatchService:
     def __init__(
         self, uow_factory, gateway, secret_codec, phone_hmac, *,
-        global_max_concurrent=50, global_calls_per_minute=60, clock=utcnow,
-        adapter_boot_id=None, sip_enabled=True,
+        clock=utcnow, adapter_boot_id=None, sip_enabled=True,
         owner_lease_seconds=30, originate_deadline_seconds=15,
         cell_id=DEFAULT_CELL_ID, freeswitch_instance_id=None, cell_registration=None,
     ):
@@ -39,8 +38,6 @@ class DispatchService:
         self.gateway = gateway
         self.secret_codec = secret_codec
         self.phone_hmac = phone_hmac
-        self.global_max_concurrent = global_max_concurrent
-        self.global_calls_per_minute = global_calls_per_minute
         self.clock = clock
         self.adapter_boot_id = adapter_boot_id or uuid.uuid4().hex
         self.sip_enabled = sip_enabled
@@ -154,8 +151,6 @@ class DispatchService:
                 self.adapter_boot_id,
                 self.clock(),
                 self._hmac_versions(uow, call, phone),
-                self.global_max_concurrent,
-                self.global_calls_per_minute,
                 destination=phone,
                 owner_lease_seconds=self.owner_lease_seconds,
                 originate_deadline_seconds=self.originate_deadline_seconds,
@@ -169,6 +164,7 @@ class DispatchService:
                         self.cell_registration, "registration_epoch", None
                     ) is not None else None
                 ),
+                clock=self.clock,
             )
             uow.commit()
         except RobotConfigError as error:

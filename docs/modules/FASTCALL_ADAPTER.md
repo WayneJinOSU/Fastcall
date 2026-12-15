@@ -49,7 +49,7 @@ Adapter 使用 `fastcall_adapter.api.app.create_app()`，不 import 控制面应
 1. 按 `call_id` 获取进程内锁和发送上下文。
 2. 检查当前 Call 仍为未授权 reserved。
 3. 执行有界健康检查。
-4. DAO 按 `scheduler_state → App → Task → Contact → Cell → Tenant → Trunk → Grant → CellTrunkHealth → Call` 加锁，校验 App 归属、启停、共享并发/CPM，以及版本、活动关系、任务状态、窗口、禁呼和既有容量/速率。`quota_mode=app` 不执行 Task 容量/CPM，但仍更新 `last_dispatched_at`；`task` 模式行为不变。
+4. DAO 按 `scheduler_state → App → Task → Contact → Cell → Tenant → Trunk → Grant → CellTrunkHealth → Call` 加锁，从已锁定的 `scheduler_state` 读取当前全局并发/CPM，校验 App 归属、启停、共享并发/CPM，以及版本、活动关系、任务状态、窗口、禁呼和既有容量/速率。`quota_mode=app` 不执行 Task 容量/CPM，但仍更新 `last_dispatched_at`；`task` 模式行为不变。未初始化全局额度返回 `GLOBAL_QUOTA_UNINITIALIZED`，不得使用 Adapter 环境变量兜底。
 5. 写 `adapter_boot_id/dial_requested_at/dial_phase` 并提交。
 6. 当前上下文从 NONE 改为 STARTED。
 7. 仅该上下文调用一次 originate。
@@ -59,7 +59,7 @@ Adapter 使用 `fastcall_adapter.api.app.create_app()`，不 import 控制面应
 ### 4.2 授权未知与恢复
 
 - 提交失败且确定未授权时，释放预留并重新排队；任务已取消则由共享 UseCase 终态化。所有未授权 failover child 都按系统重排处理，进程崩溃后的过期恢复也不消耗业务重试。
-- App 容量/速率拒绝分别为 `APP_CAPACITY_EXCEEDED/APP_RATE_LIMITED`，内部接口均返回结构化 429；控制面 DispatchClient 保留该错误码。
+- App 容量/速率拒绝分别为 `APP_CAPACITY_EXCEEDED/APP_RATE_LIMITED`，全局容量/速率拒绝分别为 `GLOBAL_CAPACITY_EXCEEDED/GLOBAL_RATE_LIMITED`，内部接口均返回结构化 429；控制面 DispatchClient 保留该错误码。最终禁呼检查同样区分永久与临时记录：永久禁呼终态失败，临时禁呼返回 `CALL_BLACKLISTED_TEMPORARY` 并释放未授权预留，由 Scheduler 按到期时间延期，不产生 Contact 终态。
 - 提交结果未知时重新读取，不直接重发。
 - originate 失败、超时或进程崩溃不自动补发。
 - 无通道不能单独证明未拨号；进入 checking/unknown 核查。

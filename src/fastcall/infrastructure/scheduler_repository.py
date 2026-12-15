@@ -4,6 +4,7 @@ from sqlalchemy import and_, func, or_, select, update
 
 import datetime
 
+from fastcall_core.application.dto import MIN_STORED_DATETIME
 from fastcall_core.domain.calling_windows import is_within_calling_window
 from fastcall_core.domain.calls import (
     ACTIVE_CALL_STATUSES, CallStatus, DialPhase, SessionState, DEFAULT_CELL_ID,
@@ -65,16 +66,31 @@ class SqlAlchemySchedulerRepository:
             promoted.append(model.id)
         return promoted
 
-    def list_running_tasks(self):
+    def list_running_tasks(self, after=None, limit=200):
+        dispatched_at = func.coalesce(
+            OutboundTaskModel.last_dispatched_at, MIN_STORED_DATETIME
+        )
+        statement = select(OutboundTaskModel).where(
+            OutboundTaskModel.status == TaskStatus.RUNNING.value
+        )
+        if after is not None:
+            after_dispatched_at, after_created_at, after_id = after
+            statement = statement.where(or_(
+                dispatched_at > after_dispatched_at,
+                and_(
+                    dispatched_at == after_dispatched_at,
+                    OutboundTaskModel.created_at > after_created_at,
+                ),
+                and_(
+                    dispatched_at == after_dispatched_at,
+                    OutboundTaskModel.created_at == after_created_at,
+                    OutboundTaskModel.id > after_id,
+                ),
+            ))
         models = self.session.execute(
-            select(OutboundTaskModel)
-            .where(OutboundTaskModel.status == TaskStatus.RUNNING.value)
-            .order_by(
-                OutboundTaskModel.last_dispatched_at.is_not(None),
-                OutboundTaskModel.last_dispatched_at,
-                OutboundTaskModel.created_at,
-                OutboundTaskModel.id,
-            ).limit(200)
+            statement.order_by(
+                dispatched_at, OutboundTaskModel.created_at, OutboundTaskModel.id
+            ).limit(limit)
         ).scalars().all()
         return [_to_record(OutboundTaskRecord, model) for model in models]
 
@@ -164,11 +180,19 @@ class SqlAlchemySchedulerRepository:
 
     def reserve_dialable(
         self, contact_id, call_id, origination_uuid, now, reserved_until,
-        hmac_versions, global_max_concurrent, global_calls_per_minute,
+        hmac_versions,
         auto_route=False, phone=None, excluded_trunk_id=None,
-        cell_stale_seconds=30,
+        cell_stale_seconds=30, clock=None,
     ):
         state = SqlAlchemySchedulerStateRepository(self.session).initialize()
+        if clock is not None:
+            previous_now = now
+            now = clock()
+            reserved_until = now + (reserved_until - previous_now)
+        if state.quota_version == 0:
+            raise RobotConfigError(
+                "GLOBAL_QUOTA_UNINITIALIZED", "Global dial quota is not initialized"
+            )
         existing = self.contacts.get(contact_id)
         task = self.tasks.get(existing.task_id) if existing else None
         if existing is None or task is None:
@@ -192,9 +216,9 @@ class SqlAlchemySchedulerRepository:
             return ReservationResult(None, "task_rate_limited")
         if self.calls.count_authorized_since(
             now - datetime.timedelta(seconds=60)
-        ) >= global_calls_per_minute:
+        ) >= state.calls_per_minute:
             return ReservationResult(None, "global_rate_limited")
-        if self.calls.count_active() >= global_max_concurrent:
+        if self.calls.count_active() >= state.max_concurrent_calls:
             return ReservationResult(None, "global_capacity_exceeded")
         if (
             task.quota_mode == "task"
@@ -245,23 +269,57 @@ class SqlAlchemySchedulerRepository:
 
 
 class SqlAlchemySchedulingContactRepository(SqlAlchemyTaskContactRepository):
-    def list_due(self, task_id, now):
-        models = self.session.execute(
-            select(TaskContactModel)
-            .where(
-                TaskContactModel.task_id == task_id,
+    def defer_until(self, contact_id, expected_state_version, next_call_at, now):
+        contact = self.get_for_update(contact_id)
+        if contact is None:
+            raise RobotConfigError("TASK_CONTACT_NOT_FOUND", "Task contact not found")
+        _compare_and_set(
+            self.session,
+            TaskContactModel,
+            contact_id,
+            expected_state_version,
+            {"next_call_at": next_call_at, "updated_at": now},
+            (
                 TaskContactModel.status.in_([
                     ContactStatus.PENDING.value,
                     ContactStatus.PENDING_FAILOVER.value,
                 ]),
                 TaskContactModel.active_call_id.is_(None),
-                or_(
-                    TaskContactModel.next_call_at.is_(None),
-                    TaskContactModel.next_call_at <= now,
+            ),
+        )
+
+    def list_due(self, task_id, now, after=None, limit=200):
+        next_call_at = func.coalesce(TaskContactModel.next_call_at, MIN_STORED_DATETIME)
+        statement = select(TaskContactModel).where(
+            TaskContactModel.task_id == task_id,
+            TaskContactModel.status.in_([
+                ContactStatus.PENDING.value,
+                ContactStatus.PENDING_FAILOVER.value,
+            ]),
+            TaskContactModel.active_call_id.is_(None),
+            or_(
+                TaskContactModel.next_call_at.is_(None),
+                TaskContactModel.next_call_at <= now,
+            ),
+        )
+        if after is not None:
+            after_next_call_at, after_import_seq, after_id = after
+            statement = statement.where(or_(
+                next_call_at > after_next_call_at,
+                and_(
+                    next_call_at == after_next_call_at,
+                    TaskContactModel.import_seq > after_import_seq,
                 ),
-            )
-            .order_by(TaskContactModel.next_call_at, TaskContactModel.import_seq, TaskContactModel.id)
-            .limit(200)
+                and_(
+                    next_call_at == after_next_call_at,
+                    TaskContactModel.import_seq == after_import_seq,
+                    TaskContactModel.id > after_id,
+                ),
+            ))
+        models = self.session.execute(
+            statement.order_by(
+                next_call_at, TaskContactModel.import_seq, TaskContactModel.id
+            ).limit(limit)
         ).scalars().all()
         return [_to_record(TaskContactRecord, model) for model in models]
 

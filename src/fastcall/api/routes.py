@@ -10,7 +10,7 @@ from fastcall.api.console import routes as console
 from fastcall.api.console import users as console_users
 from fastcall.api.console import voice_test
 from fastcall.api.openapi import outbound
-from fastcall.api.adminapi import calls
+from fastcall.api.adminapi import calls, dial_quota
 
 
 def register_routes(app: FastAPI):
@@ -27,3 +27,4 @@ def register_routes(app: FastAPI):
     app.include_router(console_agent_reports.router)
     app.include_router(outbound.router)
     app.include_router(calls.router)
+    app.include_router(dial_quota.router)

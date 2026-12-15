@@ -135,8 +135,6 @@ async def run_adapter():
     )
     dispatcher = DispatchService(
         uow_factory, gateway, codec, hmac_keys,
-        global_max_concurrent=int(os.getenv("FASTCALL_GLOBAL_MAX_CONCURRENT", "50")),
-        global_calls_per_minute=int(os.getenv("FASTCALL_GLOBAL_CALLS_PER_MINUTE", "60")),
         sip_enabled=settings.sip_enabled,
         cell_id=settings.cell_id, adapter_boot_id=adapter_boot_id,
         cell_registration=cell_registration,

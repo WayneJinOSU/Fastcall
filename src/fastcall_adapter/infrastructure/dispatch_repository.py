@@ -40,11 +40,18 @@ class SqlAlchemyDispatchRepository:
 
     def authorize(
         self, call_id, expected_state_version, adapter_boot_id, now,
-        hmac_versions, global_max_concurrent, global_calls_per_minute,
+        hmac_versions,
         destination=None, owner_lease_seconds=30, originate_deadline_seconds=15,
-        accepting=None,
+        accepting=None, clock=None,
     ):
-        scheduler_state = SqlAlchemySchedulerStateRepository(self.session).initialize()
+        scheduler_states = SqlAlchemySchedulerStateRepository(self.session)
+        scheduler_state = scheduler_states.initialize()
+        if clock is not None:
+            now = clock()
+        if scheduler_state.quota_version == 0:
+            raise RobotConfigError(
+                "GLOBAL_QUOTA_UNINITIALIZED", "Global dial quota is not initialized"
+            )
         ownership = SqlAlchemyOwnershipRepository(self.session)
         existing = self.aggregate.calls.get(call_id)
         if existing is None:
@@ -87,10 +94,15 @@ class SqlAlchemyDispatchRepository:
             now, task.timezone, task.calling_windows_json, task.excluded_dates_json
         ):
             raise RobotConfigError("OUTSIDE_CALLING_WINDOW", "Outside the task calling window")
-        if SqlAlchemyCallBlacklistRepository(self.session).is_blocked(
+        block = SqlAlchemyCallBlacklistRepository(self.session).get_active_block(
             hmac_versions, now, task.organization_id, task.tenant_id
-        ):
-            raise RobotConfigError("CALL_BLACKLISTED", "Phone number is blacklisted")
+        )
+        if block is not None:
+            if block.expires_at is None:
+                raise RobotConfigError("CALL_BLACKLISTED", "Phone number is blacklisted")
+            raise RobotConfigError(
+                "CALL_BLACKLISTED_TEMPORARY", "Phone number is temporarily blacklisted"
+            )
         if (
             app.max_concurrent_calls is not None
             and self.aggregate.calls.count_active_by_app(app.id) > app.max_concurrent_calls
@@ -98,7 +110,7 @@ class SqlAlchemyDispatchRepository:
             raise RobotConfigError("APP_CAPACITY_EXCEEDED", "App call capacity is exhausted")
         if app.next_dial_at and app.next_dial_at > now:
             raise RobotConfigError("APP_RATE_LIMITED", "App dial rate limit is active")
-        if self.aggregate.calls.count_active() > global_max_concurrent:
+        if self.aggregate.calls.count_active() > scheduler_state.max_concurrent_calls:
             raise RobotConfigError("GLOBAL_CAPACITY_EXCEEDED", "Global call capacity is exhausted")
         if (
             task.quota_mode == "task"
@@ -107,7 +119,7 @@ class SqlAlchemyDispatchRepository:
             raise RobotConfigError("TASK_CAPACITY_EXCEEDED", "Task call capacity is exhausted")
         if self.aggregate.calls.count_authorized_since(
             now - datetime.timedelta(seconds=60)
-        ) >= global_calls_per_minute:
+        ) >= scheduler_state.calls_per_minute:
             raise RobotConfigError("GLOBAL_RATE_LIMITED", "Global dial rate limit is active")
         if scheduler_state.next_dial_at and scheduler_state.next_dial_at > now:
             raise RobotConfigError("GLOBAL_RATE_LIMITED", "Global dial rate limit is active")
@@ -150,8 +162,9 @@ class SqlAlchemyDispatchRepository:
             (OutboundTaskModel.status == TaskStatus.RUNNING.value,),
         )
         scheduler_state.next_dial_at = now + datetime.timedelta(
-            seconds=60 / global_calls_per_minute
+            seconds=60 / scheduler_state.calls_per_minute
         )
+        scheduler_states.save(scheduler_state)
         if app.calls_per_minute is not None:
             app.next_dial_at = now + datetime.timedelta(
                 seconds=60 / app.calls_per_minute

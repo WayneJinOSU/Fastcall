@@ -309,7 +309,18 @@ class SchedulerStateModel(Base):
     __tablename__ = "scheduler_state"
     __table_args__ = (
         CheckConstraint("id = 1", name="ck_scheduler_state_singleton"),
+        CheckConstraint(
+            "(max_concurrent_calls IS NULL AND calls_per_minute IS NULL AND quota_version = 0) "
+            "OR (max_concurrent_calls IS NOT NULL AND calls_per_minute IS NOT NULL "
+            "AND max_concurrent_calls BETWEEN 1 AND 10000 "
+            "AND calls_per_minute BETWEEN 1 AND 10000 AND quota_version >= 1)",
+            name="ck_scheduler_state_quota",
+        ),
     )
 
     id = Column(Integer(), primary_key=True, autoincrement=False)
     next_dial_at = Column(DateTime(6), nullable=True)
+    max_concurrent_calls = Column(Integer(), nullable=True)
+    calls_per_minute = Column(Integer(), nullable=True)
+    quota_version = Column(BigInteger(), nullable=False, default=0)
+    updated_at = Column(DateTime(6), nullable=True)

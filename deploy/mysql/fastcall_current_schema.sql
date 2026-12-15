@@ -537,12 +537,28 @@ CREATE TABLE IF NOT EXISTS `sip_trunk_health` (
 
 CREATE TABLE IF NOT EXISTS `scheduler_state` (
   `id` int NOT NULL,
-  `next_dial_at` datetime DEFAULT NULL,
+  `next_dial_at` datetime(6) DEFAULT NULL,
+  `max_concurrent_calls` int DEFAULT NULL,
+  `calls_per_minute` int DEFAULT NULL,
+  `quota_version` bigint NOT NULL DEFAULT 0,
+  `updated_at` datetime(6) DEFAULT NULL,
   PRIMARY KEY (`id`),
-  CONSTRAINT `ck_scheduler_state_singleton` CHECK ((`id` = 1))
+  CONSTRAINT `ck_scheduler_state_singleton` CHECK ((`id` = 1)),
+  CONSTRAINT `ck_scheduler_state_quota` CHECK (
+    (`max_concurrent_calls` IS NULL AND `calls_per_minute` IS NULL AND `quota_version` = 0)
+    OR (
+      `max_concurrent_calls` IS NOT NULL
+      AND `calls_per_minute` IS NOT NULL
+      AND `max_concurrent_calls` BETWEEN 1 AND 10000
+      AND `calls_per_minute` BETWEEN 1 AND 10000
+      AND `quota_version` >= 1
+    )
+  )
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
-INSERT INTO `scheduler_state` (`id`, `next_dial_at`) VALUES (1, NULL)
+INSERT INTO `scheduler_state`
+  (`id`, `next_dial_at`, `max_concurrent_calls`, `calls_per_minute`, `quota_version`, `updated_at`)
+VALUES (1, NULL, NULL, NULL, 0, NULL)
 ON DUPLICATE KEY UPDATE `id` = `id`;
 
 CREATE TABLE IF NOT EXISTS `outbound_call_analysis` (

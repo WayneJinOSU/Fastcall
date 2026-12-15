@@ -12,11 +12,12 @@ from sqlalchemy import create_engine, select, text
 from sqlalchemy.exc import DatabaseError, IntegrityError
 from sqlalchemy.orm import sessionmaker
 
+from fastcall.application.global_dial_quota import GlobalDialQuotaUseCase
 from fastcall.application.publication import PublicationUseCase
 from fastcall.application.robot_apps import RobotAppsUseCase
 from fastcall.application.validation import ValidateConfigUseCase
 from fastcall.capabilities.loader import load_catalog
-from fastcall_core.application.dto import new_id
+from fastcall_core.application.dto import MIN_STORED_DATETIME, new_id
 from fastcall_core.application.outbound_ports import CallEventRecord
 from fastcall_core.domain.errors import RobotConfigError
 from fastcall_core.domain.tenancy import TenantScope
@@ -63,6 +64,7 @@ class MySQLIntegrationTests(unittest.TestCase):
         self._drop_schema()
         self._initialize_schema()
         self.uow = SqlAlchemyUnitOfWork(self.sessions())
+        GlobalDialQuotaUseCase(self.uow).initialize(50, 600)
         self.validator = ValidateConfigUseCase(load_catalog())
         self.apps = RobotAppsUseCase(self.uow)
         self.app = self.apps.create(
@@ -785,6 +787,7 @@ class MySQLIntegrationTests(unittest.TestCase):
                 started_at = time.monotonic()
                 time.sleep(0.1)
                 state.next_dial_at = NOW
+                uow.scheduler_state.save(state)
                 ended_at = time.monotonic()
                 uow.commit()
                 intervals[index] = (started_at, ended_at)
@@ -795,6 +798,179 @@ class MySQLIntegrationTests(unittest.TestCase):
             list(executor.map(worker, range(2)))
         first, second = sorted(intervals)
         self.assertLessEqual(first[1], second[0])
+
+    def test_scheduler_keyset_scans_null_rows_beyond_page_size(self):
+        for index in range(205):
+            task = task_record(f"page_task_{index:03}", f"page_customer_{index:03}")
+            task.robot_app_id = self.app["app_id"]
+            task.robot_version_id = None
+            task.config_hash = None
+            self.uow.tasks.add(task)
+            contact = contact_record(
+                f"page_contact_{index:03}", task.id, f"{index:064x}"
+            )
+            contact.customer_contact_id = f"page-contact-{index:03}"
+            contact.import_seq = index + 1
+            contact.next_call_at = None
+            self.uow.contacts.add(contact)
+        for index in range(1, 205):
+            contact = contact_record(
+                f"page_extra_contact_{index:03}", "page_task_000", f"{index:064x}"
+            )
+            contact.customer_contact_id = f"page-extra-contact-{index:03}"
+            contact.import_seq = index + 1
+            contact.next_call_at = None
+            self.uow.contacts.add(contact)
+        self.uow.commit()
+
+        tasks = []
+        after = None
+        while True:
+            page = self.uow.scheduling.list_running_tasks(after=after)
+            tasks.extend(page)
+            if len(page) < 200:
+                break
+            last = page[-1]
+            after = (
+                last.last_dispatched_at or MIN_STORED_DATETIME,
+                last.created_at,
+                last.id,
+            )
+        self.assertEqual(len({task.id for task in tasks}), 205)
+
+        contacts = []
+        after = None
+        while True:
+            page = self.uow.contacts.list_due("page_task_000", NOW, after=after)
+            contacts.extend(page)
+            if len(page) < 200:
+                break
+            last = page[-1]
+            after = (
+                last.next_call_at or MIN_STORED_DATETIME,
+                last.import_seq,
+                last.id,
+            )
+        self.assertEqual(len({contact.id for contact in contacts}), 205)
+        self.assertEqual(contacts[0].import_seq, 1)
+        self.assertEqual(contacts[-1].import_seq, 205)
+
+    def test_global_quota_check_rejects_null_values_with_initialized_version(self):
+        for max_concurrent, calls_per_minute in ((None, None), (None, 60), (50, None)):
+            with self.subTest(max_concurrent=max_concurrent, calls_per_minute=calls_per_minute):
+                with self.assertRaises(DatabaseError):
+                    with self.engine.begin() as connection:
+                        connection.execute(
+                            text("""
+                                UPDATE scheduler_state
+                                SET max_concurrent_calls = :max_concurrent,
+                                    calls_per_minute = :calls_per_minute,
+                                    quota_version = 1
+                                WHERE id = 1
+                            """),
+                            {
+                                "max_concurrent": max_concurrent,
+                                "calls_per_minute": calls_per_minute,
+                            },
+                        )
+                self.uow.session.rollback()
+
+    def test_global_quota_upgrade_preserves_uninitialized_environment_handoff(self):
+        with self.engine.begin() as connection:
+            connection.execute(text("""
+                ALTER TABLE scheduler_state
+                DROP CHECK ck_scheduler_state_quota,
+                DROP COLUMN max_concurrent_calls,
+                DROP COLUMN calls_per_minute,
+                DROP COLUMN quota_version,
+                DROP COLUMN updated_at,
+                MODIFY COLUMN next_dial_at datetime DEFAULT NULL
+            """))
+        self._execute_sql_file("deploy/mysql/fastcall_global_quota_upgrade.sql")
+        state = self.uow.scheduler_state.initialize()
+        self.assertEqual(state.quota_version, 0)
+        self.assertIsNone(state.max_concurrent_calls)
+        self.uow.rollback()
+        from fastcall.infrastructure.database import Database
+        Database(self.engine, self.sessions).verify()
+
+    def test_global_quota_updates_apply_to_concurrent_reservations(self):
+        from fastcall.application.trunk_admin import TrunkAdminUseCase
+        from fastcall_core.domain.tenancy import TenantScope
+        from fastcall.infrastructure.tenant_orm import TenantModel
+
+        scope = TenantScope("org_default", "tenant_default")
+        self.uow.tenants.add_tenant(TenantModel(
+            id="tenant_default", organization_id="org_default", code="default",
+            name="Default", status="active", created_at=NOW, updated_at=NOW,
+        ))
+        report = self.apps.validate(self.app["app_id"], 1, self.validator)
+        published = PublicationUseCase(self.uow, self.validator).publish(
+            self.app["app_id"], 1, report["config_hash"], "integration"
+        )
+        task = task_record("global_quota_task", "global_quota_customer")
+        task.robot_app_id = self.app["app_id"]
+        task.robot_version_id = published["robot_app_version_id"]
+        task.config_hash = published["config_hash"]
+        self.uow.tasks.add(task)
+        for index in (1, 2):
+            contact = contact_record(
+                f"global_contact_{index}", "global_quota_task", chr(ord("a") + index) * 64
+            )
+            contact.customer_contact_id = f"global-customer-{index}"
+            contact.import_seq = index
+            self.uow.contacts.add(contact)
+        trunk = TrunkAdminUseCase(self.uow, scope).create_trunk({
+            "code": "global-quota-route", "display_name": "Global quota route", "provider": "test",
+            "destination_prefix": "1", "max_concurrent_calls": 10, "calls_per_minute": 600,
+            "host": "sip.example.com", "register": False,
+        }, "integration")
+        TrunkAdminUseCase(self.uow, scope).create_grant(
+            trunk["trunk_id"], "tenant_default",
+            {"max_concurrent_calls": 10, "calls_per_minute": 600}, "integration",
+        )
+        health = self.uow.session.get(
+            SipTrunkHealthModel, ("cell-default", trunk["trunk_id"])
+        )
+        health.inventory_present = True
+        health.health_state = "healthy"
+        health.registration_state = "reged"
+        health.observed_at = NOW
+        health.apply_state = "applied"
+        health.applied_config_revision = 1
+        health.health_observed_config_revision = 1
+        self.uow.commit()
+        TrunkAdminUseCase(self.uow, scope, clock=lambda: NOW).update_trunk(
+            trunk["trunk_id"], {"admin_status": "enabled"}, 1, "integration"
+        )
+        GlobalDialQuotaUseCase(self.uow).update(1, 600, 1, "integration")
+
+        def reserve(index):
+            uow = SqlAlchemyUnitOfWork(self.sessions())
+            try:
+                reservation = uow.scheduling.reserve_dialable(
+                    f"global_contact_{index}", f"global_call_{index}", f"global_origin_{index}",
+                    NOW, NOW, [("a" * 64, "v1")],
+                    auto_route=True, phone="+12025550101",
+                )
+                if reservation.call is not None:
+                    uow.commit()
+                return reservation
+            finally:
+                uow.close()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(reserve, (1, 2)))
+        self.assertEqual(sum(result.call is not None for result in results), 1)
+
+        GlobalDialQuotaUseCase(self.uow).update(2, 600, 2, "integration")
+        remaining = 2 if results[0].call is not None else 1
+        reservation = reserve(remaining)
+        self.assertIsNotNone(reservation.call)
+        self.uow.session.rollback()
+        self.assertEqual(
+            self.uow.contacts.get(f"global_contact_{remaining}").status, "calling"
+        )
 
     def test_concurrent_routed_reservations_respect_trunk_capacity(self):
         from fastcall.application.trunk_admin import TrunkAdminUseCase
@@ -857,7 +1033,7 @@ class MySQLIntegrationTests(unittest.TestCase):
             try:
                 reservation = uow.scheduling.reserve_dialable(
                     f"route_contact_{index}", f"route_call_{index}", f"route_origin_{index}",
-                    NOW, NOW, [("a" * 64, "v1")], 10, 60, auto_route=True, phone="+12025550101",
+                    NOW, NOW, [("a" * 64, "v1")], auto_route=True, phone="+12025550101",
                 )
                 if reservation.call is not None:
                     uow.commit()
@@ -930,7 +1106,7 @@ class MySQLIntegrationTests(unittest.TestCase):
             try:
                 reservation = uow.scheduling.reserve_dialable(
                     f"cell_contact_{index}", f"cell_call_{index}", f"cell_origin_{index}",
-                    NOW, NOW, [("a" * 64, "v1")], 10, 60,
+                    NOW, NOW, [("a" * 64, "v1")],
                     auto_route=True, phone="+12025550101",
                 )
                 if reservation.call is not None:
@@ -1051,7 +1227,7 @@ class MySQLIntegrationTests(unittest.TestCase):
             try:
                 reservation = uow.scheduling.reserve_dialable(
                     f"app_contact_{index}", f"app_call_{index}", f"app_origin_{index}",
-                    NOW, NOW, [("a" * 64, "v1")], 10, 600,
+                    NOW, NOW, [("a" * 64, "v1")],
                     auto_route=True, phone="+12025550101",
                 )
                 if reservation.call is not None:

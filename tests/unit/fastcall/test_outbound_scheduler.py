@@ -7,6 +7,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.exc import OperationalError
 
+from fastcall.application.global_dial_quota import GlobalDialQuotaUseCase
 from fastcall.application.scheduler import DialScheduler
 from fastcall_core.application.reservations import ReleaseUnauthorizedReservationUseCase
 from fastcall_core.domain.calling_windows import (
@@ -18,6 +19,8 @@ from fastcall_core.domain.calling_windows import (
 from fastcall_core.infrastructure.orm import Base, RobotAppModel, RobotAppVersionModel
 from fastcall_core.infrastructure.outbound_orm import (
     WebhookEndpointModel,
+    SchedulerStateModel,
+    CallBlacklistModel,
     CallEventModel,
     OutboundCallModel,
     OutboundTaskModel,
@@ -883,7 +886,13 @@ class SchedulerTests(unittest.TestCase):
     def test_rolling_window_rejects_sixty_first_call_then_allows_after_window(self):
         self._make_talking_call(NOW - datetime.timedelta(seconds=1))
         scheduler = self._scheduler(FakeDispatcher())
-        scheduler.global_calls_per_minute = 1
+        self.uow.scheduler_state.initialize()
+        state = self.uow.session.get(SchedulerStateModel, 1)
+        state.max_concurrent_calls = 2
+        state.calls_per_minute = 1
+        state.quota_version = 1
+        state.updated_at = NOW
+        self.uow.commit()
         self.assertEqual(asyncio.run(scheduler.scan_once()), [])
         talking = self.uow.session.get(OutboundCallModel, "call_1")
         talking.dial_requested_at = NOW - datetime.timedelta(seconds=61)
@@ -975,6 +984,129 @@ class SchedulerTests(unittest.TestCase):
             self.assertEqual(self.uow.session.query(CallEventModel).count(), 0)
 
         asyncio.run(scenario())
+
+    def test_permanent_blacklist_fails_contact_and_long_loop_advances(self):
+        second = contact_record("contact_2", "task_1", "b" * 64)
+        second.customer_contact_id = "customer_2"
+        second.import_seq = 2
+        second.phone_ciphertext = self.codec.encrypt("+15550000002")
+        second.variables_ciphertext = self.codec.encrypt("{}")
+        self.uow.contacts.add(second)
+        self.uow.session.add(CallBlacklistModel(
+            id="block-permanent", phone_ciphertext=b"secret", encryption_key_version="v1",
+            phone_hmac=self.hmac.sign("+15550000001"), hmac_key_version="v1",
+            source="test", reason=None, effective_at=NOW, expires_at=None,
+            created_by="test", created_at=NOW,
+        ))
+        self.uow.commit()
+
+        call_id = asyncio.run(self._scheduler(FakeDispatcher()).dial_once())
+        self.assertIsNotNone(call_id)
+        self.assertEqual(self.uow.calls.get(call_id).contact_id, "contact_2")
+        contact = self.uow.contacts.get("contact_1")
+        self.assertEqual(contact.status, "failed")
+        self.assertEqual(contact.final_result_code, "CALL_BLACKLISTED")
+        self.assertEqual(contact.retry_count, 0)
+
+    def test_temporary_blacklist_defers_without_call_or_business_retry(self):
+        expires_at = NOW + datetime.timedelta(seconds=1)
+        self.uow.session.add(CallBlacklistModel(
+            id="block-temporary", phone_ciphertext=b"secret", encryption_key_version="v1",
+            phone_hmac=self.hmac.sign("+15550000001"), hmac_key_version="v1",
+            source="test", reason=None, effective_at=NOW, expires_at=expires_at,
+            created_by="test", created_at=NOW,
+        ))
+        self.uow.commit()
+        scheduler = self._scheduler(FakeDispatcher())
+
+        self.assertIsNone(asyncio.run(scheduler.dial_once()))
+        contact = self.uow.contacts.get("contact_1")
+        self.assertEqual(contact.status, "pending")
+        self.assertEqual(contact.next_call_at, expires_at)
+        self.assertEqual(contact.retry_count, 0)
+        self.assertEqual(self.uow.session.query(OutboundCallModel).count(), 0)
+
+        scheduler.clock = lambda: expires_at + datetime.timedelta(seconds=1)
+        self.assertIsNotNone(asyncio.run(scheduler.dial_once()))
+
+    def test_long_running_dial_loop_reserves_one_call_and_rotates_tasks(self):
+        self.uow.tasks.add(task_record("task_2", "customer_task_2"))
+        second = contact_record("contact_2", "task_2", "b" * 64)
+        second.customer_contact_id = "customer_2"
+        second.import_seq = 1
+        second.phone_ciphertext = self.codec.encrypt("+15550000002")
+        second.variables_ciphertext = self.codec.encrypt("{}")
+        self.uow.contacts.add(second)
+        self.uow.commit()
+        scheduler = self._scheduler(FakeDispatcher(), global_max=10)
+
+        async def scenario():
+            first = await scheduler.dial_once()
+            second = await scheduler.dial_once()
+            self.assertIsNotNone(first)
+            self.assertIsNotNone(second)
+            return first, second
+
+        first, second = asyncio.run(scenario())
+        self.assertNotEqual(
+            self.uow.calls.get(first).task_id,
+            self.uow.calls.get(second).task_id,
+        )
+
+    def test_slow_adapter_does_not_block_maintenance_loop(self):
+        dispatcher = FakeDispatcher()
+        scheduler = self._scheduler(dispatcher, global_max=10)
+        scheduler.scan_interval_sec = 0.01
+        dispatch_started = asyncio.Event()
+        release_dispatch = asyncio.Event()
+        maintenance_twice = asyncio.Event()
+        maintenance_count = 0
+
+        async def dispatch(call_id):
+            dispatcher.calls.append(call_id)
+            dispatch_started.set()
+            await release_dispatch.wait()
+            return {"dispatch": "started"}
+
+        async def maintain():
+            nonlocal maintenance_count
+            maintenance_count += 1
+            if maintenance_count >= 2:
+                maintenance_twice.set()
+
+        scheduler.dispatcher.dispatch = dispatch
+        scheduler.maintain_once = maintain
+
+        async def scenario():
+            stop = asyncio.Event()
+            running = asyncio.create_task(scheduler.run(stop))
+            await asyncio.wait_for(dispatch_started.wait(), timeout=1)
+            await asyncio.wait_for(maintenance_twice.wait(), timeout=1)
+            stop.set()
+            release_dispatch.set()
+            await asyncio.wait_for(running, timeout=1)
+            self.assertGreaterEqual(maintenance_count, 2)
+
+        asyncio.run(scenario())
+
+    def test_global_capacity_update_applies_without_restarting_scheduler(self):
+        second_contact = contact_record("contact_2", "task_1", "b" * 64)
+        second_contact.customer_contact_id = "customer_2"
+        second_contact.import_seq = 2
+        second_contact.phone_ciphertext = self.codec.encrypt("+15550000002")
+        second_contact.variables_ciphertext = self.codec.encrypt("{}")
+        self.uow.contacts.add(second_contact)
+        self.uow.commit()
+        scheduler = self._scheduler(FakeDispatcher(), global_max=1)
+        first = asyncio.run(scheduler.scan_once())
+        self.assertEqual(len(first), 1)
+        self.assertEqual(asyncio.run(scheduler.scan_once()), [])
+
+        quota = GlobalDialQuotaUseCase(self.uow, clock=lambda: NOW)
+        quota.update(2, 60, 1, "test")
+        second = asyncio.run(scheduler.scan_once())
+        self.assertEqual(len(second), 1)
+        self.assertEqual(self.uow.session.query(OutboundCallModel).count(), 2)
 
 
 if __name__ == "__main__":

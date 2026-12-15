@@ -26,7 +26,9 @@ from fastcall_core.infrastructure.orm import Base, RobotAppModel, RobotAppVersio
 from fastcall_core.infrastructure.routing_orm import (
     AdapterCellModel, SipTrunkHealthModel, SipTrunkModel, TenantTrunkGrantModel,
 )
-from fastcall_core.infrastructure.outbound_orm import CallEventModel, OutboundCallModel, OutboundTaskModel
+from fastcall_core.infrastructure.outbound_orm import (
+    CallEventModel, OutboundCallModel, OutboundTaskModel, SchedulerStateModel,
+)
 from fastcall_core.infrastructure.outbound_orm import WebhookEndpointModel
 from fastcall_core.infrastructure.tenant_orm import TenantModel
 from fastcall_core.infrastructure.crypto import PhoneHmac, SecretCodec
@@ -77,6 +79,10 @@ class DispatchTests(unittest.TestCase):
         self.uow.session.add(TenantModel(
             id="tenant_default", organization_id="org_default", code="default",
             name="Default", status="active", created_at=NOW, updated_at=NOW,
+        ))
+        self.uow.session.add(SchedulerStateModel(
+            id=1, max_concurrent_calls=50, calls_per_minute=60,
+            quota_version=1, updated_at=NOW,
         ))
         self._create_robot()
         task = task_record()
@@ -387,6 +393,38 @@ class DispatchTests(unittest.TestCase):
         self.assertIsNone(self.uow.calls.get("call_1").dial_requested_at)
         self.assertEqual(self.uow.contacts.get("contact_1").retry_count, 0)
 
+    def test_dispatch_uses_current_database_global_quota(self):
+        state = self.uow.session.get(SchedulerStateModel, 1)
+        state.max_concurrent_calls = 7
+        state.calls_per_minute = 120
+        self.uow.commit()
+
+        async def scenario():
+            service = self._service(FakeGateway())
+            result = await service.dispatch("call_1")
+            self.assertEqual(result["dispatch"], "started")
+
+        asyncio.run(scenario())
+        self.uow.session.refresh(state)
+        self.assertEqual(state.next_dial_at, NOW + datetime.timedelta(seconds=0.5))
+
+    def test_uninitialized_global_quota_fails_closed(self):
+        state = self.uow.session.get(SchedulerStateModel, 1)
+        state.max_concurrent_calls = None
+        state.calls_per_minute = None
+        state.quota_version = 0
+        self.uow.commit()
+
+        async def scenario():
+            gateway = FakeGateway()
+            with self.assertRaises(RobotConfigError) as caught:
+                await self._service(gateway).dispatch("call_1")
+            self.assertEqual(caught.exception.code, "GLOBAL_QUOTA_UNINITIALIZED")
+            self.assertEqual(gateway.originate_calls, [])
+
+        asyncio.run(scenario())
+        self.assertEqual(self.uow.contacts.get("contact_1").status, "pending")
+
     def test_dispatch_rejects_recent_authorized_call_at_global_rate_limit(self):
         existing = self.uow.session.get(OutboundCallModel, "call_1")
         values = {column.name: getattr(existing, column.name) for column in OutboundCallModel.__table__.columns}
@@ -396,7 +434,8 @@ class DispatchTests(unittest.TestCase):
 
         async def scenario():
             service = self._service(FakeGateway())
-            service.global_calls_per_minute = 1
+            self.uow.session.get(SchedulerStateModel, 1).calls_per_minute = 1
+            self.uow.commit()
             with self.assertRaisesRegex(RobotConfigError, "Global dial rate limit is active"):
                 await service.dispatch("call_1")
 
@@ -970,6 +1009,30 @@ class DispatchTests(unittest.TestCase):
             self.assertEqual(self.uow.calls.get("call_1").status, "dialing")
 
         asyncio.run(scenario())
+
+    def test_temporary_blacklist_final_gate_releases_without_terminal_failure(self):
+        from fastcall_core.infrastructure.outbound_orm import CallBlacklistModel
+        self.uow.session.add(CallBlacklistModel(
+            id="block-temporary", phone_ciphertext=b"secret", encryption_key_version="v1",
+            phone_hmac=self.hmac.sign("+15550000001"), hmac_key_version="v1",
+            source="test", reason=None, effective_at=NOW,
+            expires_at=NOW + datetime.timedelta(seconds=60),
+            created_by="test", created_at=NOW,
+        ))
+        self.uow.commit()
+
+        async def scenario():
+            gateway = FakeGateway()
+            with self.assertRaises(RobotConfigError) as caught:
+                await self._service(gateway).dispatch("call_1")
+            self.assertEqual(caught.exception.code, "CALL_BLACKLISTED_TEMPORARY")
+            self.assertEqual(gateway.originate_calls, [])
+
+        asyncio.run(scenario())
+        contact = self.uow.contacts.get("contact_1")
+        self.assertEqual(contact.status, "pending")
+        self.assertEqual(contact.result_revision, 0)
+        self.assertEqual(contact.retry_count, 0)
 
     def test_blacklist_final_gate_blocks_originate(self):
         from fastcall_core.infrastructure.outbound_orm import CallBlacklistModel

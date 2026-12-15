@@ -5,6 +5,21 @@ from typing import Protocol
 from fastcall_core.domain.tenancy import DEFAULT_ORGANIZATION_ID, DEFAULT_TENANT_ID
 
 
+@dataclass(frozen=True)
+class CallBlacklistBlock:
+    expires_at: datetime.datetime | None
+
+
+@dataclass
+class SchedulerStateRecord:
+    id: int
+    next_dial_at: datetime.datetime | None
+    max_concurrent_calls: int | None
+    calls_per_minute: int | None
+    quota_version: int
+    updated_at: datetime.datetime | None
+
+
 @dataclass
 class OutboundTaskRecord:
     id: str
@@ -214,12 +229,17 @@ class WebhookDeliveryRepository(Protocol):
 
 
 class CallBlacklistRepository(Protocol):
-    def is_blocked(self, hmac_versions, now) -> bool: ...
+    def is_blocked(self, hmac_versions, now, organization_id=None, tenant_id=None) -> bool: ...
+    def get_active_block(
+        self, hmac_versions, now, organization_id=None, tenant_id=None
+    ) -> CallBlacklistBlock | None: ...
 
 
 class SchedulerStateRepository(Protocol):
-    def get_for_update(self): ...
-    def initialize(self): ...
+    def get(self) -> SchedulerStateRecord | None: ...
+    def get_for_update(self) -> SchedulerStateRecord | None: ...
+    def initialize(self) -> SchedulerStateRecord: ...
+    def save(self, record: SchedulerStateRecord) -> None: ...
 
 
 class OutboundUnitOfWork(Protocol):

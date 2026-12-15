@@ -190,7 +190,7 @@ Fast-Call/Adapter 组合根注入实际配置读取函数。终态和 review 用
 | `call_blacklist` | 加密号码与 HMAC 版本、来源、有效期；首次/重试和最终栅栏均检查 |
 | `webhook_endpoint`、`webhook_credential` | Tenant 回调地址（软删除）与加密签名密钥；端点模型在 core，密钥模型在控制面 |
 | `webhook_delivery` | 事务性 Outbox、`endpoint_id` 维度幂等、地址/payload 快照、分析等待状态机与冻结 body、租约和重试状态 |
-| `scheduler_state` | 单行全局 `next_dial_at`，不作为 Scheduler 所有权或 fencing |
+| `scheduler_state` | 单行全局 `next_dial_at`、动态并发/CPM、额度版本和更新时间；行锁串行化预留、授权和额度修改，不作为 Scheduler 所有权或 fencing |
 | `outbound_call_analysis` | 独立业务分析（含 analysis_id/version/claim_generation 幂等字段），不改变电话技术结果或触发重试 |
 
 号码使用 E.164 和带版本认证加密，去重/禁呼使用 keyed HMAC。新记录使用 active HMAC key 签名，查询可遍历所有接受中的版本。仓库目前只提供多版本签名与查询能力，不提供自动 HMAC 重建、无旧命中校验或旧 key 删除流程。

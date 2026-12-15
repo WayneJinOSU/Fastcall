@@ -4,9 +4,11 @@ from sqlalchemy import func, or_, select, text, tuple_, update
 from sqlalchemy.exc import IntegrityError
 
 from fastcall_core.application.outbound_ports import (
+    CallBlacklistBlock,
     CallEventRecord,
     OutboundCallRecord,
     OutboundTaskRecord,
+    SchedulerStateRecord,
     TaskContactRecord,
     WebhookDeliveryRecord,
 )
@@ -469,13 +471,13 @@ class SqlAlchemyCallBlacklistRepository:
     def __init__(self, session):
         self.session = session
 
-    def is_blocked(self, hmac_versions, now, organization_id=None, tenant_id=None):
+    def get_active_block(self, hmac_versions, now, organization_id=None, tenant_id=None):
         hmac_versions = list(hmac_versions)
         if not hmac_versions:
             raise RobotConfigError(
                 "HMAC_KEYS_UNAVAILABLE", "At least one accepted HMAC key version is required"
             )
-        statement = select(CallBlacklistModel.id).where(
+        statement = select(CallBlacklistModel).where(
             tuple_(CallBlacklistModel.phone_hmac, CallBlacklistModel.hmac_key_version).in_(
                 hmac_versions
             ),
@@ -493,31 +495,63 @@ class SqlAlchemyCallBlacklistRepository:
                     CallBlacklistModel.tenant_id == tenant_id,
                 ),
             )
-        return self.session.execute(statement.limit(1)).scalar_one_or_none() is not None
+        model = self.session.execute(
+            statement.order_by(
+                CallBlacklistModel.expires_at.is_not(None),
+                CallBlacklistModel.expires_at,
+                CallBlacklistModel.id,
+            ).limit(1)
+        ).scalar_one_or_none()
+        return CallBlacklistBlock(expires_at=model.expires_at) if model else None
+
+    def is_blocked(self, hmac_versions, now, organization_id=None, tenant_id=None):
+        return self.get_active_block(
+            hmac_versions, now, organization_id, tenant_id
+        ) is not None
 
 
 class SqlAlchemySchedulerStateRepository:
     def __init__(self, session):
         self.session = session
 
+    def get(self):
+        model = self.session.get(SchedulerStateModel, 1)
+        return _to_record(SchedulerStateRecord, model)
+
     def get_for_update(self):
-        return self.session.execute(
+        model = self.session.execute(
             select(SchedulerStateModel)
             .where(SchedulerStateModel.id == 1)
             .execution_options(populate_existing=True)
             .with_for_update()
         ).scalar_one_or_none()
+        return _to_record(SchedulerStateRecord, model)
 
     def initialize(self):
         state = self.session.get(SchedulerStateModel, 1)
         if state is None:
             if self.session.get_bind().dialect.name == "mysql":
                 self.session.execute(text(
-                    "INSERT IGNORE INTO scheduler_state (id, next_dial_at) VALUES (1, NULL)"
+                    "INSERT IGNORE INTO scheduler_state "
+                    "(id, next_dial_at, max_concurrent_calls, calls_per_minute, quota_version, updated_at) "
+                    "VALUES (1, NULL, NULL, NULL, 0, NULL)"
                 ))
             else:
-                state = SchedulerStateModel(id=1, next_dial_at=None)
+                state = SchedulerStateModel(
+                    id=1, next_dial_at=None, max_concurrent_calls=None,
+                    calls_per_minute=None, quota_version=0, updated_at=None,
+                )
                 self.session.add(state)
                 self.session.flush()
-            state = self.get_for_update()
         return self.get_for_update()
+
+    def save(self, record):
+        model = self.session.get(SchedulerStateModel, record.id)
+        if model is None:
+            raise RobotConfigError("SCHEDULER_STATE_NOT_FOUND", "Scheduler state is missing")
+        for field in (
+            "next_dial_at", "max_concurrent_calls", "calls_per_minute",
+            "quota_version", "updated_at",
+        ):
+            setattr(model, field, getattr(record, field))
+        self.session.flush()

@@ -89,7 +89,7 @@ Task 额度模式为 `task/app`：存量任务及显式提交 `max_concurrent_ca
 
 ### Admin 与 review 代理
 
-- Admin 查询和 delivery reset 由控制面 Service/DAO 处理。Tenant 启用后，delivery reset 必须经过 Session 或 Tenant-bound credential 的 scope 校验；旧部署级 Admin Token 仅兼容 default Tenant，内部 Admin review 的跨 Tenant 能力不自动延伸到 reset。
+- Admin 查询和 delivery reset 由控制面 Service/DAO 处理。Tenant 启用后，delivery reset 必须经过 Session 或 Tenant-bound credential 的 scope 校验；旧部署级 Admin Token 仅兼容 default Tenant，内部 Admin review 的跨 Tenant 能力不自动延伸到 reset。部署级 `GET/PUT /adminapi/v1/dial-quota` 使用 Admin Token + `X-Actor-Id` 读取和修改全局拨号额度，不开放给组织 owner 或 Tenant admin。
 - 每个 Tenant 最多一个 active 主 Token（`kind=tenant`），同时覆盖 Robot management 与外呼 OpenAPI。哈希用于认证，SecretCodec 密文用于 owner/admin 随时复制；创建、轮换、复制响应均 `Cache-Control: no-store`，轮换先撤销旧值再写新值，管理动作写审计。环境 Token 不再自动入库或绕过主 Token。`scripts/sip_quickstart.py` 与 `scripts/sip_trunk_acceptance.py` 优先使用进程显式 Token；未显式设置时通过运行中的 FastCall 容器或 K3s API Pod 读取 `tenant_default` 当前主 Token，环境文件只作后备，因此轮换后无需再同步旧环境 Token。非默认 Tenant 必须显式提供其主 Token。Webhook 签名密钥按 Tenant 加密保存（SecretCodec + AAD=`tenant:{tenant_id}:webhook-secret`），owner/admin 在 Console 生成或轮换，明文只显示一次；旧 env secret 与 `secret_ref` 绑定模型已移除。
 - `POST /adminapi/v1/calls/{call_id}/review` 保留控制面地址，但只做认证和固定 Adapter 上游代理。
 - 代理转发 payload 和 actor，不透出上游地址，不跟随重定向，不在控制面操作 review 数据库事务。
@@ -116,6 +116,24 @@ Task 额度模式为 `task/app`：存量任务及显式提交 `max_concurrent_ca
 - **deadline（drain + grace）**：`scheduled_end_at` 到期后 `reserve_dialable` 停止新拨号、重试不再产生；在途通话自然结束后由完成扫描收尾。超过 `deadline + 600s` 宽限仍未结束时，调用 `CancelTaskUseCase` 强制终止，`reason=TASK_DEADLINE_EXCEEDED`（写入 `task.cancelled` webhook payload），deadline 取消路径只写 `call.hangup_requested` 持久化队列，不直接调用 Adapter；同轮后续正常派发仍按既有 HTTP 流程执行。running 与 paused 任务均纳入到期检查。
 - **在途看门狗（两阶段）**：`list_stale_active_calls` 按阶段计时——dialing/ringing 用 `dialing_at/ringing_at`（默认 300s）、answered 用 `answered_at`（600s）、talking 用 `conversation_started_at`（3600s），不统一使用 `created_at`，避免误杀正常通话。超时先写**版本化**挂断事件 `call.hangup_requested:watchdog:{call_id}:{state_version}`（带 `observed_status` 与 `expected_state_version`)。超过 `timeout + 120s` 后仍只能等待 Adapter 确认通道终止，不得仅凭事件存在强制 `failed/WATCHDOG_TIMEOUT`；通道仍存活或状态未知时保持 Contact 活动关系和容量并持续告警。每批最多 50 条；`checking` 归 Adapter 独占，`unknown` 不自动关闭。
 - **挂断状态栅栏**：Adapter 的 `ReconcileHangupsUseCase` 对看门狗指令先 `get_for_update` 持 Call 行锁，再核对 `observed_status/expected_state_version`；状态已推进（如 ringing 恢复 talking）则标记 `stale` 并丢弃，不执行 `kill_channel`。行锁覆盖状态检查到实际挂断的竞态窗口。deadline/人工取消不携带该栅栏。
+
+### 5.1.2 Contact 持久队列与全局动态额度
+
+本次改造不引入 Kafka、Redis、RabbitMQ 或新的部署组件。`task_contact` 继续作为持久化等待队列，`outbound_call` 只表示一次实际拨号准备或尝试；MySQL 是 Task、Contact、Call、额度和恢复状态的唯一事实源。
+
+**调度职责**：生产仍运行单 Scheduler，但进程内分为维护循环和拨号循环。维护循环负责过期预留恢复、到点 Task/重试提升、Task 完成、deadline 和看门狗，不执行 Adapter 网络调用；长期拨号循环每次最多预留并 dispatch 一个 Call，慢 Adapter 请求不阻塞维护工作。`DialScheduler.scan_once` 保留原有兼容语义：执行一次维护后继续扫描当前批次，直至没有可拨工作、完成一轮或遇到全局背压，因此不承诺最多返回一个 Call。长期 `run()` 分别监护两个循环，任一循环异常退出时整个 Scheduler 退出并交由部署重启。
+
+**单次原子预留**：长期拨号循环按 `last_dispatched_at/created_at/id` 轮转 Task，Task 内按 `next_call_at/import_seq/id` 选择 Contact。每次最多创建一个 `reserved` Call；遇到全局容量或全局速率背压时结束本轮，不再逐 Task 重复失败。Task 扫描使用显式处理 NULL 的稳定 keyset 分页，避免前 200 个长期不可拨 Task 挡住后续 Task。局部线路失败或预留后拒绝时，本轮携带游标继续考察后续 Task/Contact；该公平性是单进程内的 best-effort，不新增持久游标，也不承诺严格全局 FIFO。`pending`、到点提升的 `waiting_retry` 和 `pending_failover` 均保留现有语义。永久禁呼（`expires_at IS NULL`）和解密失败的 Contact 复用 `FailContactUseCase` 进入终态并产生既有结果事件；有到期时间的禁呼保持等待，将 `next_call_at` 推迟到最早到期时间；容量、窗口、线路健康等暂时问题继续等待且不占业务重试次数。未授权 failover 子 Call 继续遵循 core 既有契约：取消预留、回普通 `pending`，后续用新的首轮 Call 重选线路，避免违反 `failover_from_call_id` 唯一约束。
+
+**容量与节拍**：全局并发统计 `reserved/dialing/ringing/answered/talking/checking/unknown`，pending Contact 不占容量；可靠终态释放容量。Scheduler 在创建 Call 前预检，Adapter 在授权时包含当前 reserved 再复核。两级都在 `scheduler_state` 单行锁保护的事务内读取最新额度和活动 Call，避免并发超发。只有 Adapter 写入 `dial_requested_at` 后才推进全局及各级 `next_dial_at`；固定间隔不积累补发额度，滚动 60 秒 CPM 继续生效。已授权结果未知仍进入 checking/unknown，不因队列恢复重复 originate。
+
+**全局动态额度**：`scheduler_state` 扩展 `max_concurrent_calls/calls_per_minute/quota_version/updated_at`。新库和升级库允许额度列暂时为 NULL、`quota_version=0`，CHECK 只允许“两个额度均 NULL 且版本为 0”或“两个 1–10000 的整数且版本至少为 1”。Scheduler 启动时在同一行锁事务内用 `FASTCALL_GLOBAL_MAX_CONCURRENT/FASTCALL_GLOBAL_CALLS_PER_MINUTE` 初始化并置 `quota_version=1`，是环境变量初始化的唯一主体；Adapter 遇到未初始化状态返回 `GLOBAL_QUOTA_UNINITIALIZED` 并 fail closed，管理 GET 只读且无副作用。Admin 可用 `expected_quota_version=0` 显式完成首次配置。初始化后 DB 是唯一运行时额度来源，修改额度不重启 Scheduler 或 Cell。
+
+新增部署级 `GET /adminapi/v1/dial-quota` 与 `PUT /adminapi/v1/dial-quota`，均使用现有 Admin Token + `X-Actor-Id`，不开放给组织 owner 或 Tenant admin，因为该单行额度影响部署内所有 Organization。PUT 同时提交两个 1–10000 的整数及 `expected_quota_version`，响应包含当前活动 Call 数；版本冲突返回结构化 409，更新写 `scheduler.quota.update` 审计。当前没有部署级浏览器身份，因此本期不增加 Console 页面，运维通过 Admin API 在线修改。
+
+调低并发不挂断已有 Call，活动数降到新上限以下前停止新预留；已预留未授权 Call 由 Adapter 按新额度复核。CPM 变化时保留滚动窗口计数，并在配置事务内将 `next_dial_at` 保守设置为 `now + 60/new_cpm`；并发和 CPM 的后续事务均读取新值。上线功能本身按正常版本发布，功能上线后的日常额度调整无需重启。
+
+**数据库与兼容**：新增手工 `deploy/mysql/fastcall_global_quota_upgrade.sql`，并同步当前 schema、ORM 和 Scheduler/Adapter 启动结构校验。发布顺序为：执行加列 DDL → 启动新 Scheduler 初始化当前环境值（或 Admin 显式首次配置）→ 升级全部 Adapter Cell → 确认没有旧 Adapter → 开放 Admin PUT。旧 Adapter 不读取 DB 额度且会按环境变量覆盖 `next_dial_at`，不得与开放在线修改的新系统混合运行。回滚前先停用 Admin PUT，并让所有待回滚 Adapter 的环境变量等于当前 DB 额度，再逐个替换；保留新增列，不执行删列。公开 Task/OpenAPI、Contact 状态、Webhook 和 Adapter dispatch 路径不变。验收覆盖固定节拍、无 burst、容量不足零新 Call、重试/failover、永久与临时禁呼、双循环故障隔离、额度热更新、版本冲突、越权拒绝、旧环境变量初始化及真实 MySQL 并发。
 
 ### 5.2 取消
 
@@ -178,7 +196,7 @@ POST   /webhook-deliveries/{id}/reset    # 仅 failed，沿用原 event_id/paylo
 
 ## 7. 配置与数据所有权
 
-配置以 `FASTCALL_*` 为主，例外为 `DATABASE_URL`、`APP_ENV`、`COLLECTION_AGENT_WS_URL` 和 `COLLECTION_AGENT_HTTP_URL`。Adapter 地址使用 `FASTCALL_ADAPTER_INTERNAL_URL`，Agent 地址使用 `COLLECTION_AGENT_WS_URL` 和 `COLLECTION_AGENT_HTTP_URL`。`FASTCALL_TENANT_RBAC_ENABLED` 控制 Session v3 与 membership 授权；Tenant 创建支持 `disabled/test/allowlist/ga`，`ga` 必须同时启用 RBAC。Tenant code 由系统生成。拨号只按 DB 线路与租户额度选路，运行时代码不读取旧 env/inventory 网关配置；部署示例中的陈旧条目不构成能力。SIP 是当前唯一电话能力，`FASTCALL_SIP_ENABLED=false` 会拒绝启动。
+配置以 `FASTCALL_*` 为主，例外为 `DATABASE_URL`、`APP_ENV`、`COLLECTION_AGENT_WS_URL` 和 `COLLECTION_AGENT_HTTP_URL`。Adapter 地址使用 `FASTCALL_ADAPTER_INTERNAL_URL`，Agent 地址使用 `COLLECTION_AGENT_WS_URL` 和 `COLLECTION_AGENT_HTTP_URL`。`FASTCALL_TENANT_RBAC_ENABLED` 控制 Session v3 与 membership 授权；Tenant 创建支持 `disabled/test/allowlist/ga`，`ga` 必须同时启用 RBAC。Tenant code 由系统生成。拨号只按 DB 线路与租户额度选路，运行时代码不读取旧 env/inventory 网关配置；部署示例中的陈旧条目不构成能力。`FASTCALL_GLOBAL_MAX_CONCURRENT/FASTCALL_GLOBAL_CALLS_PER_MINUTE` 只用于 Scheduler 对未初始化 `scheduler_state` 的首次赋值，之后以 DB 动态额度为准。SIP 是当前唯一电话能力，`FASTCALL_SIP_ENABLED=false` 会拒绝启动。
 
 每次启动都要求 `APP_ENV=dev/test/prod`、MySQL PyMySQL URL、七种互不相同的 API/内部 token、至少 32 字符的 Console session secret，以及加密/HMAC key JSON 和 active 版本。Console actor 与密码哈希只在 `console_user` 空表首次初始化时必需，表非空后不再作为登录回退。
 

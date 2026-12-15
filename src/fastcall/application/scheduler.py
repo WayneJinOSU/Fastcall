@@ -3,8 +3,9 @@ import datetime
 import hashlib
 import json
 import logging
+from dataclasses import dataclass
 
-from fastcall_core.application.dto import new_id, utcnow
+from fastcall_core.application.dto import MIN_STORED_DATETIME, new_id, utcnow
 from fastcall_core.application.reservations import ReleaseUnauthorizedReservationUseCase
 from fastcall_core.application.lock_retry import run_with_lock_retry
 from fastcall_core.application.call_results import (
@@ -14,10 +15,18 @@ from fastcall_core.application.call_results import (
 )
 from fastcall_core.application.outbound_ports import CallEventRecord
 from fastcall_core.domain.errors import RobotConfigError
+from fastcall.application.global_dial_quota import GlobalDialQuotaUseCase
 from fastcall.application.task_control import CancelTaskUseCase
 
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _ReservationAttempt:
+    call_id: str | None
+    reason: str
+    contact_cursor: tuple | None = None
 
 
 class DialScheduler:
@@ -202,15 +211,23 @@ class DialScheduler:
             finally:
                 uow.close()
 
-    async def _reserve_contact(self, task, now):
+    async def _reserve_contact(self, task, now, after_contact=None):
         uow = self.uow_factory()
         try:
+            GlobalDialQuotaUseCase(uow, self.clock).initialize(
+                self.global_max_concurrent, self.global_calls_per_minute, commit=False
+            )
             uow.scheduling.promote_due_retries(task.id, now)
-            contacts = uow.contacts.list_due(task.id, now)
+            contacts = uow.contacts.list_due(task.id, now, after=after_contact, limit=1)
             if not contacts:
                 uow.commit()
-                return None
+                return _ReservationAttempt(None, "idle", after_contact)
             contact = contacts[0]
+            contact_cursor = (
+                contact.next_call_at or MIN_STORED_DATETIME,
+                contact.import_seq,
+                contact.id,
+            )
             try:
                 phone = self._phone(contact)
             except RobotConfigError as error:
@@ -224,7 +241,24 @@ class DialScheduler:
                     "Contact marked failed after decryption error task_id=%s contact_id=%s",
                     task.id, contact.id,
                 )
-                return None
+                return _ReservationAttempt(None, "contact_failed", contact_cursor)
+            hmac_versions = self._hmac_versions(uow, contact, phone)
+            block = uow.blacklist.get_active_block(
+                hmac_versions, now, task.organization_id, task.tenant_id
+            )
+            if block is not None and block.expires_at is None:
+                FailContactUseCase(uow, self.clock).execute(
+                    contact.id, "CALL_BLACKLISTED", "CALL_BLACKLISTED",
+                    now=now, commit=False,
+                )
+                uow.commit()
+                return _ReservationAttempt(None, "contact_failed", contact_cursor)
+            if block is not None:
+                uow.contacts.defer_until(
+                    contact.id, contact.state_version, block.expires_at, now
+                )
+                uow.commit()
+                return _ReservationAttempt(None, "contact_deferred", contact_cursor)
             call_id = new_id("call")
             reservation = uow.scheduling.reserve_dialable(
                 contact.id,
@@ -232,12 +266,11 @@ class DialScheduler:
                 new_id("origin"),
                 now,
                 now + datetime.timedelta(seconds=self.reservation_timeout_sec),
-                self._hmac_versions(uow, contact, phone),
-                self.global_max_concurrent,
-                self.global_calls_per_minute,
+                hmac_versions,
                 auto_route=True,
                 phone=phone,
                 cell_stale_seconds=self.cell_stale_seconds,
+                clock=self.clock,
             )
             if reservation.call is None:
                 contact = uow.contacts.get(contact.id)
@@ -251,49 +284,121 @@ class DialScheduler:
                         allow_retry=True, contact_only=True, commit=False,
                     )
                     uow.commit()
-                else:
-                    uow.rollback()
-                return None
+                    return _ReservationAttempt(None, "contact_failed", contact_cursor)
+                uow.rollback()
+                return _ReservationAttempt(None, reservation.reason, contact_cursor)
             uow.commit()
-            return call_id
+            return _ReservationAttempt(call_id, "reserved", contact_cursor)
         except Exception:
             uow.rollback()
             raise
         finally:
             uow.close()
 
-    async def scan_once(self):
+    async def maintain_once(self):
         await self.recover_expired_reservations()
         now = self.clock()
         self.complete_finished_tasks(now)
         await self.stop_deadline_exceeded_tasks(now)
         await self.watchdog_stale_calls(now)
-        created = []
-        task_uow = self.uow_factory()
+        uow = self.uow_factory()
         try:
-            task_uow.scheduling.promote_scheduled_tasks(now)
-            task_uow.commit()
-            tasks = task_uow.scheduling.list_running_tasks()
+            uow.scheduling.promote_scheduled_tasks(now)
+            uow.commit()
         finally:
-            task_uow.close()
+            uow.close()
+
+    @staticmethod
+    def _task_cursor(task):
+        return (
+            task.last_dispatched_at or MIN_STORED_DATETIME,
+            task.created_at,
+            task.id,
+        )
+
+    def _list_tasks(self, after=None):
+        uow = self.uow_factory()
+        try:
+            tasks = []
+            while True:
+                page = uow.scheduling.list_running_tasks(after=after)
+                tasks.extend(page)
+                if len(page) < 200:
+                    return tasks
+                after = self._task_cursor(page[-1])
+        finally:
+            uow.close()
+
+    async def _dispatch_batch(self, *, stop_after_one, use_task_cursor):
+        after_task = getattr(self, "_dial_after", None) if use_task_cursor else None
+        tasks = self._list_tasks(after_task)
+        if use_task_cursor and not tasks and after_task is not None:
+            self._dial_after = None
+            tasks = self._list_tasks()
+        created = []
+        now = self.clock()
         for task in tasks:
-            call_id = await run_with_lock_retry(
-                lambda: self._reserve_contact(task, now)
-            )
-            if call_id is None:
-                continue
-            created.append(call_id)
-            try:
-                await self.dispatcher.dispatch(call_id)
-            except Exception as error:
-                logger.warning("Dispatch rejected for call_id=%s: %s", call_id, type(error).__name__)
+            if use_task_cursor:
+                self._dial_after = self._task_cursor(task)
+            after_contact = None
+            while True:
+                attempt = await run_with_lock_retry(
+                    lambda: self._reserve_contact(task, now, after_contact)
+                )
+                after_contact = attempt.contact_cursor
+                if attempt.call_id is not None:
+                    created.append(attempt.call_id)
+                    try:
+                        await self.dispatcher.dispatch(attempt.call_id)
+                    except Exception as error:
+                        logger.warning(
+                            "Dispatch rejected for call_id=%s: %s",
+                            attempt.call_id, type(error).__name__,
+                        )
+                    break
+                if attempt.reason == "idle":
+                    break
+                if attempt.reason in ("contact_failed", "contact_deferred") and not stop_after_one:
+                    break
+                if attempt.reason in ("global_rate_limited", "global_capacity_exceeded"):
+                    return created
+                if attempt.reason in (
+                    "not_found", "task_not_running", "outside_calling_window",
+                    "task_rate_limited", "task_capacity_exceeded", "robot_disabled",
+                    "app_quota_missing", "app_backpressure",
+                ):
+                    break
+            if created and stop_after_one:
+                break
         return created
+
+    async def dial_once(self):
+        created = await self._dispatch_batch(stop_after_one=True, use_task_cursor=True)
+        return created[0] if created else None
+
+    async def scan_once(self):
+        await self.maintain_once()
+        return await self._dispatch_batch(stop_after_one=False, use_task_cursor=False)
+
+    async def _wait(self, stop_event):
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=self.scan_interval_sec)
+        except asyncio.TimeoutError:
+            pass
+
+    async def _maintenance_loop(self, stop_event):
+        while not stop_event.is_set():
+            await self.maintain_once()
+            await self._wait(stop_event)
+
+    async def _dial_loop(self, stop_event):
+        while not stop_event.is_set():
+            await self.dial_once()
+            await self._wait(stop_event)
 
     async def run(self, stop_event=None):
         stop_event = stop_event or asyncio.Event()
-        while not stop_event.is_set():
-            await self.scan_once()
-            try:
-                await asyncio.wait_for(stop_event.wait(), timeout=self.scan_interval_sec)
-            except asyncio.TimeoutError:
-                pass
+        self._dial_after = None
+        async with asyncio.TaskGroup() as group:
+            group.create_task(self._maintenance_loop(stop_event))
+            group.create_task(self._dial_loop(stop_event))

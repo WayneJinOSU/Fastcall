@@ -34,14 +34,17 @@ REQUIRED_NULLABLE_COLUMNS = {
     "robot_app": {"max_concurrent_calls", "calls_per_minute", "next_dial_at"},
     "outbound_task": {"max_concurrent_calls", "calls_per_minute"},
     "sip_trunk": {"outbound_proxy", "auth_realm", "from_domain"},
+    "scheduler_state": {"max_concurrent_calls", "calls_per_minute", "next_dial_at", "updated_at"},
 }
 REQUIRED_NON_NULLABLE_COLUMNS = {
     "robot_app": {"quota_version"},
     "outbound_task": {"quota_mode"},
+    "scheduler_state": {"quota_version"},
 }
 REQUIRED_CHECK_CONSTRAINTS = {
     "robot_app": {"ck_robot_app_quota"},
     "outbound_task": {"ck_outbound_task_quota"},
+    "scheduler_state": {"ck_scheduler_state_quota"},
 }
 REQUIRED_COLUMNS = {
     "robot_app": {
@@ -63,6 +66,9 @@ REQUIRED_COLUMNS = {
     "adapter_cell": {"lifecycle_drain_epoch", "lifecycle_drain_boot_id"},
     "sip_trunk": {"outbound_proxy", "auth_realm", "from_domain"},
     "sip_trunk_health": {"cell_id", "freeswitch_instance_id", "registration_epoch"},
+    "scheduler_state": {
+        "max_concurrent_calls", "calls_per_minute", "quota_version", "updated_at",
+    },
     "tenant_membership": {"active_user_id"},
     "api_credential": {"token_ciphertext", "token_key_version", "token_suffix", "active_main_tenant_id"},
 }

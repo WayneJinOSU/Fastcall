@@ -209,7 +209,7 @@ class SchemaStartupTests(unittest.TestCase):
                 {
                     "name": name,
                     "nullable": name in {
-                        "max_concurrent_calls", "calls_per_minute", "next_dial_at",
+                        "max_concurrent_calls", "calls_per_minute", "next_dial_at", "updated_at",
                         "outbound_proxy", "auth_realm", "from_domain",
                     },
                 }
