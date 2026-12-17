@@ -130,6 +130,7 @@ def render_control(values):
     substitutions = {
         "PROJECT": values["PROJECT"],
         "FASTCALL_IMAGE": values["FASTCALL_IMAGE"],
+        "COLLECTION_AGENT_WS_URL": values["COLLECTION_AGENT_WS_URL"],
         "APP_ENV": values["APP_ENV"],
         "FASTCALL_CELL_STALE_SECONDS": values.get("FASTCALL_CELL_STALE_SECONDS", "30"),
         "FASTCALL_CONSOLE_TLS_SECRET": values.get("FASTCALL_CONSOLE_TLS_SECRET", "fastcall-console-tls"),

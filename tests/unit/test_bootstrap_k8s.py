@@ -84,12 +84,15 @@ class BootstrapK8sTests(unittest.TestCase):
     def test_api_service_can_be_exposed_without_caddy(self):
         document = bootstrap_k8s.render_control({
             "PROJECT": "fastcall-k8s", "FASTCALL_IMAGE": "fastcall:dev",
+            "COLLECTION_AGENT_WS_URL": "ws://collection-agent/ws-v2",
             "APP_ENV": "prod", "FASTCALL_CELL_STALE_SECONDS": "30",
         })
         self.assertIn("type: LoadBalancer", document)
         self.assertIn("targetPort: 8766", document)
         self.assertIn("port: 443", document)
         self.assertIn("secretName: fastcall-console-tls", document)
+        self.assertIn("name: COLLECTION_AGENT_WS_URL", document)
+        self.assertIn("value: ws://collection-agent/ws-v2", document)
 
     def test_mysql_manifest_reuses_named_pvc(self):
         document = bootstrap_k8s.render_mysql({

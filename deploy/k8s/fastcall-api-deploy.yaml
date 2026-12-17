@@ -39,6 +39,8 @@ spec:
               value: ${APP_ENV}
             - name: COLLECTION_AGENT_HTTP_URL
               value: http://collection-agent
+            - name: COLLECTION_AGENT_WS_URL
+              value: ${COLLECTION_AGENT_WS_URL}
           envFrom:
             - secretRef:
                 name: fastcall-secret
