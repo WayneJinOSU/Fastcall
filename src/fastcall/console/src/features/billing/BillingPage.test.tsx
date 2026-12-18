@@ -45,7 +45,7 @@ describe('BillingPage', () => {
   it('shows country rates and customer charges without provider cost details', async () => {
     render(<MemoryRouter initialEntries={['/billing?period=2026-01']}><BillingPage /></MemoryRouter>);
 
-    expect(await screen.findByText('MX')).toBeInTheDocument();
+    expect(await screen.findByText('墨西哥')).toBeInTheDocument();
     expect(screen.getByText('手机')).toBeInTheDocument();
     expect(screen.getByText('CNY 0.300000')).toBeInTheDocument();
     expect(screen.getByText('0.300000')).toBeInTheDocument();
@@ -73,6 +73,7 @@ describe('BillingPage', () => {
     });
     render(<MemoryRouter initialEntries={['/billing?period=2026-01']}><BillingPage role="owner" /></MemoryRouter>);
 
+    fireEvent.click(await screen.findByText('仅超级管理员可见，点击展开'));
     fireEvent.change(await screen.findByLabelText('国家代码'), { target: { value: 'US' } });
     fireEvent.change(screen.getByLabelText('目的地前缀'), { target: { value: '+1' } });
     fireEvent.change(screen.getByLabelText('分钟售价'), { target: { value: '0.020000' } });

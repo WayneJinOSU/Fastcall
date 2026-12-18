@@ -74,8 +74,10 @@ export default function BillingAdminPanel({ config, rates, onChanged }: {
     }
   }
 
-  return <section className="panel billing-admin-panel">
-    <div className="section-heading"><div><h2>计费配置</h2><span>仅超级管理员可见，按当前 Tenant 生效</span></div></div>
+  return <details className="panel billing-admin-panel">
+    <summary><span>计费配置</span><small>仅超级管理员可见，点击展开</small></summary>
+    <div className="billing-admin-content">
+    <div className="section-heading"><div><h2>计费配置</h2><span>按当前 Tenant 生效</span></div></div>
     {error && <div className="alert error" role="alert">{error}</div>}
     {notice && <div className="alert success">{notice}</div>}
     <form className="billing-config-form" onSubmit={saveConfig}>
@@ -100,5 +102,6 @@ export default function BillingAdminPanel({ config, rates, onChanged }: {
     {rates.length > 0 && <div className="table-wrap"><table className="billing-table"><thead><tr><th>国家</th><th>类型</th><th>前缀</th><th>分钟售价</th><th>接通费</th><th>操作</th></tr></thead><tbody>
       {rates.map(item => <tr key={item.rate_id}><td>{item.country_code}</td><td>{item.number_type}</td><td><code>{item.destination_prefix}</code></td><td>{item.currency} {item.unit_price_per_minute}</td><td>{item.currency} {item.connection_fee}</td><td><button type="button" className="button small" disabled={saving} onClick={() => void closeRate(item)}>结束</button></td></tr>)}
     </tbody></table></div>}
-  </section>;
+    </div>
+  </details>;
 }

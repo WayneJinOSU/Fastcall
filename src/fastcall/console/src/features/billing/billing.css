@@ -100,6 +100,56 @@
   min-height: auto;
 }
 
+.billing-admin-panel > summary {
+  cursor: pointer;
+  font-size: 16px;
+  font-weight: 600;
+  list-style-position: inside;
+}
+
+.billing-admin-panel > summary small {
+  margin-left: 10px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.billing-admin-content {
+  padding-top: 18px;
+}
+
+.billing-status {
+  display: inline-flex;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--surface-muted, #f2f4f7);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.billing-status.priced {
+  color: #067647;
+  background: #ecfdf3;
+}
+
+.billing-status.fact_pending,
+.billing-status.rate_required,
+.billing-status.exception {
+  color: #b54708;
+  background: #fffaeb;
+}
+
+.billing-reason {
+  display: block;
+  margin-top: 3px;
+  color: var(--text-secondary);
+  white-space: normal;
+}
+
+.billing-page .panel {
+  padding: 20px;
+}
+
 @media (max-width: 1000px) {
   .billing-summary-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
