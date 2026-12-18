@@ -56,9 +56,6 @@ const reasonLabels: Record<string, string> = {
 };
 const countryLabels: Record<string, string> = { US: '美国', MX: '墨西哥', CN: '中国' };
 const numberTypeLabels = { any: '全部', landline: '固话', mobile: '手机' };
-const costStatusLabels: Record<string, string> = {
-  estimated: '含估算成本', reconciled: '已对账', incomplete: '成本不完整',
-};
 
 function countryLabel(value: string | null) {
   return value ? countryLabels[value] || value : '—';
@@ -190,14 +187,13 @@ export default function BillingPage({ role }: { role?: string }) {
       </div>)}
     </section>
     {role === 'owner' && margin && <section className="panel owner-margin-panel">
-      <div className="panel-head"><span className="panel-title">成本与毛利</span><span className="count">内部经营口径 · {costStatusLabels[margin.cost_status] || margin.cost_status}</span></div>
+      <div className="panel-head"><span className="panel-title">成本与毛利</span></div>
       <div className="owner-margin-grid">
         <div><strong>{margin.reporting_currency} {decimal(margin.customer_amount)}</strong><span>客户应收（折算 {margin.reporting_currency}）</span></div>
         <div><strong>{margin.reporting_currency} {decimal(margin.line_cost)}</strong><span>线路成本（估算）</span></div>
         <div><strong>{margin.reporting_currency} {decimal(margin.ai_cost)}</strong><span>AI 成本（估算）</span></div>
         <div><strong>{margin.margin === null ? '暂不可计算' : `${margin.reporting_currency} ${decimal(margin.margin)}`}</strong><span>毛利</span></div>
       </div>
-      {margin.missing_components.length > 0 && <p className="owner-margin-note">还有 {margin.missing_components.length} 项费用或成本待补齐，补齐后自动计算毛利。</p>}
     </section>}
     <div className="panel billing-view-tabs">
       <div className="record-switch" role="tablist" aria-label="账单视图">
