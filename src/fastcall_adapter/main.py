@@ -23,7 +23,9 @@ from fastcall_adapter.infrastructure.database import Database
 from fastcall_adapter.infrastructure.gateways.esl import FreeSwitchESL
 from fastcall_adapter.infrastructure.uow import SqlAlchemyAdapterUnitOfWork
 from fastcall_adapter.settings import Settings, result_changed_events_enabled
+from fastcall_core.application.communication_facts import CommunicationFactProjector
 from fastcall_core.application.dto import utcnow
+from fastcall_core.domain.errors import RobotConfigError
 
 
 load_dotenv()
@@ -82,6 +84,46 @@ def _mark_media_event_processed(uow_factory, event_id, process_owner):
             uow.commit()
     finally:
         uow.close()
+
+
+def _project_communication_fact(uow_factory, event_id):
+    uow = uow_factory()
+    try:
+        CommunicationFactProjector(uow).execute(event_id)
+    except Exception:
+        logger.exception("Communication fact projection failed event_id=%s", event_id)
+    finally:
+        uow.close()
+
+
+def _mark_communication_fact_exception(uow_factory, call_id):
+    uow = uow_factory()
+    try:
+        CommunicationFactProjector(uow).mark_exception(call_id)
+    except Exception:
+        logger.exception("Communication fact exception update failed call_id=%s", call_id)
+    finally:
+        uow.close()
+
+
+def _recover_communication_facts(uow_factory, after_id=None):
+    uow = uow_factory()
+    try:
+        call_ids = uow.communication_facts.list_recovery_call_ids(after_id=after_id)
+    except Exception:
+        logger.exception("Communication fact recovery scan failed")
+        return after_id
+    finally:
+        uow.close()
+    for call_id in call_ids:
+        uow = uow_factory()
+        try:
+            CommunicationFactProjector(uow).rebuild(call_id)
+        except Exception:
+            logger.exception("Communication fact recovery failed call_id=%s", call_id)
+        finally:
+            uow.close()
+    return call_ids[-1] if len(call_ids) == 50 else None
 
 
 async def _handle_event_result(
@@ -191,6 +233,7 @@ async def run_adapter():
 
     async def on_processed(event, result):
         await cell_registration.assert_current()
+        _project_communication_fact(uow_factory, event.event_id)
         await _handle_event_result(
             event.event_type, result, dispatcher, media, media_tasks, media_done,
             gateway=gateway, channel_uuid=event.payload_json["channel_uuid"],
@@ -230,11 +273,19 @@ async def run_adapter():
                 raw_hangup_cause=event.get("Hangup-Cause"),
                 raw_sip_status=event.get("variable_sip_term_status"),
             )
+            if result.get("ack") not in {"observed", "dead"}:
+                _project_communication_fact(uow_factory, result["event_id"])
             await cell_registration.assert_current()
             await _handle_event_result(
                 event["Event-Name"], result, dispatcher, media, media_tasks, media_done,
                 gateway=gateway, channel_uuid=event.get("Unique-ID"),
             )
+        except RobotConfigError as error:
+            if error.code == "CHANNEL_UUID_CONFLICT":
+                _mark_communication_fact_exception(
+                    uow_factory, event["variable_fastcall_call_id"]
+                )
+            logger.exception("FreeSWITCH event processing failed")
         except Exception:
             logger.exception("FreeSWITCH event processing failed")
         finally:
@@ -252,12 +303,16 @@ async def run_adapter():
             await asyncio.sleep(settings.cell_heartbeat_seconds)
 
     async def check_expired():
+        communication_recovery_cursor = None
         while True:
             await cell_registration.assert_current()
             uow = uow_factory()
             try:
                 ownership.run_once()
                 await event_pump.run_once()
+                communication_recovery_cursor = _recover_communication_facts(
+                    uow_factory, communication_recovery_cursor
+                )
                 checks = CallCheckUseCase(
                     uow, gateway, cell_id=settings.cell_id,
                     freeswitch_instance_id=cell_registration.freeswitch_instance_id,

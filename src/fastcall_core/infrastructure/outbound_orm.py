@@ -127,6 +127,7 @@ class OutboundCallModel(Base):
         ),
         Index("ix_call_owner_expiry", "adapter_owner_lease_until", "status", "id"),
         Index("ix_call_cell_status", "cell_id", "status", "id"),
+        Index("ix_call_communication_fact", "communication_fact_status", "answered_at", "id"),
     )
 
     id = Column(String(40), primary_key=True)
@@ -180,6 +181,11 @@ class OutboundCallModel(Base):
     conversation_started_at = Column(DateTime(6), nullable=True)
     ended_at = Column(DateTime(6), nullable=True)
     duration_sec = Column(Integer(), nullable=True)
+    communication_started_at = Column(DateTime(6), nullable=True)
+    communication_ended_at = Column(DateTime(6), nullable=True)
+    communication_channel_uuid = Column(String(64), nullable=True)
+    communication_fact_status = Column(String(16), nullable=True)
+    communication_fact_version = Column(BigInteger, nullable=False, server_default="0")
 
 
 class CallEventModel(Base):

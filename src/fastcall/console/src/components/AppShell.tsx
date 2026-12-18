@@ -27,6 +27,9 @@ function navigationGroups(role?: string, activeTenantId?: string): { label: stri
     { label: '机器人配置', items: [
       { label: 'Robot 应用', to: '/apps', icon: 'apps', description: '管理语音机器人与发布配置' },
     ] },
+    { label: '账务中心', items: [
+      { label: '费用账单', to: '/billing', icon: 'reports', description: '查看通信分钟与客户费用' },
+    ] },
   ];
   if (role === 'owner' || role === 'admin') groups.push({ label: 'Tenant 管理', items: [
     { label: 'Tenant 设置', to: `/tenants/${activeTenantId}`, icon: 'tenant', description: '管理当前团队与成员' },
@@ -46,6 +49,7 @@ function breadcrumb(pathname: string): { label: string; to?: string }[] {
   if (pathname === '/users') return [{ label: '组织管理' }, { label: '全局账号' }];
   if (pathname === '/trunks') return [{ label: '组织管理' }, { label: 'SIP 线路' }];
   if (pathname === '/callbacks') return [{ label: 'Tenant 管理' }, { label: '回调设置' }];
+  if (pathname === '/billing') return [{ label: '账务中心' }, { label: '费用账单' }];
   if (pathname.startsWith('/reports/agent')) return [{ label: '技术观测' }, { label: '通话技术分析' }];
   if (pathname.startsWith('/apps/')) return [{ label: 'Robot 应用', to: '/apps' }, { label: '编辑配置' }];
   if (pathname === '/apps') return [{ label: '机器人配置' }, { label: 'Robot 应用' }];

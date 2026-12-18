@@ -157,6 +157,8 @@ send_silence_when_idle=-1
 
 事件结果通过 `_handle_event_result` 执行后续动作：结果中没有真实 `call_id`（例如 duplicate 或 terminal_duplicate）时直接跳过，不得无条件索引。挂断清理只对已关联 Call 执行，重复 `CHANNEL_ANSWER` 不得重复启动媒体任务；正常接听和正常挂断仍按原路径处理。
 
+电话状态提交后，入口使用独立 UOW 调用 `CommunicationFactProjector`，将同通道腿的源 `CHANNEL_ANSWER/CHANNEL_HANGUP_COMPLETE/CHANNEL_DESTROY` 时间投影为 `communication_started_at/communication_ended_at`。非 owner 的 observed/dead 事件不投影，事件泵恢复处理的 late terminal duplicate 同样进入投影但不重推状态；投影失败只记录日志，不回滚电话事件或阻断媒体清理。周期恢复按 Call ID 轮转扫描所有具有 processed 通道事件的终态/unknown Call，包括需要高优先级结束源修正的 ready 记录，不依赖业务 `answered_at`，也不让永久待处理记录阻塞后续候选。重建优先采用 hangup complete，未提供时使用 destroy；缺源时间戳、通道冲突和跨腿时长分别进入 `fact_pending/exception`，不参与后续自动计价。计费只使用现有 originate 主通道，其他 SIP 腿不拼接进客户时长。
+
 ### 9.2 接听后的顺序
 
 1. 收到 `CHANNEL_ANSWER`，保存 `answered_at`。

@@ -1,4 +1,5 @@
 import datetime
+from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -31,6 +32,79 @@ class GlobalDialQuotaRequest(RequestModel):
 
 class CreateTenantRequest(RequestModel):
     name: str = Field(min_length=1, max_length=255)
+
+
+class TenantBillingRequest(RequestModel):
+    enabled: bool
+    currency: str = Field(default="CNY", pattern=r"^(CNY|USD|EUR)$")
+    timezone: str = Field(default="Asia/Shanghai", min_length=1, max_length=64)
+
+
+class BillingFxRequest(RequestModel):
+    billing_period: str = Field(pattern=r"^\d{4}-\d{2}$")
+    base_currency: str = Field(pattern=r"^(CNY|USD|EUR)$")
+    quote_currency: str = Field(pattern=r"^(CNY|USD|EUR)$")
+    rate: Decimal = Field(gt=0)
+    source: str = Field(min_length=1, max_length=128)
+
+
+class BillingCostRequest(RequestModel):
+    scope_type: str = Field(pattern=r"^(call|trunk_period)$")
+    call_id: str | None = None
+    trunk_id: str | None = None
+    billing_period: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}$")
+    component: str = Field(pattern=r"^(line|ai)$")
+    basis: str = Field(pattern=r"^(estimated|reconciled)$")
+    amount: Decimal = Field(ge=0)
+    currency: str = Field(pattern=r"^(CNY|USD|EUR)$")
+    source: str = Field(min_length=1, max_length=64)
+    source_ref: str = Field(min_length=1, max_length=255)
+    coverage_start_at: datetime.datetime | None = None
+    coverage_end_at: datetime.datetime | None = None
+    is_complete: bool | None = None
+    source_call_count: int | None = Field(default=None, ge=0)
+    coverage_hash: str | None = Field(default=None, max_length=64)
+
+    @field_validator("coverage_start_at", "coverage_end_at")
+    @classmethod
+    def require_offset(cls, value):
+        if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+            raise ValueError("coverage time must include an offset")
+        return value
+
+
+class BillingAiSyncRequest(RequestModel):
+    start_at: datetime.datetime
+    end_at: datetime.datetime
+
+    @field_validator("start_at", "end_at")
+    @classmethod
+    def require_offset(cls, value):
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("time must include an offset")
+        return value
+
+
+class BillingMarginRequest(RequestModel):
+    reporting_currency: str = Field(default="CNY", pattern=r"^(CNY|USD|EUR)$")
+    recalculate: bool = False
+
+
+class BillingRateRequest(RequestModel):
+    country_code: str = Field(pattern=r"^[A-Z]{2}$")
+    number_type: str = Field(pattern=r"^(any|landline|mobile)$")
+    destination_prefix: str = Field(pattern=r"^\+[0-9]{1,31}$")
+    currency: str = Field(pattern=r"^(CNY|USD|EUR)$")
+    unit_price_per_minute: Decimal = Field(ge=0)
+    effective_from: datetime.datetime
+    effective_to: datetime.datetime | None = None
+
+    @field_validator("effective_from", "effective_to")
+    @classmethod
+    def require_offset(cls, value):
+        if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+            raise ValueError("effective time must include an offset")
+        return value
 
 
 class TenantStatusRequest(RequestModel):

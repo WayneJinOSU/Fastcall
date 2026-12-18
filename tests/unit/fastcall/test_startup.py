@@ -149,6 +149,7 @@ class SchemaStartupTests(unittest.TestCase):
             "robot_config_audit_log", "outbound_task", "task_contact",
             "outbound_call", "call_event", "call_blacklist", "webhook_delivery",
             "scheduler_state", "outbound_call_analysis", "console_user", "adapter_cell",
+            "billing_rate", "call_charge", "billing_cost_entry", "billing_fx_rate",
         ]
         with patch("fastcall.infrastructure.database.inspect") as inspector:
             inspector.return_value.get_table_names.return_value = tables
@@ -165,6 +166,7 @@ class SchemaStartupTests(unittest.TestCase):
             "robot_config_audit_log", "outbound_task", "task_contact",
             "outbound_call", "call_event", "call_blacklist", "webhook_delivery",
             "scheduler_state", "outbound_call_analysis", "console_user", "adapter_cell",
+            "billing_rate", "call_charge", "billing_cost_entry", "billing_fx_rate",
         ]
         columns = {
             "origin", "mock_browser_uuid", "claim_generation", "dial_phase",
@@ -178,6 +180,12 @@ class SchemaStartupTests(unittest.TestCase):
             "email", "password_hash", "display_name", "role", "status", "auth_version", "id", "created_at", "updated_at",
             "max_concurrent_calls", "calls_per_minute", "next_dial_at", "quota_version", "quota_mode",
             "outbound_proxy", "auth_realm", "from_domain",
+            "communication_started_at", "communication_ended_at", "communication_channel_uuid",
+            "communication_fact_status", "communication_fact_version",
+            "billing_enabled_at", "billing_policy_version", "billing_currency", "billing_timezone",
+            "country_code", "number_type", "destination_prefix", "billing_eligible",
+            "destination_ciphertext", "status", "entry_key", "scope_type", "component", "basis",
+            "amount", "currency", "base_currency", "quote_currency", "version", "rate", "billing_period",
         }
         with patch("fastcall.infrastructure.database.inspect") as inspector:
             inspector.return_value.get_table_names.return_value = tables
@@ -211,6 +219,12 @@ class SchemaStartupTests(unittest.TestCase):
                     "nullable": name in {
                         "max_concurrent_calls", "calls_per_minute", "next_dial_at", "updated_at",
                         "outbound_proxy", "auth_realm", "from_domain",
+            "communication_started_at", "communication_ended_at", "communication_channel_uuid",
+            "communication_fact_status", "communication_fact_version",
+            "billing_enabled_at", "billing_policy_version", "billing_currency", "billing_timezone",
+            "country_code", "number_type", "destination_prefix", "billing_eligible",
+            "destination_ciphertext", "status", "entry_key", "scope_type", "component", "basis",
+            "amount", "currency", "base_currency", "quote_currency", "version", "rate", "billing_period",
                     },
                 }
                 for name in columns

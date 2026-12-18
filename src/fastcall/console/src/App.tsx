@@ -14,6 +14,7 @@ import CallDetailPage from './features/calls/CallDetailPage';
 import CallListPage from './features/calls/CallListPage';
 import CallbacksPage from './features/callbacks/CallbacksPage';
 import AgentReportsPage from './features/agent-reports/AgentReportsPage';
+import BillingPage from './features/billing/BillingPage';
 import TeamPage from './features/team/TeamPage';
 import TenantListPage from './features/team/TenantListPage';
 import TrunksPage from './features/team/TrunksPage';
@@ -118,6 +119,7 @@ export default function App() {
     <Route path="/calls" element={<CallListPage />} />
     <Route path="/calls/:callId" element={<CallDetailPage />} />
     <Route path="/callbacks" element={<CallbacksPage role={session.role} />} />
+    <Route path="/billing" element={<BillingPage role={session.role} />} />
     <Route path="/reports/agent" element={<AgentReportsPage />} />
     <Route path="/apps" element={<AppListPage />} />
     <Route path="/apps/:appId/edit" element={<AppEditorPage />} />

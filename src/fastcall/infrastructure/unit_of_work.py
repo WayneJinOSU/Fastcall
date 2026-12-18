@@ -1,4 +1,6 @@
 from fastcall_core.infrastructure.outbound_unit_of_work import SqlAlchemyOutboundUnitOfWork
+from fastcall.infrastructure.billing_cost_repository import SqlAlchemyBillingCostRepository
+from fastcall.infrastructure.billing_repository import SqlAlchemyBillingRepository
 from fastcall.infrastructure.credential_repository import SqlAlchemyCredentialRepository
 from fastcall.infrastructure.callback_repository import SqlAlchemyCallbackRepository
 from fastcall.infrastructure.event_worker_repository import SqlAlchemyEventWorkerRepository
@@ -24,6 +26,8 @@ from fastcall.infrastructure.webhook_repository import SqlAlchemyWebhookWorkerRe
 class SqlAlchemyUnitOfWork(SqlAlchemyOutboundUnitOfWork):
     def __init__(self, session, result_changed_enabled=None, cell_stale_seconds=30):
         super().__init__(session, result_changed_enabled)
+        self.billing = SqlAlchemyBillingRepository(session)
+        self.billing_costs = SqlAlchemyBillingCostRepository(session)
         self.contacts = SqlAlchemySchedulingContactRepository(session)
         self.calls = SqlAlchemySchedulingCallRepository(session)
         self.apps = SqlAlchemyRobotAppRepository(session)

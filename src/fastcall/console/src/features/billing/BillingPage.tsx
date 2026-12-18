@@ -1,0 +1,121 @@
+import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import ErrorState from '../../components/ui/ErrorState';
+import Pagination from '../../components/ui/Pagination';
+import {
+  BillingCharge, BillingMargin, BillingRate, BillingSummary, getBillingCharges, getBillingMargin, getBillingRates, getBillingSummary,
+} from './api';
+import './billing.css';
+
+function currentPeriod() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function money(minor: number | null, currency: string | null) {
+  return minor === null ? '—' : `${currency || ''} ${(minor / 100).toFixed(2)}`;
+}
+
+function minutes(value: number | null) {
+  return value === null ? '—' : value.toFixed(2);
+}
+
+export default function BillingPage({ role }: { role?: string }) {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const period = searchParams.get('period') || currentPeriod();
+  const cursor = searchParams.get('cursor') || '';
+  const [rates, setRates] = useState<BillingRate[]>([]);
+  const [summary, setSummary] = useState<BillingSummary | null>(null);
+  const [margin, setMargin] = useState<BillingMargin | null>(null);
+  const [charges, setCharges] = useState<BillingCharge[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [previousCursors, setPreviousCursors] = useState<string[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const queryKey = searchParams.toString();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError('');
+    Promise.all([
+      getBillingRates(controller.signal),
+      getBillingSummary(period, controller.signal),
+      getBillingCharges(period, cursor || undefined, controller.signal),
+      role === 'owner' ? getBillingMargin(period, controller.signal) : Promise.resolve(null),
+    ]).then(([rateResult, summaryResult, chargeResult, marginResult]) => {
+      setRates(rateResult.items);
+      setSummary(summaryResult);
+      setCharges(chargeResult.items);
+      setNextCursor(chargeResult.next_cursor);
+      setMargin(marginResult);
+    }).catch(reason => {
+      if (reason.name !== 'AbortError') setError(reason instanceof Error ? reason.message : '账单加载失败');
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false);
+    });
+    return () => controller.abort();
+  }, [queryKey]);
+
+  function changePeriod(value: string) {
+    setPreviousCursors([]);
+    const next = new URLSearchParams(searchParams);
+    next.set('period', value);
+    next.delete('cursor');
+    setSearchParams(next);
+  }
+
+  function nextPage() {
+    if (!nextCursor) return;
+    setPreviousCursors(items => [...items, cursor]);
+    const next = new URLSearchParams(searchParams);
+    next.set('cursor', nextCursor);
+    setSearchParams(next);
+  }
+
+  function previousPage() {
+    const target = previousCursors[previousCursors.length - 1];
+    if (target === undefined) return;
+    setPreviousCursors(items => items.slice(0, -1));
+    const next = new URLSearchParams(searchParams);
+    if (target) next.set('cursor', target); else next.delete('cursor');
+    setSearchParams(next);
+  }
+
+  return <div className="page billing-page">
+    <div className="page-header">
+      <div><span className="eyebrow">USAGE & BILLING</span><h1>费用账单</h1><p className="description">按实际通信时长和综合分钟售价计算。</p></div>
+      <label className="billing-period">账期<input type="month" value={period} onChange={event => changePeriod(event.target.value)} /></label>
+    </div>
+    {error && <ErrorState message={error} />}
+    <section className="billing-summary-grid">
+      <div className="panel"><span>通信分钟</span><strong>{summary ? minutes(summary.billable_minutes) : '—'}</strong></div>
+      <div className="panel"><span>客户费用</span><strong>{summary ? money(summary.amount_minor, summary.currency) : '—'}</strong></div>
+      <div className="panel"><span>计费通话</span><strong>{summary?.charge_count ?? '—'}</strong></div>
+      <div className="panel"><span>待核对 / 未定价</span><strong>{summary?.pending_count ?? '—'}</strong></div>
+    </section>
+    {role === 'owner' && margin && <section className="panel owner-margin-panel">
+      <div className="section-heading"><h2>成本与毛利</h2><span>仅超级管理员可见 · {margin.cost_status}</span></div>
+      <div className="billing-summary-grid">
+        <div><span>客户应收</span><strong>{margin.reporting_currency} {margin.customer_amount}</strong></div>
+        <div><span>线路成本</span><strong>{margin.reporting_currency} {margin.line_cost}</strong></div>
+        <div><span>AI 成本</span><strong>{margin.reporting_currency} {margin.ai_cost}</strong></div>
+        <div><span>毛利</span><strong>{margin.margin === null ? '待补齐' : `${margin.reporting_currency} ${margin.margin}`}</strong></div>
+      </div>
+      {margin.missing_components.length > 0 && <p className="description">缺失项：{margin.missing_components.join('、')}</p>}
+    </section>}
+    <section className="panel">
+      <div className="section-heading"><h2>当前综合费率</h2><span>按国家、号码类型和特殊前缀区分</span></div>
+      {rates.length === 0 ? <div className="inline-empty">当前账期没有生效费率。</div> : <div className="table-wrap"><table className="billing-table"><thead><tr><th>国家/地区</th><th>号码类型</th><th>目的地前缀</th><th className="number">综合分钟售价</th><th>生效时间</th></tr></thead><tbody>
+        {rates.map(rate => <tr key={rate.rate_id}><td>{rate.country_code}</td><td>{({ any: '全部', landline: '固话', mobile: '手机' })[rate.number_type]}</td><td><code>{rate.destination_prefix}</code></td><td className="number">{rate.currency} {rate.unit_price_per_minute}</td><td>{new Date(rate.effective_from).toLocaleDateString()}</td></tr>)}
+      </tbody></table></div>}
+    </section>
+    <section className="panel">
+      <div className="section-heading"><h2>通话费用</h2><span>{loading ? '正在加载…' : `本页 ${charges.length} 条`}</span></div>
+      {!loading && charges.length === 0 ? <div className="inline-empty">当前账期没有费用记录。</div> : <div className="table-wrap"><table className="billing-table"><thead><tr><th>Call</th><th>国家/类型</th><th className="number">通信秒数</th><th className="number">折合分钟</th><th className="number">分钟售价</th><th className="number">费用</th><th>状态</th></tr></thead><tbody>
+        {charges.map(charge => <tr key={charge.call_id}><td><code>{charge.call_id.slice(0, 18)}…</code></td><td>{charge.country_code || '—'} / {charge.number_type || '—'}</td><td className="number">{charge.billable_seconds ?? '—'}</td><td className="number">{minutes(charge.billable_minutes)}</td><td className="number">{charge.unit_price_per_minute || '—'}</td><td className="number">{money(charge.amount_minor, charge.currency)}</td><td>{charge.status}{charge.reason_code ? ` · ${charge.reason_code}` : ''}</td></tr>)}
+      </tbody></table></div>}
+      <Pagination hasPrevious={previousCursors.length > 0} hasNext={Boolean(nextCursor)} onPrevious={previousPage} onNext={nextPage} note="按 Call ID 排序" />
+    </section>
+  </div>;
+}

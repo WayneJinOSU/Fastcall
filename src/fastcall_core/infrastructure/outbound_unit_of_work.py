@@ -1,4 +1,7 @@
 from fastcall_core.infrastructure.analysis_repository import SqlAlchemyCallAnalysisRepository
+from fastcall_core.infrastructure.communication_fact_repository import (
+    SqlAlchemyCommunicationFactRepository,
+)
 from fastcall_core.infrastructure.outbound_repositories import (
     SqlAlchemyCallBlacklistRepository,
     SqlAlchemyCallEventRepository,
@@ -20,6 +23,7 @@ class SqlAlchemyOutboundUnitOfWork:
     def __init__(self, session, result_changed_enabled=None):
         self.session = session
         self.result_changed_enabled = result_changed_enabled or (lambda: False)
+        self.communication_facts = SqlAlchemyCommunicationFactRepository(session)
         self.tasks = SqlAlchemyOutboundTaskRepository(session)
         self.contacts = SqlAlchemyTaskContactRepository(session)
         self.calls = SqlAlchemyOutboundCallRepository(session)

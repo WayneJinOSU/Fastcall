@@ -135,6 +135,11 @@ class OutboundCallRecord:
     originate_deadline_at: datetime.datetime | None = None
     cell_id: str | None = None
     freeswitch_instance_id: str | None = None
+    communication_started_at: datetime.datetime | None = None
+    communication_ended_at: datetime.datetime | None = None
+    communication_channel_uuid: str | None = None
+    communication_fact_status: str | None = None
+    communication_fact_version: int = 0
 
 
 @dataclass

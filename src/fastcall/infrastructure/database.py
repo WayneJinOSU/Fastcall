@@ -29,6 +29,10 @@ REQUIRED_TABLES = {
     "outbound_call_analysis",
     "console_user",
     "adapter_cell",
+    "billing_rate",
+    "call_charge",
+    "billing_cost_entry",
+    "billing_fx_rate",
 }
 REQUIRED_NULLABLE_COLUMNS = {
     "robot_app": {"max_concurrent_calls", "calls_per_minute", "next_dial_at"},
@@ -47,6 +51,11 @@ REQUIRED_CHECK_CONSTRAINTS = {
     "scheduler_state": {"ck_scheduler_state_quota"},
 }
 REQUIRED_COLUMNS = {
+    "tenant": {"billing_enabled_at", "billing_policy_version", "billing_currency", "billing_timezone"},
+    "billing_rate": {"organization_id", "tenant_id", "country_code", "number_type", "destination_prefix"},
+    "call_charge": {"organization_id", "tenant_id", "billing_eligible", "destination_ciphertext", "status"},
+    "billing_cost_entry": {"entry_key", "organization_id", "scope_type", "component", "basis", "amount", "currency"},
+    "billing_fx_rate": {"organization_id", "billing_period", "base_currency", "quote_currency", "version", "rate"},
     "robot_app": {
         "organization_id", "tenant_id", "max_concurrent_calls",
         "calls_per_minute", "next_dial_at", "quota_version",
@@ -57,7 +66,8 @@ REQUIRED_COLUMNS = {
         "mock_browser_uuid", "claim_generation", "dial_phase", "organization_id", "tenant_id",
         "trunk_id", "failover_from_call_id", "route_attempt_no", "failover_reason", "raw_sip_status",
         "adapter_owner_epoch", "adapter_owner_lease_until", "originate_deadline_at",
-        "cell_id", "freeswitch_instance_id",
+        "cell_id", "freeswitch_instance_id", "communication_started_at", "communication_ended_at",
+        "communication_channel_uuid", "communication_fact_status", "communication_fact_version",
     },
     "webhook_delivery": {"organization_id", "tenant_id"},
     "call_blacklist": {"organization_id", "tenant_id"},

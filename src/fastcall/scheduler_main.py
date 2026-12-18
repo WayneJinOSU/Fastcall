@@ -1,8 +1,10 @@
 import asyncio
+import logging
 import os
 
 from dotenv import load_dotenv
 
+from fastcall.application.billing import BillingCoordinator
 from fastcall.application.global_dial_quota import GlobalDialQuotaUseCase
 from fastcall.application.scheduler import DialScheduler
 from fastcall.infrastructure.database import Database
@@ -14,6 +16,7 @@ from fastcall.settings import Settings
 
 
 load_dotenv()
+logger = logging.getLogger(__name__)
 
 
 async def run_scheduler():
@@ -38,14 +41,26 @@ async def run_scheduler():
         adapter_url, settings.adapter_token,
         CellAdapterRouter(uow_factory, adapter_url),
     )
+    secret_codec = secret_codec_from_env()
+    billing_coordinator = BillingCoordinator(uow_factory, secret_codec)
     scheduler = DialScheduler(
-        uow_factory, dispatcher, secret_codec_from_env(), phone_hmac_from_env(),
+        uow_factory, dispatcher, secret_codec, phone_hmac_from_env(),
         global_max_concurrent=global_max_concurrent,
         global_calls_per_minute=global_calls_per_minute,
         cell_stale_seconds=settings.cell_stale_seconds,
+        billing_coordinator=billing_coordinator,
+        billing_enabled=settings.billing_enabled,
     )
+    async def billing_loop():
+        while True:
+            if settings.billing_enabled:
+                try:
+                    await asyncio.to_thread(billing_coordinator.process_pending)
+                except Exception:
+                    logger.exception("Billing coordinator iteration failed")
+            await asyncio.sleep(1)
     try:
-        await scheduler.run()
+        await asyncio.gather(scheduler.run(), billing_loop())
     finally:
         database.close()
 

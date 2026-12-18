@@ -466,3 +466,161 @@ npm run build
 ## 14. 历史 Mock 数据兼容
 
 Mock Call 功能及 `/mock-calls` 页面已移除，Robot 编辑页的草稿 Voice Test 保持独立。历史 `origin=mock_call` 记录仍可通过现有查询和报表读取；启动时保留旧 Mock 草稿取消逻辑，避免存量任务进入正式调度。
+
+## 15. 双账簿计费技术方案与当前实现
+
+本节是小团队阶段的实施计划与实现状态。业务目标是管理员手工创建 Tenant，客户只理解综合通信分钟售价和费用，Organization owner 另外查看线路、AI 成本与毛利。三个阶段均已实现：通信事实投影、国家费率与客户销售账、成本与毛利。第一阶段不建设自助注册、在线支付、钱包、自动充值、授信扣款、正式开票或独立计费服务。
+
+### 15.1 目标、不变量与非目标
+
+- 客户费用按每次 Call 的实际通信秒数折算分钟：`billable_seconds / 60 × 综合分钟售价`；未接听为 0 元，不按整分钟向上取整。
+- 每个 Tenant 使用按国家/地区、号码类型、目的地前缀和生效时间区分的综合售价；国家/地区默认价是主要报价方式，特殊号段可用更长前缀覆盖。售价包含线路和标准 AI 服务，客户不感知 ASR/LLM/TTS、Trunk 或供应商。
+- 客户账与成本账共享 `call_id` 和同一份通信事实；客户费用可以先形成，成本后补。
+- 只有拨号预留时明确标记为 eligible 的正式 Call 才可自动计价。历史、测试、内部和未授权 Call 默认无计费资格，历史补价必须由 owner 显式批准并记录审计。
+- 计费、费率、解密或成本同步故障不得阻塞已拨 Call 的 Call/Contact/Task 终态、Outbox 或现有电话事件处理。启用计费的 Tenant 在拨号前无法保存计费上下文时应 fail closed，防止产生无资格、无快照的正式通话。
+- 不改变现有 OpenAPI、Webhook、Adapter originate/session 协议；Adapter 不获取费率、不计算客户费用或毛利。
+- 一个 Tenant 第一阶段只有一种账单币种，首版支持 CNY/USD/EUR；产生费率或费用后不得直接更换币种或账期时区。owner 的报告币种单独配置。缺少汇率时毛利为空，不能直接把 USD 与 CNY 相减。
+- 缺失成本不是 0 成本；成本缺失或待对账时，汇总必须明确显示缺项和估算状态。
+
+### 15.2 当前代码证据与首要缺口
+
+`src/fastcall_core/infrastructure/result_repository.py` 当前以终态处理时钟写 `ended_at=now`，并由同一时钟推导 `duration_sec`；Agent completed、check timeout 和人工 review 都可能触发终态。因此这两个字段继续用于内部状态展示，但不直接作为客户计费证据。
+
+FreeSWITCH 事件已在 `call_event.occurred_at` 保存源事件时间，`src/fastcall_adapter/main.py` 优先使用 `Event-Date-Timestamp`。但 `src/fastcall_adapter/application/telephony_events.py` 在 Call 已终态时提前返回，Agent completed 先于通道结束时会丢失后续通信结束投影。实施第一阶段前必须补齐这一事实链路。
+
+现有 `AgentReportClient` 已支持按时间范围和 cursor 批量读取记录；Agent 的 `total_cost` 是 USD 估算，不能视为供应商实际账单，也不应逐 Call 发起 N+1 请求。
+
+### 15.3 通信事实投影（core 的唯一计费相关改动）
+
+`outbound_call` 增加 `communication_started_at`、`communication_ended_at`、`communication_channel_uuid` 和 `communication_fact_status`，保留现有 `answered_at/ended_at/duration_sec` 的状态语义：
+
+- 一个 Call 首版只允许一个计费通道腿，固定匹配 Call 的 `freeswitch_uuid/origination_uuid`、Cell 和事件流代次。不同 channel、转接或多腿场景不拼接时长，标记待核对。
+- `communication_started_at` 取同一通道腿通过当前 Cell/incarnation/owner 校验的 `CHANNEL_ANSWER` 源事件时间。
+- `communication_ended_at` 优先取同腿通过相同校验的 `CHANNEL_HANGUP_COMPLETE` 源事件时间；没有该事件时取 `CHANNEL_DESTROY` 源事件时间。结束早于开始、通道身份冲突或来源无法配对时标记异常，不自动定价。
+- 只有带有效 FreeSWITCH `Event-Date-Timestamp` 的事件可驱动自动定价；退回接收时钟的记录保持 `fact_pending`，等待可靠证据或人工核查。
+- 事实投影在电话状态事务提交后由独立 UOW 执行，或从已持久事件重建；投影失败只留待重试，不回滚电话状态。正常终态与 late terminal duplicate 都可补写通信事实，但不重复推进 Call/Contact 状态、不重发业务事件。
+- 同一通道腿的重复事件按源时间、事件序列确定结果，与到达顺序无关。已 `priced` 后若出现会改变时长的新事实，只标记异常并要求显式重算。
+- 人工修改 succeeded/failed 结论本身不伪造通信结束时间。历史 Call 默认不回填计费资格；owner 批准补价时仍须从符合上述条件的既有 `call_event` 重建事实，证据不足保持待核对。
+
+`contact_only` failover 续处理不产生新通信事实。retry/failover 的每个 Call 独立计费，未接听尝试为 0 元。
+
+### 15.4 业务边界与模块放置
+
+- `fastcall_core`：只负责上述通信事实投影，不知道售价、客户费用、成本或毛利。
+- `fastcall/domain/billing.py`：目的地规范化、最长前缀匹配、计费秒数、金额舍入和毛利选择规则。
+- `fastcall/application/billing.py`：费率管理、计费协调、成本同步和月度查询用例。
+- `fastcall/infrastructure/billing_orm.py`、`billing_repository.py`：计费表和 DAO，组合进现有控制面 `SqlAlchemyUnitOfWork`，共享同一 Session，不新增隐藏提交。
+- `fastcall/api/console/billing.py`：独立 Console BFF 路由；客户 DTO 使用字段白名单，成本和 owner 路由分离。
+- `fastcall/scheduler_main.py`：在现有 Scheduler 进程装配独立 `BillingCoordinator` 循环，不耦合 `DialScheduler` 的拨号方法，不增加 Deployment、Kafka、Redis 或 outbox 表。
+- Console 增加客户“费用账单”和 owner“成本与毛利”视图，沿用现有本地状态、分页和 RBAC，不增加前端全局 store。
+
+拨号预留成功后、同一控制面 UOW 提交前，Scheduler 为 eligible Call 创建 `call_charge` 计费上下文：规范化实际客户目的地使用现有 SecretCodec 加密保存密文和 key version，同时保存 Tenant 的 `billing_policy_version` 与资格来源。后续计费和显式重算只读取该快照，不重新读取或修改 Contact 电话号码。明文只在受信任进程内短暂用于前缀匹配，不写入日志、响应或审计。未启用计费的 Call 不创建该上下文；历史补价只能由 owner 显式创建带批准人和证据的快照。
+
+### 15.5 最小数据模型
+
+销售账使用三张表，阶段 2 增加一张汇率快照表；各表均带 `organization_id`，所有查询同时强制 Organization/Tenant scope。Tenant 增加 `billing_enabled_at/billing_policy_version/billing_currency/billing_timezone`，用于拨号时资格快照和账期归属，不接受请求体覆盖。
+
+`billing_rate`：
+
+- `id`、`tenant_id`、`country_code`、`number_type=any/landline/mobile`、`destination_prefix`、`currency`。
+- `unit_price_per_minute DECIMAL(18,6)`、`effective_from/effective_to`，采用左闭右开区间。
+- `created_by/created_at/revision`；`UNIQUE(tenant_id, destination_prefix, number_type, effective_from)`。
+- 编辑时锁 Tenant 并检查同前缀、同号码类型区间不重叠。按 `communication_started_at` 选择费率，先匹配号码类型，再按最长目的地前缀选择国家默认价或特殊号段覆盖价；改价通过结束旧区间和新增版本完成，已生效版本不可原地改价。
+- 国家/地区是客户报价、配置和汇总的主要维度；E.164 国家码相同的地区必须依靠更具体的行政/号段前缀配置，不能仅凭供应商名称推断国家。线路成本卡可复用相同的国家与前缀结构，但与销售费率分表、分权限管理。
+
+`call_charge`：
+
+- `call_id` 为主键并引用 `outbound_call`，同时冗余 `tenant_id`、`billing_period` 用于 scoped 查询。
+- 拨号时固化 `billing_eligible/billing_policy_version/eligibility_source`，以及 `destination_ciphertext/destination_key_version`；未启用计费的 Call 不创建本记录，历史自动扫描不得凭空创建资格。
+- `status = in_progress/fact_pending/rate_required/priced/exception/not_billable`，以及 `reason_code`。
+- 通信开始/结束事实、`billable_seconds`、`source_fact_version`。
+- `rate_id/country_code/number_type/matched_prefix/unit_price_per_minute/currency/rounding_mode` 完整售价快照。
+- `amount_minor BIGINT`、`charge_revision/calculated_at`。
+- 月度报告物化时保存 `reporting_amount/reporting_currency/fx_rate_id`；未物化前允许为空，物化后只有显式重算才能更换版本。
+- 正时长先向上取整到整秒，再按秒精确计算，最后按客户币种最小单位 `HALF_UP` 一次；未接听直接 `priced` 为 0，无需配置费率。缺费率不能写 0 元。
+- 月度归属固定为账单时区中 `communication_started_at` 所在月份。
+
+`billing_cost_entry` 同时支持逐 Call 成本和线路账期对账：
+
+- `entry_key` 唯一，例如 `call:{call_id}:ai:estimated` 或 `trunk:{trunk_id}:{period}:line:reconciled:{source_hash}`。
+- `scope_type=call/trunk_period`，以及可空的 `call_id/tenant_id/trunk_id/billing_period`；CHECK 保证 scope 字段组合合法。
+- 账期实账另存 `coverage_start_at/coverage_end_at/is_complete/source_call_count/coverage_hash`；完整账单必须覆盖整个声明账期，source_call_count 与该 Trunk 同区间应计 Call 数一致，且不得与其他完整覆盖区间重叠。部分账单或覆盖不一致只能对账，不能替代估算。
+- `component=line/ai`、`basis=estimated/reconciled`。
+- 原币 `amount DECIMAL(18,6)/currency`，以及 `reporting_amount/reporting_currency/fx_rate/fx_as_of`。
+- `source/source_ref/source_hash/revision/recorded_by/recorded_at`，以及报告物化所选 `fx_rate_id`。
+
+同一来源重复导入必须幂等；同一 `source_ref` 出现不同金额时报告冲突，不能静默覆盖。逐 Call 的估算与实际成本可并存，毛利优先采用 reconciled，不能把两者相加。共享 Trunk 且供应商 CDR 无法可靠映射到 Call 时，只记录 `trunk_period` 实际成本，不按号码、时长或费用比例猜摊到 Tenant；只有专属 Trunk 或明确映射才能形成 Tenant 实际毛利。
+
+阶段 2 增加 `billing_fx_rate`：`organization_id/billing_period/base_currency/quote_currency/version/rate DECIMAL(18,8)/source/created_by/created_at`，唯一键为 Organization、账期、币种对和 version。汇率定义为“1 单位原币可兑换的报告币数量”，`reporting_amount=amount×rate`；同一账期的客户收入和成本都使用各自物化的同一 version。已使用汇率不可原地修改，修正通过新增 version 和显式重算完成；重算同时更新客户收入及成本的 `fx_rate_id/reporting_amount`，普通查询不得动态改选其他版本。
+
+成本完整性按事实判定：已 `dial_requested_at` 的正式 Call 预期有线路成本；已接听的正式 Call 预期有 AI 成本，未接听且未启动 Agent 时 AI 为 `not_applicable`。报告逐项展示 `missing/estimated/reconciled/not_applicable`，不能把无 AI 场景与 AI 记录尚未到达混为 0。Call 级报告按组件选择 `Call 实账 > Call 估算`；Tenant 月度报告对完整覆盖该 Tenant 的专属 Trunk 账期实账，可替代对应 Call 线路估算，但不叠加。共享 Trunk 未分配账期实账只进入 Organization 对账并使相关完整性标识为不完整。
+
+第一阶段不新增调整表。正式出账或付款后的更正，再引入不可变账单行和追加调整；当前只允许 owner 显式重算并递增 `charge_revision`，后台重跑不得静默修改已 `priced` 费用。
+
+### 15.6 计费协调、事务与恢复
+
+1. 拨号预留用例在同一控制面事务中创建 Call 和 eligible 计费上下文；启用计费的 Tenant 若上下文无法保存则整体不授权拨号，未启用 Tenant 不访问计费表。已拨电话的后续计费故障不影响终态。
+2. 协调器只扫描已存在且 eligible 的 `call_charge`，再关联已提交终态/unknown Call；没有资格的历史/测试 Call 不进入自动计费。Call 与费用记录共同构成持久待办源，不新增 outbox。
+3. 每个 Call 使用独立 UOW 事务，按 `call_id` 锁定费用记录；并发扫描依靠主键和状态版本，保证始终只有一条当前费用。
+4. 未接听记 0；已接听缺可靠结束事实记 `fact_pending`；缺适用费率记 `rate_required`；事实和费率齐全才记 `priced`。
+5. 单条失败独立回滚并记录有限错误信息，不影响其他 Call 或电话终态。后续扫描负责重试、迟到事实和后补费率；历史补价只能执行 owner 已批准的单独任务。
+6. 费率快照一旦定价不随后续调价变化。源事实冲突只标 `exception`，由 owner 明确重算，不在扫描中自动覆盖。
+7. 提供 `FASTCALL_BILLING_ENABLED=false` 作为上线和回退开关；关闭只停止新资格写入及计费/成本协调，不影响电话处理，也不删除已入账数据。
+
+### 15.7 成本同步与毛利
+
+AI 成本不做实时同步。第一阶段复用现有 `AgentReportClient.list_records`，按 Tenant、有界时间窗口和 cursor 批量读取 `source=fastcall_outbound`，按 `call_uuid` 聚合同一 Call 的全部记录和 `total_cost`，再写一条 AI estimated 快照。重跑替换同一估算快照而非累加；查不到记录保持缺失，近期记录允许在重叠窗口中重查。只有实际流量证明时间窗口扫描不足时，才扩展 Agent 的批量 `call_uuid` 查询，不作为 MVP 前置条件。
+
+线路成本先支持 owner 手工导入/录入。能唯一映射 `call_id` 或明确通道 UUID 的记录写 call scope；只能映射供应商/Trunk 账期的记录写 trunk_period scope，无法匹配的记录列为未分配。不得直接访问 Agent 数据库。
+
+毛利按 `客户应收 - 选定线路成本 - AI 成本` 计算，并显示 `estimated/reconciled/missing/not_applicable` 与缺失组件。月度报告使用同一 Organization、账期和报告币种的 `billing_fx_rate` 快照换算客户收入及成本；没有适用汇率、必要成本缺失或存在未分配共享线路账单时，相应 Tenant/Organization 毛利为空或明确标为不完整，不按 0 补值。
+
+### 15.8 Console 契约
+
+客户接口使用 `console_session`，Tenant 从 Session scope 获取：
+
+- `GET /console/api/v1/billing/rates`：按国家/地区和号码类型展示当前生效的综合售价。
+- `GET /console/api/v1/billing/charges`：按期间和 cursor 查询通信秒数、折合分钟、售价快照、金额和状态。
+- `GET /console/api/v1/billing/summary`：月度分钟数、金额及未定价/待核对数量。
+
+owner 接口使用 `console_owner_session` 或 `console_owner_write_session`，并校验目标 Tenant 属于当前 Organization：
+
+- 费率新增、结束生效区间和显式重算。
+- 成本导入、AI 同步触发和汇率录入。
+- Tenant/Organization 成本、缺项和毛利查询。
+
+客户响应不得包含 Trunk、供应商、线路成本、AI 分项、汇率或毛利；Tenant admin 直接调用 owner 接口仍为 403。所有 cursor 绑定资源、Organization/Tenant scope 和查询条件。
+
+### 15.9 分阶段实施与验收
+
+阶段 0（已实现）：完成通信事实和扩展式 DDL。验证 Agent completed 早于通道结束、late CHANNEL_DESTROY、缺失源时间戳、同腿乱序/重复事件、跨 channel 冲突、转接/多腿、unknown 和人工 review；不得伪造结束时间、拼接跨腿时长或改变现有状态机。事实投影故障不得回滚已提交电话状态。
+
+阶段 1（已实现）：完成费率、`call_charge`、协调器和客户账单。至少覆盖：
+
+| 场景 | 预期 |
+|---|---|
+| 未接听 | 0 秒、0 元，无费率也可定价 |
+| 历史/测试/未授权 Call | 无拨号时资格快照，不自动计费；历史补价必须有 owner 批准 |
+| 目的地与政策快照 | Contact 后续变化、密钥轮换和显式重算仍使用拨号时快照 |
+| 启用 Tenant 快照失败 | 拨号预留整体不提交；已拨 Call 终态不受后续计费故障影响 |
+| 已接听 0/1/59/60/61 秒 | 分别按实际秒数折算，不按整分钟进位 |
+| voicemail | 有真实通信事实即正常计费 |
+| retry/failover/contact_only | 每次 Call 独立，未接听为 0，contact_only 不重复计费 |
+| unknown | 未接听为 0；已接听缺结束事实保持待核对 |
+| 缺费率后补录 | `rate_required → priced`，Call 状态不受影响 |
+| 重复终态/并发扫描/事务回滚 | 每 Call 始终一条当前费用，可恢复且不重复 |
+| 费率变更 | 旧快照不变，新 Call 使用新区间 |
+| 国家与号段价格 | 不同国家使用各自分钟价；同国特殊前缀覆盖国家默认价，固话/手机不串价 |
+| 月账单 | 待核对和未定价数量明确，不伪装成完整总额 |
+
+阶段 2（已实现）：完成 AI 批量同步、手工 CDR/账期汇率和 owner 成本毛利。验证重复导入、同来源金额冲突、Agent 多记录聚合、缺失与 not_applicable、客户收入及成本的同版本 USD/CNY 物化、汇率修正、完整/部分/重叠账期覆盖及 Call 数校验、Call/专属账期成本选择、共享 Trunk 未分配账单、估算与实际并存以及跨 Organization/Tenant 越权。
+
+每阶段运行对应 core/Adapter/FastCall/Agent 测试、架构边界和真实 MySQL 并发测试；前端运行 Vitest 和生产构建。最终通过真实 BFF 验证 owner 配价、测试外呼、客户账单、成本补录和角色隔离，不能以 import 或编译代替。
+
+### 15.10 兼容、回滚与已知限制
+
+DDL 只新增列/表和索引，旧代码可继续忽略；先升级并验证全部 Cell 的事实投影，再开启计费协调。回滚优先关闭 `FASTCALL_BILLING_ENABLED`，保留费用和成本数据，不删列删表。计费没有外部支付副作用，错误费用通过显式重算/后续调整处理，不能靠 Git 回滚消除。
+
+客户售价以合同约定的内部通信事实为准，运营商 billsec 差异体现在成本账。AI 成本始终是估算；共享线路实际成本可能只能到 Organization/Trunk 账期。在线支付、钱包、授信冻结、正式不可变发票和自动 CDR 对账均属于后续需求，不在本 MVP 中预建。
+
+本方案经过只读代码审查和 Codex 架构讨论；三个阶段均已实现，并通过 core/Adapter/FastCall/架构测试、前端测试和 Codex 代码评审。

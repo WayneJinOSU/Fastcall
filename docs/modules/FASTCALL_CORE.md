@@ -152,7 +152,8 @@ Fast-Call/Adapter 组合根注入实际配置读取函数。终态和 review 用
 - `origination_uuid` 用于关联早到事件，`freeswitch_uuid` 用于实际媒体和挂断；正常相同但分别保存校验。
 - `adapter_boot_id` 区分 Adapter 启动实例并清理此前 boot 的未 ready Session；新 Call 的 `claim_generation` 固定为 1，历史值仅用于兼容旧记录和事件。`adapter_owner_epoch/adapter_owner_lease_until/originate_deadline_at` 是 **Cell 内**的授权与恢复栅栏：初始授权写 epoch=1，续租不改业务 `state_version`，存量初始化和过期自接管使用数据库时间。当前可部署多个独立 Cell；同一 Cell/incarnation 内支持新 Adapter 对过期 lease 的接管并递增 owner epoch，但不允许并发多 writer，也不开放跨 Cell/incarnation 接管；旧 Cell 的媒体和 Agent 不迁移。
 - `bgapi` Job-UUID 只用于诊断，不作为业务或通道标识。
-- `call_count` 按 `dial_requested_at IS NOT NULL` 的 Call 数派生；`last_call_id` 取最大 `call_no`，不重复持久化。该计数与 `answered_at/ended_at/duration_sec` 是系统内部呼叫事实，不是运营商计费次数、billable seconds 或账单金额；费率、租户扣费和运营商 CDR 计次对账不属于当前已实现能力。
+- `call_count` 按 `dial_requested_at IS NOT NULL` 的 Call 数派生；`last_call_id` 取最大 `call_no`，不重复持久化。该计数与 `answered_at/ended_at/duration_sec` 是系统内部呼叫事实，不是运营商计费次数、billable seconds 或账单金额；客户费用使用下方独立通信事实和 `call_charge` 费率快照计算，运营商 CDR 用于成本账对账，不能反向改写客户计费秒数。
+- `communication_started_at/communication_ended_at` 是用于后续客户计费的独立通信时间投影，来自同一 `communication_channel_uuid` 和 `origination_uuid` 的经验证 FreeSWITCH 源事件。`communication_fact_status` 区分 `partial/ready/fact_pending/exception`，`communication_fact_version` 独立递增，投影不增加业务 `state_version`。投影在电话状态提交后的独立 UOW 中执行，late terminal duplicate 可补写事实但不重复推进状态；结束优先采用 hangup complete，未提供时使用 destroy。周期恢复按 Call ID 轮转扫描所有具有 processed 通道事件的终态/unknown Call，包括 ready 记录，避免漏掉迟到的高优先级事件和批次饥饿；缺源时间戳、跨通道、多腿或结束早于开始不得自动形成 ready 事实。
 
 ### 8.3 结果码与重试
 

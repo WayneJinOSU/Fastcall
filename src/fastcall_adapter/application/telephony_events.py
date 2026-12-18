@@ -266,7 +266,7 @@ class FreeSwitchEventPump:
                     cell_id=self.cell_id,
                     freeswitch_instance_id=self.freeswitch_instance_id,
                 )
-                if result["ack"] in {"processed", "awaiting_media"}:
+                if result["ack"] in {"processed", "awaiting_media", "terminal_duplicate"}:
                     if self.on_processed is not None:
                         await self.on_processed(event, result)
                     processed.append(event.id)
