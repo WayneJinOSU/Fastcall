@@ -77,8 +77,28 @@ describe('BillingPage', () => {
     expect(screen.getByText('第 21–21 条，共 188 条 · 第 2 页')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '上一页' }));
     await waitFor(() => expect(getBillingCharges).toHaveBeenCalledWith('2026-01', undefined, 'prev-1', 20, expect.any(AbortSignal)));
-    fireEvent.change(screen.getByLabelText('每页'), { target: { value: '50' } });
+    fireEvent.click(screen.getByRole('button', { name: '每页' }));
+    fireEvent.click(screen.getByRole('option', { name: '每页 50 条' }));
     await waitFor(() => expect(getBillingCharges).toHaveBeenCalledWith('2026-01', undefined, undefined, 50, expect.any(AbortSignal)));
+  });
+
+  it('changes the billing period through the shared calendar', async () => {
+    render(<MemoryRouter initialEntries={['/billing?period=2026-02']}><BillingPage /></MemoryRouter>);
+
+    expect(await screen.findByText('第 1–1 条，共 188 条 · 第 1 页')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '时间范围' }));
+    fireEvent.change(screen.getByLabelText('开始日期'), { target: { value: '2026-01-01' } });
+    fireEvent.change(screen.getByLabelText('结束日期'), { target: { value: '2026-01-20' } });
+    fireEvent.click(screen.getByRole('button', { name: '应用' }));
+
+    await waitFor(() => expect(getBillingCharges).toHaveBeenCalledWith('2026-01', undefined, undefined, 20, expect.any(AbortSignal)));
+  });
+
+  it('keeps the page usable with an invalid period URL', async () => {
+    render(<MemoryRouter initialEntries={['/billing?period=2026-13']}><BillingPage /></MemoryRouter>);
+
+    expect(await screen.findByRole('button', { name: '时间范围' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '费用账单' })).toBeInTheDocument();
   });
 
   it('lets the owner add a country rate', async () => {

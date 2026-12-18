@@ -1,7 +1,11 @@
 import { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
+import EmptyState from '../../components/ui/EmptyState';
 import ErrorState from '../../components/ui/ErrorState';
-import Pagination from '../../components/ui/Pagination';
+import Select from '../../components/ui/Select';
+import DateTimeRangePicker, { AppliedDateRange } from '../agent-reports/DateTimeRangePicker';
+import '../agent-reports/agent-reports.css';
+import '../calls/calls.css';
 import BillingAdminPanel from './BillingAdminPanel';
 import {
   BillingCharge, BillingMargin, BillingRate, BillingSummary, TenantBillingConfig,
@@ -9,9 +13,24 @@ import {
 } from './api';
 import './billing.css';
 
+function formatPeriod(date: Date) {
+  return new Date(date.getTime() + 8 * 60 * 60 * 1000).toISOString().slice(0, 7);
+}
+
 function currentPeriod() {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  return formatPeriod(new Date());
+}
+
+function periodRange(value: string) {
+  const period = /^\d{4}-(0[1-9]|1[0-2])$/.test(value) ? value : currentPeriod();
+  const [year, month] = period.split('-').map(Number);
+  const start = new Date(`${period}-01T00:00:00+08:00`);
+  const monthEnd = new Date(Date.UTC(year, month, 1) - (8 * 60 + 1) * 60 * 1000);
+  const end = new Date(Math.min(monthEnd.getTime(), Date.now()));
+  return {
+    startAt: start.toISOString(),
+    endAt: (end > start ? end : new Date(start.getTime() + 60 * 60 * 1000)).toISOString(),
+  };
 }
 
 function money(minor: number | null, currency: string | null) {
@@ -107,9 +126,9 @@ export default function BillingPage({ role }: { role?: string }) {
     setSearchParams(next);
   }
 
-  function changeLimit(value: number) {
+  function changeLimit(value: string) {
     const next = new URLSearchParams(searchParams);
-    next.set('limit', String(value));
+    next.set('limit', value);
     next.set('page', '1');
     next.delete('cursor');
     next.delete('before_cursor');
@@ -142,48 +161,67 @@ export default function BillingPage({ role }: { role?: string }) {
 
   const rangeStart = charges.length === 0 || total === 0 ? 0 : (page - 1) * limit + 1;
   const rangeEnd = Math.min(total, (page - 1) * limit + charges.length);
+  const selectedRange = periodRange(period);
+  const summaryItems = [
+    { label: '通信分钟', value: summary ? minutes(summary.billable_minutes) : '—', caption: '按实际通信时长折合' },
+    { label: '客户费用', value: summary ? money(summary.amount_minor, summary.currency) : '—', caption: `${period.replace('-', ' 年 ')} 月账期` },
+    { label: '计费通话', value: summary?.charge_count ?? '—', caption: '含零费用通话' },
+    { label: '待核对 / 未定价', value: summary?.pending_count ?? '—', caption: '补齐事实或费率后计费' },
+  ];
+
+  function applyPeriod(value: AppliedDateRange) {
+    changePeriod(formatPeriod(new Date(value.start_at)));
+  }
 
   return <div className="page billing-page">
-    <div className="page-header">
-      <div><span className="eyebrow">USAGE & BILLING</span><h1>费用账单</h1><p className="description">按实际通信时长和综合分钟售价计算。</p></div>
-      <label className="billing-period">账期<input type="month" value={period} onChange={event => changePeriod(event.target.value)} /></label>
-    </div>
-    {error && <ErrorState message={error} />}
-    <section className="billing-summary-grid">
-      <div className="panel"><span>通信分钟</span><strong>{summary ? minutes(summary.billable_minutes) : '—'}</strong></div>
-      <div className="panel"><span>客户费用</span><strong>{summary ? money(summary.amount_minor, summary.currency) : '—'}</strong></div>
-      <div className="panel"><span>计费通话</span><strong>{summary?.charge_count ?? '—'}</strong></div>
-      <div className="panel"><span>待核对 / 未定价</span><strong>{summary?.pending_count ?? '—'}</strong></div>
+    <section className="heading">
+      <div><h1>费用账单</h1><p>按实际通信时长和综合分钟售价计算</p></div>
+      <div className="heading-actions billing-period">
+        <span>账期</span>
+        <DateTimeRangePicker range="custom" startAt={selectedRange.startAt} endAt={selectedRange.endAt} onApply={applyPeriod} />
+      </div>
+    </section>
+    {error && <ErrorState message={error} onRetry={() => setReload(value => value + 1)} />}
+    <section className="agent-reports-stats-strip billing-summary">
+      {summaryItems.map(item => <div className="agent-reports-stat" key={item.label}>
+        <div className="agent-reports-stat-value">{item.value}</div>
+        <div className="agent-reports-stat-label">{item.label}</div>
+        <div className="agent-reports-stat-caption">{item.caption}</div>
+      </div>)}
     </section>
     {role === 'owner' && margin && <section className="panel owner-margin-panel">
-      <div className="section-heading"><div><h2>成本与毛利</h2><span>仅超级管理员可见 · {costStatusLabels[margin.cost_status] || margin.cost_status}</span></div></div>
-      <div className="billing-summary-grid">
-        <div><span>客户应收（折算 {margin.reporting_currency}）</span><strong>{margin.reporting_currency} {decimal(margin.customer_amount)}</strong></div>
-        <div><span>线路成本（估算）</span><strong>{margin.reporting_currency} {decimal(margin.line_cost)}</strong></div>
-        <div><span>AI 成本（估算）</span><strong>{margin.reporting_currency} {decimal(margin.ai_cost)}</strong></div>
-        <div><span>毛利</span><strong>{margin.margin === null ? '暂不可计算' : `${margin.reporting_currency} ${decimal(margin.margin)}`}</strong></div>
+      <div className="panel-head"><span className="panel-title">成本与毛利</span><span className="count">内部经营口径 · {costStatusLabels[margin.cost_status] || margin.cost_status}</span></div>
+      <div className="owner-margin-grid">
+        <div><strong>{margin.reporting_currency} {decimal(margin.customer_amount)}</strong><span>客户应收（折算 {margin.reporting_currency}）</span></div>
+        <div><strong>{margin.reporting_currency} {decimal(margin.line_cost)}</strong><span>线路成本（估算）</span></div>
+        <div><strong>{margin.reporting_currency} {decimal(margin.ai_cost)}</strong><span>AI 成本（估算）</span></div>
+        <div><strong>{margin.margin === null ? '暂不可计算' : `${margin.reporting_currency} ${decimal(margin.margin)}`}</strong><span>毛利</span></div>
       </div>
-      {margin.missing_components.length > 0 && <p className="description">还有 {margin.missing_components.length} 项费用或成本待补齐，补齐后自动计算毛利。</p>}
+      {margin.missing_components.length > 0 && <p className="owner-margin-note">还有 {margin.missing_components.length} 项费用或成本待补齐，补齐后自动计算毛利。</p>}
     </section>}
-    <div className="billing-tabs" role="tablist" aria-label="账单视图">
-      <button role="tab" aria-selected={tab === 'charges'} className={tab === 'charges' ? 'active' : ''} onClick={() => changeTab('charges')}>费用明细</button>
-      <button role="tab" aria-selected={tab === 'rates'} className={tab === 'rates' ? 'active' : ''} onClick={() => changeTab('rates')}>费率与配置</button>
+    <div className="panel billing-view-tabs">
+      <div className="record-switch" role="tablist" aria-label="账单视图">
+        <button id="billing-charges-tab" role="tab" aria-controls="billing-charges-panel" aria-selected={tab === 'charges'} className={`record-chip ${tab === 'charges' ? 'active' : ''}`} onClick={() => changeTab('charges')}>费用明细</button>
+        <button id="billing-rates-tab" role="tab" aria-controls="billing-rates-panel" aria-selected={tab === 'rates'} className={`record-chip ${tab === 'rates' ? 'active' : ''}`} onClick={() => changeTab('rates')}>费率与配置</button>
+      </div>
     </div>
-    <section className="panel" hidden={tab !== 'rates'}>
-      <div className="section-heading"><h2>当前综合费率</h2><span>按国家、号码类型和特殊前缀区分</span></div>
-      {rates.length === 0 ? <div className="inline-empty">当前账期没有生效费率。</div> : <div className="table-wrap"><table className="billing-table"><thead><tr><th>国家/地区</th><th>号码类型</th><th>目的地前缀</th><th className="number">综合分钟售价</th><th>生效时间</th></tr></thead><tbody>
-        {rates.map(rate => <tr key={rate.rate_id}><td>{countryLabel(rate.country_code)}</td><td>{numberTypeLabel(rate.number_type)}</td><td><code>{rate.destination_prefix}</code></td><td className="number">{rate.currency} {rate.unit_price_per_minute}</td><td>{new Date(rate.effective_from).toLocaleDateString()}</td></tr>)}
+    <section id="billing-rates-panel" role="tabpanel" aria-labelledby="billing-rates-tab" className="panel billing-list-panel" hidden={tab !== 'rates'}>
+      <div className="panel-head"><span className="panel-title">当前综合费率</span><span className="count">按国家、号码类型和特殊前缀区分</span></div>
+      {rates.length === 0 ? <EmptyState>当前账期没有生效费率</EmptyState> : <div className="table-scroll"><table className="data-table billing-table billing-rate-table"><thead><tr><th>国家/地区</th><th>号码类型</th><th>目的地前缀</th><th className="number">综合分钟售价</th><th>生效时间</th></tr></thead><tbody>
+        {rates.map(rate => <tr key={rate.rate_id}><td>{countryLabel(rate.country_code)}</td><td>{numberTypeLabel(rate.number_type)}</td><td><span className="mono">{rate.destination_prefix}</span></td><td className="number">{rate.currency} {rate.unit_price_per_minute}</td><td>{new Date(rate.effective_from).toLocaleDateString()}</td></tr>)}
       </tbody></table></div>}
       {role === 'owner' && tenantConfig && <BillingAdminPanel config={tenantConfig} rates={rates} onChanged={() => setReload(value => value + 1)} />}
     </section>
-    <section className="panel" hidden={tab !== 'charges'}>
-      <div className="section-heading"><h2>通话费用</h2><span>{loading ? '正在加载…' : `本页 ${charges.length} 条`}</span></div>
-      {!loading && charges.length === 0 ? <div className="inline-empty">当前账期没有费用记录。</div> : <div className="table-wrap"><table className="billing-table"><thead><tr><th>Call</th><th>国家/类型</th><th className="number">通信秒数</th><th className="number">折合分钟</th><th className="number">分钟售价</th><th className="number">费用</th><th>状态</th></tr></thead><tbody>
-        {charges.map(charge => <tr key={charge.call_id}><td><code title={charge.call_id}>{charge.call_id.slice(0, 18)}…</code></td><td>{charge.country_code ? `${countryLabel(charge.country_code)} / ${numberTypeLabel(charge.number_type)}` : '—'}</td><td className="number">{charge.billable_seconds ?? '—'}</td><td className="number">{minutes(charge.billable_minutes)}</td><td className="number">{charge.unit_price_per_minute || '—'}</td><td className="number">{money(charge.amount_minor, charge.currency)}</td><td><span className={`billing-status ${charge.status}`}>{statusLabels[charge.status] || charge.status}</span>{charge.reason_code && <small className="billing-reason">{reasonLabels[charge.reason_code] || charge.reason_code}</small>}</td></tr>)}
+    <section id="billing-charges-panel" role="tabpanel" aria-labelledby="billing-charges-tab" className="panel billing-list-panel" hidden={tab !== 'charges'}>
+      <div className="panel-head"><span className="panel-title">通话费用</span><span className="count">{loading ? '正在加载…' : `本页 ${charges.length} 条`}</span></div>
+      {loading && charges.length === 0 ? <EmptyState>正在加载费用记录…</EmptyState> : charges.length === 0 ? <EmptyState>当前账期没有费用记录</EmptyState> : <div className="table-scroll"><table className="data-table call-history-table billing-table"><thead><tr><th>Call ID</th><th>国家 / 类型</th><th className="number">通信秒数</th><th className="number">折合分钟</th><th className="number">分钟售价</th><th className="number">费用</th><th>状态</th></tr></thead><tbody>
+        {charges.map(charge => <tr key={charge.call_id}><td><Link className="link mono" title={charge.call_id} to={`/calls/${charge.call_id}`}>{charge.call_id}</Link></td><td>{charge.country_code ? `${countryLabel(charge.country_code)} · ${numberTypeLabel(charge.number_type)}` : '—'}</td><td className="number">{charge.billable_seconds ?? '—'}</td><td className="number">{minutes(charge.billable_minutes)}</td><td className="number">{charge.unit_price_per_minute || '—'}</td><td className="number">{money(charge.amount_minor, charge.currency)}</td><td><span className={`call-state billing-status ${charge.status}`}>{statusLabels[charge.status] || charge.status}</span>{charge.reason_code && <small>{reasonLabels[charge.reason_code] || charge.reason_code}</small>}</td></tr>)}
       </tbody></table></div>}
-      <div className="billing-pagination">
-        <Pagination hasPrevious={Boolean(previousCursor)} hasNext={Boolean(nextCursor)} onPrevious={previousPage} onNext={nextPage} note={`第 ${rangeStart}–${rangeEnd} 条，共 ${total} 条 · 第 ${page} 页`} />
-        <label>每页<select value={limit} onChange={event => changeLimit(Number(event.target.value))}><option value={20}>20 条</option><option value={50}>50 条</option><option value={100}>100 条</option></select></label>
+      <div className="call-pagination billing-pagination">
+        <span>第 {rangeStart}–{rangeEnd} 条，共 {total} 条 · 第 {page} 页</span>
+        <Select ariaLabel="每页" value={String(limit)} onChange={changeLimit} options={[{ value: '20', label: '每页 20 条' }, { value: '50', label: '每页 50 条' }, { value: '100', label: '每页 100 条' }]} />
+        <button className="button" disabled={!previousCursor} onClick={previousPage}>上一页</button>
+        <button className="button" disabled={!nextCursor} onClick={nextPage}>下一页</button>
       </div>
     </section>
   </div>;
