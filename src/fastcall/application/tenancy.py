@@ -29,7 +29,7 @@ def seed_default_tenancy(
             id=DEFAULT_TENANT_ID,
             organization_id=DEFAULT_ORGANIZATION_ID,
             code="default",
-            name="Default Tenant",
+            name="Fastcall 平台",
             status="active",
             created_at=now,
             updated_at=now,
