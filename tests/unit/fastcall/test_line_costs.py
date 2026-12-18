@@ -107,6 +107,7 @@ class LineCostTests(unittest.TestCase):
         self.assertEqual(estimate.charged_seconds, 120)
         self.assertEqual(estimate.amount, Decimal("0.079000"))
         self.assertEqual(estimate.rate_version_id, rate["rate_version_id"])
+        self.assertLessEqual(len(rate["rate_version_id"]), 40)
         self.assertEqual(estimate.minimum_billable_seconds, 60)
         self.assertEqual(estimate.billing_increment_seconds, 60)
         self.assertEqual(estimate.revision, 1)

@@ -109,7 +109,7 @@ class SupplierCostRateService:
         ):
             raise RobotConfigError("SUPPLIER_COST_RATE_OVERLAP", "Supplier cost rate intervals overlap")
         rate = self.uow.line_costs.create_rate(
-            id=new_id("costrate"), organization_id=scope.organization_id, trunk_id=trunk.id,
+            id=new_id("srate"), organization_id=scope.organization_id, trunk_id=trunk.id,
             country_code=payload["country_code"], number_type=payload["number_type"],
             destination_prefix=payload["destination_prefix"], currency=payload["currency"],
             unit_cost_per_minute=payload["unit_cost_per_minute"],
