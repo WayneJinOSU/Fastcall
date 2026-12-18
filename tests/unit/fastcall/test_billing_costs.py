@@ -162,8 +162,8 @@ class BillingCostTests(unittest.TestCase):
 
     def test_ai_sync_aggregates_records_without_per_call_requests(self):
         client = FakeAgentClient([
-            {"id": 1, "call_uuid": "call_1", "total_cost": 0.01},
-            {"id": 2, "call_uuid": "call_1", "total_cost": 0.02},
+            {"record_id": 1, "call_uuid": "call_1", "total_cost": 0.01},
+            {"record_id": 2, "call_uuid": "call_1", "total_cost": 0.02},
         ])
         service = BillingCostService(self.uow, client, clock=lambda: NOW)
         result = asyncio.run(service.sync_ai(
@@ -188,16 +188,16 @@ class BillingCostTests(unittest.TestCase):
 
     def test_incomplete_ai_records_do_not_replace_previous_snapshot(self):
         client = FakeAgentClient([
-            {"id": 1, "call_uuid": "call_1", "total_cost": 0.01},
-            {"id": 2, "call_uuid": "call_1", "total_cost": 0.02},
+            {"record_id": 1, "call_uuid": "call_1", "total_cost": 0.01},
+            {"record_id": 2, "call_uuid": "call_1", "total_cost": 0.02},
         ])
         service = BillingCostService(self.uow, client, clock=lambda: NOW)
         asyncio.run(service.sync_ai(
             DEFAULT_TENANT_SCOPE, NOW - datetime.timedelta(seconds=1), NOW + datetime.timedelta(seconds=61)
         ))
         partial = FakeAgentClient([
-            {"id": 1, "call_uuid": "call_1", "total_cost": 0.01},
-            {"id": 2, "call_uuid": "call_1", "total_cost": None},
+            {"record_id": 1, "call_uuid": "call_1", "total_cost": 0.01},
+            {"record_id": 2, "call_uuid": "call_1", "total_cost": None},
         ])
         result = asyncio.run(BillingCostService(self.uow, partial).sync_ai(
             DEFAULT_TENANT_SCOPE, NOW - datetime.timedelta(seconds=1), NOW + datetime.timedelta(seconds=61)

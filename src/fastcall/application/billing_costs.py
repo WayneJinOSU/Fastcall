@@ -230,7 +230,7 @@ class BillingCostService:
                     continue
                 item = records.setdefault(call_id, {"amount": Decimal(0), "ids": []})
                 item["amount"] += Decimal(str(record["total_cost"]))
-                item["ids"].append(str(record["id"]))
+                item["ids"].append(str(record.get("record_id") or record["id"]))
             cursor = result.get("next_cursor")
             if not cursor:
                 break
