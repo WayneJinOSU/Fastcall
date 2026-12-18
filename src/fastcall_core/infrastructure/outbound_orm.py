@@ -184,6 +184,8 @@ class OutboundCallModel(Base):
     communication_started_at = Column(DateTime(6), nullable=True)
     communication_ended_at = Column(DateTime(6), nullable=True)
     communication_channel_uuid = Column(String(64), nullable=True)
+    line_attempt_at = Column(DateTime(6), nullable=True)
+    unanswered_confirmed_at = Column(DateTime(6), nullable=True)
     communication_fact_status = Column(String(16), nullable=True)
     communication_fact_version = Column(BigInteger, nullable=False, server_default="0")
 

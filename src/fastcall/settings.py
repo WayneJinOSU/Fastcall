@@ -41,6 +41,7 @@ class Settings:
     tenant_creation_mode: str = "disabled"
     tenant_allowlist: tuple[str, ...] = ()
     billing_enabled: bool = False
+    line_cost_estimation_enabled: bool = False
     cell_stale_seconds: int = 30
 
     @classmethod
@@ -78,6 +79,7 @@ class Settings:
                 value.strip() for value in os.getenv("FASTCALL_TENANT_ALLOWLIST", "").split(",")
             ))),
             billing_enabled=_env_bool("FASTCALL_BILLING_ENABLED", False),
+            line_cost_estimation_enabled=_env_bool("FASTCALL_LINE_COST_ESTIMATION_ENABLED", False),
             cell_stale_seconds=int(os.getenv("FASTCALL_CELL_STALE_SECONDS", "30")),
         )
 

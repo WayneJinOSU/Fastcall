@@ -264,8 +264,14 @@ class BillingCostService:
         entries = self.uow.billing_costs.list_period_entries(
             scope.organization_id, scope.tenant_id, period
         )
+        line_estimates = {
+            estimate.call_id: estimate
+            for estimate in self.uow.line_costs.list_estimates_for_calls(
+                scope.organization_id, scope.tenant_id, [charge.call_id for charge in charges]
+            )
+        }
         if recalculate:
-            for item in [*charges, *entries]:
+            for item in [*charges, *entries, *line_estimates.values()]:
                 item.reporting_amount = None
                 item.reporting_currency = None
                 item.fx_rate_id = None
@@ -286,30 +292,55 @@ class BillingCostService:
             if charge.status != "priced":
                 missing.append(f"charge:{charge.call_id}")
                 continue
-            revenue += self._convert(
+            revenue += self._convert_or_missing(
                 scope, period, Decimal(charge.amount_minor or 0) / 100,
                 charge.currency, reporting_currency, charge,
+                missing, f"fx_revenue:{charge.call_id}",
             )
             call = call_map[charge.call_id]
             call_entries = entries_by_call.get(charge.call_id, [])
-            if call and call.dial_requested_at is not None:
-                selected = self._select(call_entries, "line")
-                if selected is None:
+            if call and any((
+                call.dial_requested_at, getattr(call, "line_attempt_at", None), call.ringing_at,
+                call.communication_started_at, call.communication_channel_uuid,
+            )):
+                reconciled = [
+                    entry for entry in call_entries
+                    if entry.component == "line" and entry.basis == "reconciled"
+                ]
+                current_estimate = line_estimates.get(charge.call_id)
+                line_not_applicable = (
+                    not reconciled and current_estimate is not None
+                    and current_estimate.status == "not_applicable"
+                )
+                if len(reconciled) > 1:
+                    selected = None
+                    missing.append(f"line_conflict:{charge.call_id}")
+                elif reconciled:
+                    selected = reconciled[0]
+                elif current_estimate is not None:
+                    selected = current_estimate if current_estimate.status == "estimated" else None
+                else:
+                    selected = self._select(call_entries, "line")
+                if line_not_applicable:
+                    pass
+                elif selected is None:
                     missing.append(f"line:{charge.call_id}")
                 else:
-                    line_cost += self._convert(
+                    line_cost += self._convert_or_missing(
                         scope, period, selected.amount, selected.currency,
                         reporting_currency, selected,
+                        missing, f"fx_line:{charge.call_id}",
                     )
-                    estimated = estimated or selected.basis == "estimated"
+                    estimated = estimated or getattr(selected, "basis", "estimated") == "estimated"
             if charge.communication_started_at is not None:
                 selected = self._select(call_entries, "ai")
                 if selected is None:
                     missing.append(f"ai:{charge.call_id}")
                 else:
-                    ai_cost += self._convert(
+                    ai_cost += self._convert_or_missing(
                         scope, period, selected.amount, selected.currency,
                         reporting_currency, selected,
+                        missing, f"fx_ai:{charge.call_id}",
                     )
                     estimated = True
         dedicated = [entry for entry in period_entries if entry.tenant_id == scope.tenant_id and entry.is_complete]
@@ -328,10 +359,13 @@ class BillingCostService:
                 ) == dedicated[0].source_call_count
             )
             if valid:
-                missing = [item for item in missing if not item.startswith("line:")]
-                line_cost = self._convert(
+                missing = [
+                    item for item in missing
+                    if not item.startswith(("line:", "fx_line:", "line_conflict:"))
+                ]
+                line_cost = self._convert_or_missing(
                     scope, period, dedicated[0].amount, dedicated[0].currency,
-                    reporting_currency, dedicated[0],
+                    reporting_currency, dedicated[0], missing, "fx_line_period",
                 )
             else:
                 missing.append("line_period_coverage")
@@ -347,6 +381,15 @@ class BillingCostService:
             "estimated": estimated, "missing_components": sorted(set(missing)),
             "cost_status": "incomplete" if missing else ("estimated" if estimated else "reconciled"),
         }
+
+    def _convert_or_missing(self, scope, period, amount, currency, reporting_currency, item, missing, key):
+        try:
+            return self._convert(scope, period, amount, currency, reporting_currency, item)
+        except RobotConfigError as error:
+            if error.code != "BILLING_FX_REQUIRED":
+                raise
+            missing.append(key)
+            return Decimal(0)
 
     def _convert(self, scope, period, amount, currency, reporting_currency, item):
         if amount == 0 and currency is None:

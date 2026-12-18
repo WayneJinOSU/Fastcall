@@ -40,9 +40,14 @@ class SqlAlchemyBillingRepository:
             select(CallChargeModel).where(*conditions).execution_options(populate_existing=True)
         ).scalar_one_or_none()
 
-    def charge_for_update(self, call_id):
+    def charge_for_update(self, call_id, organization_id=None, tenant_id=None):
+        conditions = [CallChargeModel.call_id == call_id]
+        if organization_id is not None:
+            conditions.append(CallChargeModel.organization_id == organization_id)
+        if tenant_id is not None:
+            conditions.append(CallChargeModel.tenant_id == tenant_id)
         return self.session.execute(
-            select(CallChargeModel).where(CallChargeModel.call_id == call_id).with_for_update()
+            select(CallChargeModel).where(*conditions).with_for_update()
         ).scalar_one_or_none()
 
     def list_pending_call_ids(self, after_id=None, limit=50):

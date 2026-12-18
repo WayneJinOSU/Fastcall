@@ -150,6 +150,7 @@ class SchemaStartupTests(unittest.TestCase):
             "outbound_call", "call_event", "call_blacklist", "webhook_delivery",
             "scheduler_state", "outbound_call_analysis", "console_user", "adapter_cell",
             "billing_rate", "call_charge", "billing_cost_entry", "billing_fx_rate",
+            "supplier_cost_rate_version", "call_line_cost_estimate", "line_cost_estimation_state",
         ]
         with patch("fastcall.infrastructure.database.inspect") as inspector:
             inspector.return_value.get_table_names.return_value = tables
@@ -167,6 +168,7 @@ class SchemaStartupTests(unittest.TestCase):
             "outbound_call", "call_event", "call_blacklist", "webhook_delivery",
             "scheduler_state", "outbound_call_analysis", "console_user", "adapter_cell",
             "billing_rate", "call_charge", "billing_cost_entry", "billing_fx_rate",
+            "supplier_cost_rate_version", "call_line_cost_estimate", "line_cost_estimation_state",
         ]
         columns = {
             "origin", "mock_browser_uuid", "claim_generation", "dial_phase",
@@ -182,6 +184,8 @@ class SchemaStartupTests(unittest.TestCase):
             "outbound_proxy", "auth_realm", "from_domain",
             "communication_started_at", "communication_ended_at", "communication_channel_uuid",
             "communication_fact_status", "communication_fact_version",
+            "line_attempt_at", "unanswered_confirmed_at", "rate_version_id", "state_version", "revision",
+            "unit_cost_per_minute", "minimum_billable_seconds", "billing_increment_seconds", "enabled_at",
             "billing_enabled_at", "billing_policy_version", "billing_currency", "billing_timezone",
             "country_code", "number_type", "destination_prefix", "billing_eligible",
             "destination_ciphertext", "status", "entry_key", "scope_type", "component", "basis",
@@ -197,7 +201,13 @@ class SchemaStartupTests(unittest.TestCase):
                 {"name": "uq_api_credential_active_main", "unique": True, "column_names": ["active_main_tenant_id"]},
             ]
             inspector.return_value.get_check_constraints.side_effect = lambda table: [
-                {"name": f"ck_{table}_quota"}
+                {"name": name} for name in {
+                    "supplier_cost_rate_version": {
+                        "ck_supplier_cost_increment", "ck_supplier_cost_minimum_grid",
+                        "ck_supplier_cost_unit_nonnegative", "ck_supplier_cost_connection_nonnegative",
+                    },
+                    "call_line_cost_estimate": {"ck_line_cost_estimate_status"},
+                }.get(table, {f"ck_{table}_quota"})
             ]
             database.verify()
             inspector.return_value.get_columns.side_effect = lambda table: [
@@ -221,6 +231,8 @@ class SchemaStartupTests(unittest.TestCase):
                         "outbound_proxy", "auth_realm", "from_domain",
             "communication_started_at", "communication_ended_at", "communication_channel_uuid",
             "communication_fact_status", "communication_fact_version",
+            "line_attempt_at", "unanswered_confirmed_at", "rate_version_id", "state_version", "revision",
+            "unit_cost_per_minute", "minimum_billable_seconds", "billing_increment_seconds", "enabled_at",
             "billing_enabled_at", "billing_policy_version", "billing_currency", "billing_timezone",
             "country_code", "number_type", "destination_prefix", "billing_eligible",
             "destination_ciphertext", "status", "entry_key", "scope_type", "component", "basis",

@@ -3,6 +3,7 @@ import {
   BillingRate, BillingRateInput, TenantBillingConfig, closeBillingRate,
   configureTenantBilling, createBillingRate,
 } from './api';
+import SupplierRatePanel from './SupplierRatePanel';
 
 function initialRate(config: TenantBillingConfig | null): BillingRateInput {
   return {
@@ -103,5 +104,6 @@ export default function BillingAdminPanel({ config, rates, onChanged }: {
       {rates.map(item => <tr key={item.rate_id}><td>{item.country_code}</td><td>{item.number_type}</td><td><code>{item.destination_prefix}</code></td><td>{item.currency} {item.unit_price_per_minute}</td><td>{item.currency} {item.connection_fee}</td><td><button type="button" className="button small" disabled={saving} onClick={() => void closeRate(item)}>结束</button></td></tr>)}
     </tbody></table></div>}
     </div>
+    <SupplierRatePanel onChanged={onChanged} />
   </details>;
 }

@@ -104,8 +104,9 @@ class BillingCostTests(unittest.TestCase):
     def test_usd_ai_cost_uses_versioned_fx_snapshot(self):
         self._cost(amount="0.05")
         self._cost(component="ai", basis="estimated", amount="0.02", currency="USD", source_ref="agent-usd")
-        with self.assertRaisesRegex(Exception, "FX rate is required"):
-            self.service.margin(DEFAULT_TENANT_SCOPE, "2026-01")
+        result = self.service.margin(DEFAULT_TENANT_SCOPE, "2026-01")
+        self.assertIsNone(result["margin"])
+        self.assertIn("fx_ai:call_1", result["missing_components"])
         fx = self.service.create_fx(DEFAULT_TENANT_SCOPE, {
             "billing_period": "2026-01", "base_currency": "USD", "quote_currency": "CNY",
             "rate": Decimal("7.0"), "source": "manual-test",

@@ -33,6 +33,9 @@ REQUIRED_TABLES = {
     "call_charge",
     "billing_cost_entry",
     "billing_fx_rate",
+    "supplier_cost_rate_version",
+    "call_line_cost_estimate",
+    "line_cost_estimation_state",
 }
 REQUIRED_NULLABLE_COLUMNS = {
     "robot_app": {"max_concurrent_calls", "calls_per_minute", "next_dial_at"},
@@ -49,6 +52,11 @@ REQUIRED_CHECK_CONSTRAINTS = {
     "robot_app": {"ck_robot_app_quota"},
     "outbound_task": {"ck_outbound_task_quota"},
     "scheduler_state": {"ck_scheduler_state_quota"},
+    "supplier_cost_rate_version": {
+        "ck_supplier_cost_increment", "ck_supplier_cost_minimum_grid",
+        "ck_supplier_cost_unit_nonnegative", "ck_supplier_cost_connection_nonnegative",
+    },
+    "call_line_cost_estimate": {"ck_line_cost_estimate_status"},
 }
 REQUIRED_COLUMNS = {
     "tenant": {"billing_enabled_at", "billing_policy_version", "billing_currency", "billing_timezone"},
@@ -56,6 +64,12 @@ REQUIRED_COLUMNS = {
     "call_charge": {"organization_id", "tenant_id", "billing_eligible", "destination_ciphertext", "status"},
     "billing_cost_entry": {"entry_key", "organization_id", "scope_type", "component", "basis", "amount", "currency"},
     "billing_fx_rate": {"organization_id", "billing_period", "base_currency", "quote_currency", "version", "rate"},
+    "supplier_cost_rate_version": {
+        "organization_id", "trunk_id", "country_code", "number_type", "destination_prefix",
+        "unit_cost_per_minute", "minimum_billable_seconds", "billing_increment_seconds",
+    },
+    "call_line_cost_estimate": {"organization_id", "tenant_id", "status", "revision", "state_version"},
+    "line_cost_estimation_state": {"enabled_at"},
     "robot_app": {
         "organization_id", "tenant_id", "max_concurrent_calls",
         "calls_per_minute", "next_dial_at", "quota_version",
@@ -67,7 +81,8 @@ REQUIRED_COLUMNS = {
         "trunk_id", "failover_from_call_id", "route_attempt_no", "failover_reason", "raw_sip_status",
         "adapter_owner_epoch", "adapter_owner_lease_until", "originate_deadline_at",
         "cell_id", "freeswitch_instance_id", "communication_started_at", "communication_ended_at",
-        "communication_channel_uuid", "communication_fact_status", "communication_fact_version",
+        "communication_channel_uuid", "line_attempt_at", "unanswered_confirmed_at",
+        "communication_fact_status", "communication_fact_version",
     },
     "webhook_delivery": {"organization_id", "tenant_id"},
     "call_blacklist": {"organization_id", "tenant_id"},

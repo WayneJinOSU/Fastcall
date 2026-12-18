@@ -77,6 +77,21 @@ class CommunicationFactProjectorTests(unittest.TestCase):
         self.assertEqual(call.state_version, state_version)
         self.assertEqual(call.status, "succeeded")
 
+    def test_create_and_terminal_event_confirm_line_attempt_and_unanswered(self):
+        call = self.uow.session.get(OutboundCallModel, "call_1")
+        call.answered_at = None
+        call.status = "failed"
+        self.uow.commit()
+        started = NOW - datetime.timedelta(seconds=5)
+        self._project("CHANNEL_CREATE", started, event_id="create-unanswered")
+        self._project("CHANNEL_HANGUP_COMPLETE", NOW, event_id="end-unanswered")
+
+        call = self.uow.session.get(OutboundCallModel, "call_1")
+        self.assertEqual(call.line_attempt_at, started)
+        self.assertEqual(call.unanswered_confirmed_at, NOW)
+        self.assertIsNone(call.communication_started_at)
+        self.assertEqual(self.uow.communication_facts.list_recovery_call_ids(), ["call_1"])
+
     def test_out_of_order_events_pair_by_channel_and_do_not_change_existing_end(self):
         later = NOW + datetime.timedelta(seconds=90)
         earliest_end = NOW + datetime.timedelta(seconds=60)
@@ -101,6 +116,13 @@ class CommunicationFactProjectorTests(unittest.TestCase):
         self._project("CHANNEL_DESTROY", NOW + datetime.timedelta(seconds=1), event_id="reliable-end")
         call = self.uow.session.get(OutboundCallModel, "call_1")
         self.assertEqual(call.communication_fact_status, "ready")
+
+    def test_answer_with_invalid_timestamp_is_not_confirmed_unanswered(self):
+        self._project("CHANNEL_ANSWER", NOW, event_id="unreliable-answer", source_timestamp=None)
+        self._project("CHANNEL_DESTROY", NOW + datetime.timedelta(seconds=1), event_id="end-after-unreliable-answer")
+        call = self.uow.session.get(OutboundCallModel, "call_1")
+        self.assertIsNone(call.unanswered_confirmed_at)
+        self.assertEqual(call.communication_fact_status, "fact_pending")
 
     def test_hangup_complete_preferred_over_destroy_even_when_later(self):
         destroy_at = NOW + datetime.timedelta(seconds=50)

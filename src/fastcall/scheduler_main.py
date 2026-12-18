@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 
 from fastcall.application.billing import BillingCoordinator
 from fastcall.application.global_dial_quota import GlobalDialQuotaUseCase
+from fastcall.application.line_costs import LineCostEstimateService
 from fastcall.application.scheduler import DialScheduler
 from fastcall.infrastructure.database import Database
 from fastcall.infrastructure.dispatch_client import AdapterDispatchClient
@@ -43,6 +44,7 @@ async def run_scheduler():
     )
     secret_codec = secret_codec_from_env()
     billing_coordinator = BillingCoordinator(uow_factory, secret_codec)
+    line_cost_estimates = LineCostEstimateService(uow_factory, secret_codec)
     scheduler = DialScheduler(
         uow_factory, dispatcher, secret_codec, phone_hmac_from_env(),
         global_max_concurrent=global_max_concurrent,
@@ -59,8 +61,16 @@ async def run_scheduler():
                 except Exception:
                     logger.exception("Billing coordinator iteration failed")
             await asyncio.sleep(1)
+    async def line_cost_loop():
+        while True:
+            if settings.line_cost_estimation_enabled:
+                try:
+                    await asyncio.to_thread(line_cost_estimates.process_pending)
+                except Exception:
+                    logger.exception("Line cost estimation iteration failed")
+            await asyncio.sleep(1)
     try:
-        await asyncio.gather(scheduler.run(), billing_loop())
+        await asyncio.gather(scheduler.run(), billing_loop(), line_cost_loop())
     finally:
         database.close()
 

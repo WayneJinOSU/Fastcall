@@ -219,3 +219,47 @@
     width: 100%;
   }
 }
+
+
+.supplier-rate-panel {
+  margin-top: 18px;
+}
+
+.supplier-rate-form {
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+}
+
+.supplier-rate-table,
+.line-estimate-table {
+  min-width: 980px;
+}
+
+.supplier-rate-table td,
+.line-estimate-table td {
+  font-variant-numeric: tabular-nums;
+}
+
+.line-estimate-table th:nth-child(1) { width: 27%; }
+.line-estimate-table th:nth-child(2) { width: 18%; }
+.line-estimate-table th:nth-child(3) { width: 13%; }
+.line-estimate-table th:nth-child(4) { width: 12%; }
+.line-estimate-table th:nth-child(5) { width: 11%; }
+.line-estimate-table th:nth-child(6) { width: 12%; }
+.line-estimate-table th:nth-child(7) { width: 7%; }
+
+#line-cost-reason {
+  width: 100%;
+  padding: 9px 10px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  resize: vertical;
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
+}

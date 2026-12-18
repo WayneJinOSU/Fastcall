@@ -73,6 +73,8 @@ class CommunicationFactProjector:
         hangup_complete_at = None
         destroy_at = None
         channel_uuid = None
+        line_attempt_at = None
+        answer_observed = False
         missing_source_time = False
         for event in events:
             event_channel = event.payload_json.get("channel_uuid")
@@ -86,10 +88,17 @@ class CommunicationFactProjector:
             ):
                 return {"communication_fact_status": "exception"}
             channel_uuid = event_channel
+            if event.event_type == "CHANNEL_ANSWER":
+                answer_observed = True
             occurred_at = _source_time(event)
             if occurred_at is None:
                 missing_source_time = True
                 continue
+            if event.event_type in {
+                "CHANNEL_CREATE", "CHANNEL_PROGRESS", "CHANNEL_PROGRESS_MEDIA",
+                "CHANNEL_ANSWER", "CHANNEL_HANGUP_COMPLETE", "CHANNEL_DESTROY",
+            }:
+                line_attempt_at = min(line_attempt_at or occurred_at, occurred_at)
             if event.event_type == "CHANNEL_ANSWER":
                 started_at = min(started_at or occurred_at, occurred_at)
             elif event.event_type == "CHANNEL_HANGUP_COMPLETE":
@@ -107,5 +116,7 @@ class CommunicationFactProjector:
             "communication_started_at": started_at,
             "communication_ended_at": ended_at,
             "communication_channel_uuid": channel_uuid,
+            "line_attempt_at": line_attempt_at,
+            "unanswered_confirmed_at": ended_at if not answer_observed else None,
             "communication_fact_status": status,
         }

@@ -108,6 +108,32 @@ class BillingRateRequest(RequestModel):
         return value
 
 
+class SupplierCostRateRequest(RequestModel):
+    trunk_id: str = Field(min_length=1, max_length=40)
+    country_code: str = Field(pattern=r"^[A-Z]{2}$")
+    number_type: str = Field(pattern=r"^(any|landline|mobile)$")
+    destination_prefix: str = Field(pattern=r"^\+[0-9]{1,31}$")
+    currency: str = Field(pattern=r"^(CNY|USD|EUR)$")
+    unit_cost_per_minute: Decimal = Field(ge=0)
+    connection_fee: Decimal = Field(default=0, ge=0)
+    minimum_billable_seconds: int = Field(default=0, ge=0)
+    billing_increment_seconds: int = Field(default=1, gt=0)
+    effective_from: datetime.datetime
+    effective_to: datetime.datetime | None = None
+
+    @field_validator("effective_from", "effective_to")
+    @classmethod
+    def require_offset(cls, value):
+        if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+            raise ValueError("effective time must include an offset")
+        return value
+
+
+class LineCostRecalculateRequest(RequestModel):
+    expected_revision: int = Field(ge=0)
+    reason: str = Field(min_length=1, max_length=500)
+
+
 class TenantStatusRequest(RequestModel):
     status: str
 

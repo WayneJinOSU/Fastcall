@@ -622,6 +622,52 @@ owner 接口使用 `console_owner_session` 或 `console_owner_write_session`，�
 
 DDL 只新增列/表和索引，旧代码可继续忽略；先升级并验证全部 Cell 的事实投影，再开启计费协调。回滚优先关闭 `FASTCALL_BILLING_ENABLED`，保留费用和成本数据，不删列删表。计费没有外部支付副作用，错误费用通过显式重算/后续调整处理，不能靠 Git 回滚消除。
 
+### 15.11 供应商线路成本自动估算（首版实施范围）
+
+首版只根据供应商成本费率自动形成线路估算，实际 CDR、供应商账单、reconciled 实账选择及人工对账工作流不在本期。只处理已有 `call_charge` 计费上下文的正式 Call；未启用销售计费的 Tenant 不生成线路估算，因此不新增另一套成本资格上下文。普通 Tenant 的接口和页面继续只包含销售费率与应收费用，成本费率、Trunk、估算金额和重试原因只对 owner 开放。
+
+#### 费率与公式
+
+新增 `supplier_cost_rate_version`，按 Organization + Trunk 配置国家、号码类型、目的地前缀、原币、每分钟成本、接通费、最低计费秒数、计费步长、生效区间和不可变版本。只有 `effective_to` 能从空关闭一次，其余业务字段不可修改；新增和关闭均写审计。先按 `communication_started_at` 过滤左闭右开的有效区间，再选择精确号码类型、最长前缀和该优先级下最新生效版本；跨国或同优先级歧义拒绝计算。创建和关闭费率时锁 Trunk 并检查重叠区间。
+
+首版公式固定为 `grid_minimum_v1`：
+
+```text
+actual_seconds = answer 到 end 的整数微秒差向上取整到秒
+rounded_seconds = ceil(actual_seconds / billing_increment_seconds) × billing_increment_seconds
+charged_seconds = max(minimum_billable_seconds, rounded_seconds)
+estimated_cost = charged_seconds / 60 × unit_cost_per_minute + connection_fee
+```
+
+`billing_increment_seconds > 0`，`minimum_billable_seconds >= 0` 且必须是步长的整数倍；单价和接通费不得为负。金额使用 Decimal，最终仅 `ROUND_HALF_UP` 到 6 位，不使用客户费用的 minor 舍入规则。已接听 0 秒同样应用最低时长和接通费。
+
+线路尝试 `line_attempt_confirmed` 由现有 `ringing_at/answered_at/communication_started_at` 任一非空，或经过 Trunk、origination UUID、Cell/incarnation/channel 校验的 FreeSWITCH create/progress/answer/hangup/destroy 事件证明；校验结果必须在事实产生时持久化，不能用当前注册状态反推历史。`dial_requested_at/dialing_at/dial_acknowledged_at` 只表示控制面授权或 FreeSWITCH 接受异步命令，均不足以证明供应商线路已实际尝试。没有上述证据为 `not_applicable`，仅有请求或授权未知时保持 `fact_pending`。有可靠线路尝试且确认未接听时估算为 0，不收接通费；可靠 answer + end 才正常估算。缺 answer、缺 end、时间冲突或无法确认未接听时为 `fact_pending/exception`，缺费率、缺 Trunk 和事实异常均不得写成 0。扫描只接受 `call_charge.billing_eligible=true` 的正式资格，并校验 Call、Tenant、Organization 和 Trunk 归属一致。
+
+#### 当前估算与持久恢复
+
+新增 `call_line_cost_estimate`，每 Call 一条当前记录，同时承载调度状态和估算结果：
+
+- `status = not_applicable/fact_pending/rate_required/estimated/stale/exception`，以及 `reason_code/retry_count/next_attempt_at/state_version`。
+- 实际秒数、供应商计费秒数、原始时间差、完整费率规则快照和选中的费率版本 ID。
+- 事实版本、事实语义哈希、计算输入哈希、公式版本和匹配器版本。
+- 未舍入金额、最终估算金额、币种、结果 revision、计算时间和计算来源。
+
+首次扫描即可创建状态行，因此缺费率或临时错误也有持久退避状态。`state_version` 在自动状态变化时递增，结果 `revision` 只在有效结果首次形成或 owner 显式重算时递增。自动发现语义变化只冻结原金额并标记 `stale`，不得修改金额或结果 revision；owner 重算才更新结果并原子写入操作者、原因、旧/新 revision、费率版本、完整规则快照、事实哈希、旧/新金额和计算来源。自动任务与 owner 重算都按 `call_id` 锁当前行，唯一键保证每 Call 只有一条当前估算。
+
+现有 Scheduler 扩展独立 UOW 的线路估算扫描，不新增 Deployment，由 `FASTCALL_LINE_COST_ESTIMATION_ENABLED=false` 默认关闭。`line_cost_estimation_state` 在首次启用时持久化启用水位，自动扫描只覆盖水位后的 `call_charge`，重启后继续恢复而不把全部历史当作待办；历史回填只允许 owner 显式执行。通信事实投影在既有 `outbound_call.line_attempt_at` 固化经 Trunk、origination UUID、Cell/incarnation/channel 校验的 create/progress/answer/hangup/destroy 证据，create 后未接听的 Call 也能区分未走线与未接听。
+
+扫描覆盖已具备条件但无估算、到期重试、事实版本或语义哈希变化三类，使用 keyset 分页、完成回绕、有界批量、指数退避上限和确定性抖动；结构性事实冲突进入 `exception` 不自动重试，缺费率和临时错误可恢复。首次估算可在补录费率后自动形成；已有估算不受追溯调价影响，只能 owner 显式重算。answer/end/channel 语义不变时只升级事实版本，语义变化标 `stale` 等待人工命令。估算失败不影响电话、销售账、Outbox 或现有计费协调。
+
+新估算不写入 `billing_cost_entry`，查询直接读取 `call_line_cost_estimate`；旧 `estimated` 仅作为尚无新估算时的历史 fallback，二者不叠加。成本选择固定为完整专属 Trunk 实账或 Call reconciled > 状态为 `estimated` 的新线路估算 > 旧 estimated，覆盖不足或冲突继续显示缺失，不能退回估算。`stale` 只保留用于审计和人工比较，不参与当前成本总额、毛利或完整性计算；owner 重算成功前该 Call 按待重算处理。估算原币复用现有账期 FX 快照物化 `reporting_amount/reporting_currency/fx_rate_id`，缺汇率时毛利为空，不跨币种直接相加或动态换汇。历史回填只允许 owner 显式执行。新增估算开关默认关闭，回滚只停止新自动估算，保留已有记录和 owner 查询。
+
+owner BFF 提供成本费率新增/关闭、估算 keyset 分页列表和带原因及期望 revision 的显式重算；所有 cursor 绑定 Organization/Tenant scope，写接口要求 owner + CSRF。页面展示 `fact_pending/rate_required/stale/exception`、重试原因和下次时间，并支持提交重算原因；普通角色访问这些接口返回 403。
+
+#### owner Console 与验收
+
+owner 在账单“费率与配置”中分别管理客户综合售价和供应商成本费率，供应商区域展示 Trunk、国家/类型、前缀、分钟成本、接通费、最低秒数、步长和生效时间，沿用现有 `panel`、`data-table`、`record-switch`、表单、按钮、分页、空态和错误组件，不引入第二套视觉。成本与毛利区域继续展示当前估算总额，普通 Tenant 不出现该区域及任何成本字段。
+
+验收至少覆盖：已接听 0/1/59/60/61 秒、最低时长与步长组合、接通费只收一次、可靠未接听与未拨出的区别、缺 answer/end、最长前缀与号码类型、跨国歧义、费率版本快照、追溯调价不改旧估算、owner 显式重算及审计、缺费率恢复、事实语义变化、自动任务与人工重算并发、跨 Organization/Tenant 隔离和普通角色 403。前端验证 owner 配置与估算展示、普通角色无成本内容、表格/分页/空态及生产构建；最终执行真实 BFF、数据库和生产页面验收。
+
 客户售价以合同约定的内部通信事实为准，运营商 billsec 差异体现在成本账。AI 成本始终是估算；共享线路实际成本可能只能到 Organization/Trunk 账期。在线支付、钱包、授信冻结、正式不可变发票和自动 CDR 对账均属于后续需求，不在本 MVP 中预建。
 
 本方案经过只读代码审查和 Codex 架构讨论；三个阶段均已实现，并通过 core/Adapter/FastCall/架构测试、前端测试和 Codex 代码评审。

@@ -1,7 +1,14 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import BillingPage from './BillingPage';
-import { getBillingCharges, getBillingMargin, getBillingRates, getBillingSummary, getTenantBilling, createBillingRate } from './api';
+import {
+  createBillingRate, createSupplierCostRate, getBillingCharges, getBillingMargin,
+  getBillingRates, getBillingSummary, getLineCostEstimates, getSupplierCostRates,
+  getTenantBilling, recalculateLineCost,
+} from './api';
+import { listTrunks } from '../team/api';
+
+vi.mock('../team/api', () => ({ listTrunks: vi.fn() }));
 
 vi.mock('./api', () => ({
   getBillingRates: vi.fn(),
@@ -12,6 +19,11 @@ vi.mock('./api', () => ({
   configureTenantBilling: vi.fn(),
   createBillingRate: vi.fn(),
   closeBillingRate: vi.fn(),
+  getSupplierCostRates: vi.fn(),
+  createSupplierCostRate: vi.fn(),
+  closeSupplierCostRate: vi.fn(),
+  getLineCostEstimates: vi.fn(),
+  recalculateLineCost: vi.fn(),
 }));
 
 describe('BillingPage', () => {
@@ -40,6 +52,14 @@ describe('BillingPage', () => {
       tenant_id: 'tenant_default', enabled: false, currency: 'CNY',
       timezone: 'Asia/Shanghai', billing_policy_version: 0,
     });
+    vi.mocked(listTrunks).mockResolvedValue({ items: [] });
+    vi.mocked(getSupplierCostRates).mockResolvedValue({ items: [] });
+    vi.mocked(getLineCostEstimates).mockResolvedValue({ items: [{
+      call_id: 'call_12345678901234567890', billing_period: '2026-01', trunk_id: 'trunk-1',
+      status: 'estimated', reason_code: null, next_attempt_at: null,
+      actual_seconds: 61, charged_seconds: 120, unit_cost_per_minute: '0.020000',
+      connection_fee: '0.039000', currency: 'EUR', amount: '0.079000', revision: 1,
+    }], total: 1, next_cursor: null });
   });
 
   it('shows country rates and customer charges without provider cost details', async () => {
@@ -101,6 +121,27 @@ describe('BillingPage', () => {
     expect(screen.getByRole('heading', { name: '费用账单' })).toBeInTheDocument();
   });
 
+  it('lets the owner add a supplier cost rate and recalculate an estimate', async () => {
+    vi.mocked(listTrunks).mockResolvedValue({ items: [{ trunk_id: 'trunk-1', display_name: '12voip' }] } as any);
+    vi.mocked(createSupplierCostRate).mockResolvedValue({ rate_version_id: 'cost-rate-1' } as any);
+    vi.mocked(recalculateLineCost).mockResolvedValue({ call_id: 'call_12345678901234567890', revision: 2 } as any);
+    render(<MemoryRouter initialEntries={['/billing?period=2026-01&tab=rates']}><BillingPage role="owner" /></MemoryRouter>);
+
+    fireEvent.click(await screen.findByText('供应商成本费率'));
+    fireEvent.change(await screen.findByLabelText('最低计费秒数'), { target: { value: '60' } });
+    fireEvent.change(screen.getByLabelText('计费步长'), { target: { value: '60' } });
+    fireEvent.click(screen.getByRole('button', { name: '添加成本费率' }));
+    await waitFor(() => expect(createSupplierCostRate).toHaveBeenCalledWith(expect.objectContaining({
+      trunk_id: 'trunk-1', minimum_billable_seconds: 60, billing_increment_seconds: 60,
+    })));
+
+    fireEvent.click(screen.getByRole('tab', { name: '线路估算' }));
+    fireEvent.click(await screen.findByRole('button', { name: '重算' }));
+    fireEvent.change(screen.getByLabelText('重算原因'), { target: { value: '修正最低计费规则' } });
+    fireEvent.click(screen.getByRole('button', { name: '确认重算' }));
+    await waitFor(() => expect(recalculateLineCost).toHaveBeenCalledWith('call_12345678901234567890', 1, '修正最低计费规则'));
+  });
+
   it('lets the owner add a country rate', async () => {
     vi.mocked(createBillingRate).mockResolvedValue({
       rate_id: 'rate-new', country_code: 'US', number_type: 'any', destination_prefix: '+1',
@@ -111,10 +152,11 @@ describe('BillingPage', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: '费率与配置' }));
     fireEvent.click(await screen.findByText('仅超级管理员可见，点击展开'));
-    fireEvent.change(await screen.findByLabelText('国家代码'), { target: { value: 'US' } });
-    fireEvent.change(screen.getByLabelText('目的地前缀'), { target: { value: '+1' } });
-    fireEvent.change(screen.getByLabelText('分钟售价'), { target: { value: '0.020000' } });
-    fireEvent.change(screen.getByLabelText('每次接通费'), { target: { value: '0.039000' } });
+    const customerRateFields = within(document.querySelector('form.billing-rate-form:not(.supplier-rate-form)')!);
+    fireEvent.change(customerRateFields.getByLabelText('国家代码'), { target: { value: 'US' } });
+    fireEvent.change(customerRateFields.getByLabelText('目的地前缀'), { target: { value: '+1' } });
+    fireEvent.change(customerRateFields.getByLabelText('分钟售价'), { target: { value: '0.020000' } });
+    fireEvent.change(customerRateFields.getByLabelText('每次接通费'), { target: { value: '0.039000' } });
     fireEvent.change(screen.getByLabelText('账单币种'), { target: { value: 'EUR' } });
     fireEvent.click(screen.getByRole('button', { name: '添加费率' }));
 

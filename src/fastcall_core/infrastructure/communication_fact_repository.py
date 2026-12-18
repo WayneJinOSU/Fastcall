@@ -4,6 +4,12 @@ from fastcall_core.domain.errors import RobotConfigError
 from fastcall_core.infrastructure.outbound_orm import CallEventModel, OutboundCallModel
 
 
+CHANNEL_FACT_EVENTS = (
+    "CHANNEL_CREATE", "CHANNEL_PROGRESS", "CHANNEL_PROGRESS_MEDIA",
+    "CHANNEL_ANSWER", "CHANNEL_HANGUP_COMPLETE", "CHANNEL_DESTROY",
+)
+
+
 class SqlAlchemyCommunicationFactRepository:
     def __init__(self, session):
         self.session = session
@@ -20,9 +26,7 @@ class SqlAlchemyCommunicationFactRepository:
         conditions = [
             CallEventModel.source == "freeswitch",
             CallEventModel.call_id == call_id,
-            CallEventModel.event_type.in_((
-                "CHANNEL_ANSWER", "CHANNEL_HANGUP_COMPLETE", "CHANNEL_DESTROY",
-            )),
+            CallEventModel.event_type.in_(CHANNEL_FACT_EVENTS),
         ]
         if current_event_id is not None:
             conditions.append(or_(
@@ -42,9 +46,7 @@ class SqlAlchemyCommunicationFactRepository:
             CallEventModel.call_id == OutboundCallModel.id,
             CallEventModel.source == "freeswitch",
             CallEventModel.process_status == "processed",
-            CallEventModel.event_type.in_((
-                "CHANNEL_ANSWER", "CHANNEL_HANGUP_COMPLETE", "CHANNEL_DESTROY",
-            )),
+            CallEventModel.event_type.in_(CHANNEL_FACT_EVENTS),
         ).exists()
         conditions = [
             OutboundCallModel.status.in_(("succeeded", "failed", "cancelled", "unknown")),

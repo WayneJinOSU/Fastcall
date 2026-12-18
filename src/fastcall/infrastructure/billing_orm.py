@@ -42,6 +42,7 @@ class CallChargeModel(Base):
         ),
         Index("ix_call_charge_scope", "organization_id", "tenant_id", "billing_period", "call_id"),
         Index("ix_call_charge_status", "status", "call_id"),
+        Index("ix_call_charge_created", "created_at", "call_id"),
     )
 
     call_id = Column(String(40), ForeignKey("outbound_call.id"), primary_key=True)

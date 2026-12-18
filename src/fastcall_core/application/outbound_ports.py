@@ -138,6 +138,8 @@ class OutboundCallRecord:
     communication_started_at: datetime.datetime | None = None
     communication_ended_at: datetime.datetime | None = None
     communication_channel_uuid: str | None = None
+    line_attempt_at: datetime.datetime | None = None
+    unanswered_confirmed_at: datetime.datetime | None = None
     communication_fact_status: str | None = None
     communication_fact_version: int = 0
 

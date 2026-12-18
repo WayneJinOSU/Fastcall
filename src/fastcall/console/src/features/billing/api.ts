@@ -101,3 +101,62 @@ export function getBillingSummary(period: string, signal?: AbortSignal) {
 export function getBillingMargin(period: string, signal?: AbortSignal) {
   return api<BillingMargin>(`/billing/margin?${new URLSearchParams({ period })}`, { signal });
 }
+
+
+export type SupplierCostRate = {
+  rate_version_id: string;
+  trunk_id: string;
+  country_code: string;
+  number_type: 'any' | 'landline' | 'mobile';
+  destination_prefix: string;
+  currency: string;
+  unit_cost_per_minute: string;
+  connection_fee: string;
+  minimum_billable_seconds: number;
+  billing_increment_seconds: number;
+  effective_from: string;
+  effective_to: string | null;
+  revision: number;
+};
+
+export type SupplierCostRateInput = Omit<SupplierCostRate, 'rate_version_id' | 'revision'>;
+
+export type LineCostEstimate = {
+  call_id: string;
+  billing_period: string | null;
+  trunk_id: string | null;
+  status: string;
+  reason_code: string | null;
+  next_attempt_at: string | null;
+  actual_seconds: number | null;
+  charged_seconds: number | null;
+  unit_cost_per_minute: string | null;
+  connection_fee: string | null;
+  currency: string | null;
+  amount: string | null;
+  revision: number;
+};
+
+export function getSupplierCostRates(signal?: AbortSignal) {
+  return api<{ items: SupplierCostRate[] }>('/billing/supplier-rates', { signal });
+}
+
+export function createSupplierCostRate(input: SupplierCostRateInput) {
+  return api<SupplierCostRate>('/billing/supplier-rates', { method: 'POST', body: JSON.stringify(input) });
+}
+
+export function closeSupplierCostRate(rateId: string) {
+  return api<SupplierCostRate>(`/billing/supplier-rates/${rateId}/close`, { method: 'PUT' });
+}
+
+export function getLineCostEstimates(period: string, cursor?: string, limit = 20, signal?: AbortSignal) {
+  const params = new URLSearchParams({ period, limit: String(limit) });
+  if (cursor) params.set('cursor', cursor);
+  return api<{ items: LineCostEstimate[]; total: number; next_cursor: string | null }>(`/billing/line-estimates?${params}`, { signal });
+}
+
+export function recalculateLineCost(callId: string, expectedRevision: number, reason: string) {
+  return api<LineCostEstimate>(`/billing/line-estimates/${callId}/recalculate`, {
+    method: 'POST', body: JSON.stringify({ expected_revision: expectedRevision, reason }),
+  });
+}
