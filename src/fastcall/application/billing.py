@@ -19,6 +19,7 @@ def rate_view(rate):
         "destination_prefix": rate.destination_prefix,
         "currency": rate.currency,
         "unit_price_per_minute": str(rate.unit_price_per_minute),
+        "connection_fee": str(rate.connection_fee),
         "effective_from": rate.effective_from.isoformat() + "Z",
         "effective_to": rate.effective_to.isoformat() + "Z" if rate.effective_to else None,
         "revision": rate.revision,
@@ -49,6 +50,7 @@ def charge_view(charge):
             str(charge.unit_price_per_minute)
             if charge.unit_price_per_minute is not None else None
         ),
+        "connection_fee": str(charge.connection_fee) if charge.connection_fee is not None else None,
         "currency": charge.currency,
         "amount_minor": charge.amount_minor,
         "charge_revision": charge.charge_revision,
@@ -115,6 +117,7 @@ class BillingRateService:
             country_code=payload["country_code"], number_type=payload["number_type"],
             destination_prefix=payload["destination_prefix"], currency=payload["currency"],
             unit_price_per_minute=payload["unit_price_per_minute"],
+            connection_fee=payload.get("connection_fee", 0),
             effective_from=payload["effective_from"], effective_to=payload.get("effective_to"),
             created_by=actor, created_at=now, revision=1,
         )
@@ -207,7 +210,7 @@ class BillingCoordinator:
             communication_started_at=None, communication_ended_at=None,
             billable_seconds=None, source_fact_version=0,
             rate_id=None, country_code=None, number_type=None, matched_prefix=None,
-            unit_price_per_minute=None, currency=None, rounding_mode=None,
+            unit_price_per_minute=None, connection_fee=None, currency=None, rounding_mode=None,
             amount_minor=None, reporting_amount=None, reporting_currency=None,
             fx_rate_id=None, charge_revision=1, calculated_at=None,
             created_at=now, updated_at=now,
@@ -339,9 +342,12 @@ class BillingCoordinator:
         charge.number_type = rate.number_type
         charge.matched_prefix = rate.destination_prefix
         charge.unit_price_per_minute = rate.unit_price_per_minute
+        charge.connection_fee = rate.connection_fee
         charge.currency = rate.currency
         charge.rounding_mode = ROUNDING_MODE
-        charge.amount_minor = amount_minor(rate.unit_price_per_minute, seconds, rate.currency)
+        charge.amount_minor = amount_minor(
+            rate.unit_price_per_minute, seconds, rate.currency, rate.connection_fee
+        )
         charge.status = "priced"
         charge.reason_code = None
         charge.calculated_at = self.clock()

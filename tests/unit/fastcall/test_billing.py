@@ -261,6 +261,7 @@ class BillingTests(unittest.TestCase):
         self.assertEqual(amount_minor(Decimal("0.3"), 59, "CNY"), 30)
         self.assertEqual(amount_minor(Decimal("0.3"), 60, "CNY"), 30)
         self.assertEqual(amount_minor(Decimal("0.3"), 61, "CNY"), 31)
+        self.assertEqual(amount_minor(Decimal("0.02"), 60, "EUR", Decimal("0.039")), 6)
 
 
 if __name__ == "__main__":

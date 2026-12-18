@@ -21,6 +21,20 @@ def _utc(value):
     return value.astimezone(datetime.timezone.utc).replace(tzinfo=None) if value else None
 
 
+@router.get("/tenant")
+def get_tenant_billing(uow=Depends(get_uow), session=Depends(console_session)):
+    tenant = uow.billing.tenant(session.tenant_id, session.organization_id)
+    if tenant is None:
+        raise RobotConfigError("TENANT_NOT_FOUND", "Tenant not found")
+    return {
+        "tenant_id": tenant.id,
+        "enabled": tenant.billing_enabled_at is not None,
+        "currency": tenant.billing_currency,
+        "timezone": tenant.billing_timezone,
+        "billing_policy_version": tenant.billing_policy_version,
+    }
+
+
 @router.put("/tenant")
 def configure_tenant_billing(
     payload: TenantBillingRequest, uow=Depends(get_uow),

@@ -1,20 +1,24 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import BillingPage from './BillingPage';
-import { getBillingCharges, getBillingMargin, getBillingRates, getBillingSummary } from './api';
+import { getBillingCharges, getBillingMargin, getBillingRates, getBillingSummary, getTenantBilling, createBillingRate } from './api';
 
 vi.mock('./api', () => ({
   getBillingRates: vi.fn(),
   getBillingCharges: vi.fn(),
   getBillingSummary: vi.fn(),
   getBillingMargin: vi.fn(),
+  getTenantBilling: vi.fn(),
+  configureTenantBilling: vi.fn(),
+  createBillingRate: vi.fn(),
+  closeBillingRate: vi.fn(),
 }));
 
 describe('BillingPage', () => {
   beforeEach(() => {
     vi.mocked(getBillingRates).mockResolvedValue({ items: [{
       rate_id: 'rate-1', country_code: 'MX', number_type: 'mobile',
-      destination_prefix: '+52', currency: 'CNY', unit_price_per_minute: '0.300000',
+      destination_prefix: '+52', currency: 'CNY', unit_price_per_minute: '0.300000', connection_fee: '0.000000',
       effective_from: '2026-01-01T00:00:00Z', effective_to: null,
     }] });
     vi.mocked(getBillingSummary).mockResolvedValue({
@@ -31,6 +35,10 @@ describe('BillingPage', () => {
       period: '2026-01', reporting_currency: 'CNY', customer_amount: '0.30',
       line_cost: '0.05', ai_cost: '0.02', margin: '0.23', estimated: true,
       missing_components: [], cost_status: 'estimated',
+    });
+    vi.mocked(getTenantBilling).mockResolvedValue({
+      tenant_id: 'tenant_default', enabled: false, currency: 'CNY',
+      timezone: 'Asia/Shanghai', billing_policy_version: 0,
     });
   });
 
@@ -55,5 +63,26 @@ describe('BillingPage', () => {
     expect(screen.getByText('CNY 0.02')).toBeInTheDocument();
     expect(screen.getByText('CNY 0.23')).toBeInTheDocument();
     expect(getBillingMargin).toHaveBeenCalledWith('2026-01', expect.any(AbortSignal));
+  });
+
+  it('lets the owner add a country rate', async () => {
+    vi.mocked(createBillingRate).mockResolvedValue({
+      rate_id: 'rate-new', country_code: 'US', number_type: 'any', destination_prefix: '+1',
+      currency: 'EUR', unit_price_per_minute: '0.020000', connection_fee: '0.039000',
+      effective_from: '2026-01-01T00:00:00Z', effective_to: null,
+    });
+    render(<MemoryRouter initialEntries={['/billing?period=2026-01']}><BillingPage role="owner" /></MemoryRouter>);
+
+    fireEvent.change(await screen.findByLabelText('国家代码'), { target: { value: 'US' } });
+    fireEvent.change(screen.getByLabelText('目的地前缀'), { target: { value: '+1' } });
+    fireEvent.change(screen.getByLabelText('分钟售价'), { target: { value: '0.020000' } });
+    fireEvent.change(screen.getByLabelText('每次接通费'), { target: { value: '0.039000' } });
+    fireEvent.change(screen.getByLabelText('账单币种'), { target: { value: 'EUR' } });
+    fireEvent.click(screen.getByRole('button', { name: '添加费率' }));
+
+    await waitFor(() => expect(createBillingRate).toHaveBeenCalledWith(expect.objectContaining({
+      country_code: 'US', destination_prefix: '+1', unit_price_per_minute: '0.020000',
+      connection_fee: '0.039000', currency: 'EUR',
+    })));
   });
 });

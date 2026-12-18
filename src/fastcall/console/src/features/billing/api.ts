@@ -7,6 +7,7 @@ export type BillingRate = {
   destination_prefix: string;
   currency: string;
   unit_price_per_minute: string;
+  connection_fee: string;
   effective_from: string;
   effective_to: string | null;
 };
@@ -46,6 +47,41 @@ export type BillingMargin = {
   missing_components: string[];
   cost_status: string;
 };
+
+export type TenantBillingConfig = {
+  tenant_id: string;
+  enabled: boolean;
+  currency: string | null;
+  timezone: string | null;
+  billing_policy_version: number;
+};
+
+export type BillingRateInput = {
+  country_code: string;
+  number_type: 'any' | 'landline' | 'mobile';
+  destination_prefix: string;
+  currency: string;
+  unit_price_per_minute: string;
+  connection_fee: string;
+  effective_from: string;
+  effective_to: string | null;
+};
+
+export function getTenantBilling(signal?: AbortSignal) {
+  return api<TenantBillingConfig>('/billing/tenant', { signal });
+}
+
+export function configureTenantBilling(input: { enabled: boolean; currency: string; timezone: string }) {
+  return api<TenantBillingConfig>('/billing/tenant', { method: 'PUT', body: JSON.stringify(input) });
+}
+
+export function createBillingRate(input: BillingRateInput) {
+  return api<BillingRate>('/billing/rates', { method: 'POST', body: JSON.stringify(input) });
+}
+
+export function closeBillingRate(rateId: string) {
+  return api<BillingRate>(`/billing/rates/${rateId}/close`, { method: 'PUT' });
+}
 
 export function getBillingRates(signal?: AbortSignal) {
   return api<{ items: BillingRate[] }>('/billing/rates', { signal });

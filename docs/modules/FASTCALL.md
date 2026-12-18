@@ -512,7 +512,7 @@ FreeSWITCH 事件已在 `call_event.occurred_at` 保存源事件时间，`src/fa
 - `fastcall/infrastructure/billing_orm.py`、`billing_repository.py`：计费表和 DAO，组合进现有控制面 `SqlAlchemyUnitOfWork`，共享同一 Session，不新增隐藏提交。
 - `fastcall/api/console/billing.py`：独立 Console BFF 路由；客户 DTO 使用字段白名单，成本和 owner 路由分离。
 - `fastcall/scheduler_main.py`：在现有 Scheduler 进程装配独立 `BillingCoordinator` 循环，不耦合 `DialScheduler` 的拨号方法，不增加 Deployment、Kafka、Redis 或 outbox 表。
-- Console 增加客户“费用账单”和 owner“成本与毛利”视图，沿用现有本地状态、分页和 RBAC，不增加前端全局 store。
+- Console 增加客户“费用账单”和 owner“成本与毛利”视图，沿用现有本地状态、分页和 RBAC，不增加前端全局 store。owner 在同页配置 Tenant 计费开关、账单币种/时区，以及国家、号码类型、前缀、分钟售价和可选接通费；关闭旧费率通过结束生效区间完成。
 
 拨号预留成功后、同一控制面 UOW 提交前，Scheduler 为 eligible Call 创建 `call_charge` 计费上下文：规范化实际客户目的地使用现有 SecretCodec 加密保存密文和 key version，同时保存 Tenant 的 `billing_policy_version` 与资格来源。后续计费和显式重算只读取该快照，不重新读取或修改 Contact 电话号码。明文只在受信任进程内短暂用于前缀匹配，不写入日志、响应或审计。未启用计费的 Call 不创建该上下文；历史补价只能由 owner 显式创建带批准人和证据的快照。
 
@@ -523,7 +523,7 @@ FreeSWITCH 事件已在 `call_event.occurred_at` 保存源事件时间，`src/fa
 `billing_rate`：
 
 - `id`、`tenant_id`、`country_code`、`number_type=any/landline/mobile`、`destination_prefix`、`currency`。
-- `unit_price_per_minute DECIMAL(18,6)`、`effective_from/effective_to`，采用左闭右开区间。
+- `unit_price_per_minute DECIMAL(18,6)`、可选 `connection_fee DECIMAL(18,6)`、`effective_from/effective_to`，采用左闭右开区间。
 - `created_by/created_at/revision`；`UNIQUE(tenant_id, destination_prefix, number_type, effective_from)`。
 - 编辑时锁 Tenant 并检查同前缀、同号码类型区间不重叠。按 `communication_started_at` 选择费率，先匹配号码类型，再按最长目的地前缀选择国家默认价或特殊号段覆盖价；改价通过结束旧区间和新增版本完成，已生效版本不可原地改价。
 - 国家/地区是客户报价、配置和汇总的主要维度；E.164 国家码相同的地区必须依靠更具体的行政/号段前缀配置，不能仅凭供应商名称推断国家。线路成本卡可复用相同的国家与前缀结构，但与销售费率分表、分权限管理。
@@ -534,7 +534,7 @@ FreeSWITCH 事件已在 `call_event.occurred_at` 保存源事件时间，`src/fa
 - 拨号时固化 `billing_eligible/billing_policy_version/eligibility_source`，以及 `destination_ciphertext/destination_key_version`；未启用计费的 Call 不创建本记录，历史自动扫描不得凭空创建资格。
 - `status = in_progress/fact_pending/rate_required/priced/exception/not_billable`，以及 `reason_code`。
 - 通信开始/结束事实、`billable_seconds`、`source_fact_version`。
-- `rate_id/country_code/number_type/matched_prefix/unit_price_per_minute/currency/rounding_mode` 完整售价快照。
+- `rate_id/country_code/number_type/matched_prefix/unit_price_per_minute/connection_fee/currency/rounding_mode` 完整售价快照。
 - `amount_minor BIGINT`、`charge_revision/calculated_at`。
 - 月度报告物化时保存 `reporting_amount/reporting_currency/fx_rate_id`；未物化前允许为空，物化后只有显式重算才能更换版本。
 - 正时长先向上取整到整秒，再按秒精确计算，最后按客户币种最小单位 `HALF_UP` 一次；未接听直接 `priced` 为 0，无需配置费率。缺费率不能写 0 元。

@@ -61,6 +61,45 @@
   white-space: nowrap;
 }
 
+.billing-config-form,
+.billing-rate-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+  align-items: end;
+  margin-bottom: 18px;
+}
+
+.billing-config-form label,
+.billing-rate-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.billing-config-form input,
+.billing-config-form select,
+.billing-rate-form input,
+.billing-rate-form select {
+  min-height: 36px;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.billing-config-form .billing-enabled {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.billing-enabled input {
+  min-height: auto;
+}
+
 @media (max-width: 1000px) {
   .billing-summary-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));

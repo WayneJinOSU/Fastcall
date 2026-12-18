@@ -60,10 +60,10 @@ def select_rate(rates, destination, started_at):
     return max(candidates, key=lambda rate: rate.effective_from)
 
 
-def amount_minor(unit_price_per_minute, billable_seconds, currency):
+def amount_minor(unit_price_per_minute, billable_seconds, currency, connection_fee=0):
     digits = {"CNY": 2, "USD": 2, "EUR": 2}.get(currency, 2)
     seconds = Decimal(billable_seconds).to_integral_value(rounding=ROUND_CEILING)
-    amount = Decimal(unit_price_per_minute) * seconds / Decimal(60)
+    amount = Decimal(unit_price_per_minute) * seconds / Decimal(60) + Decimal(connection_fee)
     minor = amount * (Decimal(10) ** digits)
     return int(minor.to_integral_value(rounding=ROUND_HALF_UP))
 

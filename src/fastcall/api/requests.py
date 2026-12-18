@@ -96,6 +96,7 @@ class BillingRateRequest(RequestModel):
     destination_prefix: str = Field(pattern=r"^\+[0-9]{1,31}$")
     currency: str = Field(pattern=r"^(CNY|USD|EUR)$")
     unit_price_per_minute: Decimal = Field(ge=0)
+    connection_fee: Decimal = Field(default=0, ge=0)
     effective_from: datetime.datetime
     effective_to: datetime.datetime | None = None
 

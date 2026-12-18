@@ -2,8 +2,10 @@ import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import ErrorState from '../../components/ui/ErrorState';
 import Pagination from '../../components/ui/Pagination';
+import BillingAdminPanel from './BillingAdminPanel';
 import {
-  BillingCharge, BillingMargin, BillingRate, BillingSummary, getBillingCharges, getBillingMargin, getBillingRates, getBillingSummary,
+  BillingCharge, BillingMargin, BillingRate, BillingSummary, TenantBillingConfig,
+  getBillingCharges, getBillingMargin, getBillingRates, getBillingSummary, getTenantBilling,
 } from './api';
 import './billing.css';
 
@@ -26,12 +28,14 @@ export default function BillingPage({ role }: { role?: string }) {
   const cursor = searchParams.get('cursor') || '';
   const [rates, setRates] = useState<BillingRate[]>([]);
   const [summary, setSummary] = useState<BillingSummary | null>(null);
+  const [tenantConfig, setTenantConfig] = useState<TenantBillingConfig | null>(null);
   const [margin, setMargin] = useState<BillingMargin | null>(null);
   const [charges, setCharges] = useState<BillingCharge[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [previousCursors, setPreviousCursors] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [reload, setReload] = useState(0);
   const queryKey = searchParams.toString();
 
   useEffect(() => {
@@ -43,19 +47,21 @@ export default function BillingPage({ role }: { role?: string }) {
       getBillingSummary(period, controller.signal),
       getBillingCharges(period, cursor || undefined, controller.signal),
       role === 'owner' ? getBillingMargin(period, controller.signal) : Promise.resolve(null),
-    ]).then(([rateResult, summaryResult, chargeResult, marginResult]) => {
+      role === 'owner' ? getTenantBilling(controller.signal) : Promise.resolve(null),
+    ]).then(([rateResult, summaryResult, chargeResult, marginResult, tenantResult]) => {
       setRates(rateResult.items);
       setSummary(summaryResult);
       setCharges(chargeResult.items);
       setNextCursor(chargeResult.next_cursor);
       setMargin(marginResult);
+      setTenantConfig(tenantResult);
     }).catch(reason => {
       if (reason.name !== 'AbortError') setError(reason instanceof Error ? reason.message : '账单加载失败');
     }).finally(() => {
       if (!controller.signal.aborted) setLoading(false);
     });
     return () => controller.abort();
-  }, [queryKey]);
+  }, [queryKey, reload]);
 
   function changePeriod(value: string) {
     setPreviousCursors([]);
@@ -94,6 +100,7 @@ export default function BillingPage({ role }: { role?: string }) {
       <div className="panel"><span>计费通话</span><strong>{summary?.charge_count ?? '—'}</strong></div>
       <div className="panel"><span>待核对 / 未定价</span><strong>{summary?.pending_count ?? '—'}</strong></div>
     </section>
+    {role === 'owner' && tenantConfig && <BillingAdminPanel config={tenantConfig} rates={rates} onChanged={() => setReload(value => value + 1)} />}
     {role === 'owner' && margin && <section className="panel owner-margin-panel">
       <div className="section-heading"><h2>成本与毛利</h2><span>仅超级管理员可见 · {margin.cost_status}</span></div>
       <div className="billing-summary-grid">
