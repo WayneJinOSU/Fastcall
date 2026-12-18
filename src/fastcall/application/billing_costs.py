@@ -229,8 +229,11 @@ class BillingCostService:
                     incomplete.add(call_id)
                     continue
                 item = records.setdefault(call_id, {"amount": Decimal(0), "ids": []})
+                record_id = str(record.get("record_id") or record["id"])
+                if record_id in item["ids"]:
+                    continue
                 item["amount"] += Decimal(str(record["total_cost"]))
-                item["ids"].append(str(record.get("record_id") or record["id"]))
+                item["ids"].append(record_id)
             cursor = result.get("next_cursor")
             if not cursor:
                 break
@@ -312,11 +315,20 @@ class BillingCostService:
         dedicated = [entry for entry in period_entries if entry.tenant_id == scope.tenant_id and entry.is_complete]
         if dedicated:
             trunk_ids = {call.trunk_id for call in call_map.values() if call is not None}
-            if (
+            valid = (
                 len(dedicated) == 1
                 and len(trunk_ids) == 1
                 and trunk_ids == {dedicated[0].trunk_id}
-            ):
+                and self.uow.billing_costs.trunk_tenant_ids(
+                    dedicated[0].trunk_id, scope.organization_id
+                ) == {scope.tenant_id}
+                and self.uow.billing_costs.count_trunk_calls(
+                    dedicated[0].trunk_id, scope.organization_id, scope.tenant_id,
+                    dedicated[0].coverage_start_at, dedicated[0].coverage_end_at,
+                ) == dedicated[0].source_call_count
+            )
+            if valid:
+                missing = [item for item in missing if not item.startswith("line:")]
                 line_cost = self._convert(
                     scope, period, dedicated[0].amount, dedicated[0].currency,
                     reporting_currency, dedicated[0],

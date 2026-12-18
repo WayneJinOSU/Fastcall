@@ -159,9 +159,11 @@ class BillingCostTests(unittest.TestCase):
         result = self.service.margin(DEFAULT_TENANT_SCOPE, "2026-01")
         self.assertEqual(Decimal(result["line_cost"]), Decimal("0.08"))
         self.assertEqual(Decimal(result["margin"]), Decimal("0.20"))
+        self.assertEqual(result["missing_components"], [])
 
     def test_ai_sync_aggregates_records_without_per_call_requests(self):
         client = FakeAgentClient([
+            {"record_id": 1, "call_uuid": "call_1", "total_cost": 0.01},
             {"record_id": 1, "call_uuid": "call_1", "total_cost": 0.01},
             {"record_id": 2, "call_uuid": "call_1", "total_cost": 0.02},
         ])

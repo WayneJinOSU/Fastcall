@@ -190,6 +190,8 @@ class BillingTests(unittest.TestCase):
         refreshed = self.coordinator.recalculate(self.uow, DEFAULT_TENANT_SCOPE, "call_1")
         self.assertEqual(refreshed.status, "priced")
         self.assertEqual(refreshed.charge_revision, 2)
+        self.assertIsNone(refreshed.reporting_amount)
+        self.assertIsNone(refreshed.fx_rate_id)
 
     def test_specific_type_beats_longer_any_prefix(self):
         specific = SimpleNamespace(

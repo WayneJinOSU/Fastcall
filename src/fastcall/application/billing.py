@@ -228,6 +228,9 @@ class BillingCoordinator:
             )
         charge.status = "fact_pending"
         charge.reason_code = "OWNER_RECALCULATION"
+        charge.reporting_amount = None
+        charge.reporting_currency = None
+        charge.fx_rate_id = None
         charge.calculated_at = None
         uow.commit()
         target_uow = self.uow_factory()
