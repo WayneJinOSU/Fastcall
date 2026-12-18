@@ -48,6 +48,17 @@ describe('AgentReportsPage', () => {
     expect(query.call_uuid).toBeUndefined();
   });
 
+  it('shows only technical metrics to tenant roles', async () => {
+    render(<MemoryRouter><AgentReportsPage role="admin" /></MemoryRouter>);
+
+    expect(await screen.findByRole('heading', { name: '通话技术分析' })).toBeInTheDocument();
+    expect(screen.getAllByRole('img')).toHaveLength(6);
+    expect(screen.queryByText('成本估算')).not.toBeInTheDocument();
+    expect(screen.queryByText('成本 USD')).not.toBeInTheDocument();
+    expect(screen.getByText('TTFB 延迟分布')).toBeInTheDocument();
+    expect(screen.getAllByText('重试与重连')).toHaveLength(2);
+  });
+
   it('expands daily provider metrics and clears stale data on failure', async () => {
     render(<MemoryRouter><AgentReportsPage /></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: '技术指标 ⌄' }));

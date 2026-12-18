@@ -15,6 +15,7 @@ import { callResultLabel, callStatusLabel } from './types';
 
 interface Props {
   callId: string;
+  role?: string;
   from?: string;
   returnTo?: string;
   drawer?: boolean;
@@ -24,7 +25,7 @@ interface Props {
 }
 
 export default function CallDetailContent({
-  callId, from = 'calls', returnTo = '/calls', drawer = false,
+  callId, role = 'owner', from = 'calls', returnTo = '/calls', drawer = false,
   fullPath = '', requestedRecord = '', onRecordChange,
 }: Props) {
   const [call, setCall] = useState<OutboundCall | null>(null);
@@ -173,10 +174,10 @@ export default function CallDetailContent({
       </>}
     </section>
     <details className="panel technical-details" open={techOpen} onToggle={event => setTechOpen(event.currentTarget.open)}>
-      <summary>技术详情 <span>电话事实、时间线、Agent 模型、成本与记录元数据</span></summary>
+      <summary>技术详情 <span>电话事实、时间线、Agent 模型{role === 'owner' ? '、成本' : ''}与记录元数据</span></summary>
       <div className="call-grid">
         <div>{callLoading ? <section className="panel"><EmptyState>正在加载电话事实…</EmptyState></section> : callError ? <ErrorState message={callError} onRetry={() => setCallReload(value => value + 1)} /> : call ? <TelephonyFacts call={call} /> : <EmptyState>暂无电话事实</EmptyState>}</div>
-        <AgentRecordPanel records={records} listLoading={recordsLoading} listError={recordsError} selectedId={selectedId} detail={detail} detailLoading={detailLoading} detailError={detailError} notice={requestedRecord && !records.some(item => String(item.record_id) === requestedRecord) ? '指定记录不可用，已选择首条可用记录。' : ''} onSelect={selectRecord} onRetry={() => setRecordsReload(value => value + 1)} />
+        <AgentRecordPanel showCosts={role === 'owner'} records={records} listLoading={recordsLoading} listError={recordsError} selectedId={selectedId} detail={detail} detailLoading={detailLoading} detailError={detailError} notice={requestedRecord && !records.some(item => String(item.record_id) === requestedRecord) ? '指定记录不可用，已选择首条可用记录。' : ''} onSelect={selectRecord} onRetry={() => setRecordsReload(value => value + 1)} />
       </div>
     </details>
     {drawer && fullPath && <Link className="button primary full-detail-link" to={fullPath}>查看完整详情</Link>}

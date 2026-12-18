@@ -6,7 +6,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from fastcall.api.console.auth import hash_password
+from fastcall.api.console.auth import ConsoleSession, console_session, hash_password
 from fastcall.application.call_transcripts import CallTranscriptUseCase
 from fastcall.application.console_users import seed_console_owner
 from fastcall.application.outbound_queries import OutboundQueryUseCase
@@ -42,17 +42,23 @@ class FakeAgentReportClient:
         self.scope = scope
         if self.error:
             raise self.error
-        return {"items": [{"record_id": 7, "call_uuid": "call_1"}], "summary": {}, "next_cursor": None}
+        return {
+            "items": [{"record_id": 7, "call_uuid": "call_1", "total_cost": 0.04}],
+            "summary": {"total_cost": 0.04, "missing_cost_records": 0}, "next_cursor": None,
+        }
 
     async def get_summary(self, filters, scope=None):
         self.filters = filters
         self.scope = scope
-        return {"logical_calls": 2, "voicemail_rate": 50}
+        return {"logical_calls": 2, "voicemail_rate": 50, "total_cost": 0.04}
 
     async def get_daily(self, filters, scope=None):
         self.filters = filters
         self.scope = scope
-        return {"items": [], "start_at": filters["start_at"], "end_at": filters["end_at"]}
+        return {
+            "items": [{"date": "2026-11-14", "total_cost": 0.04}],
+            "start_at": filters["start_at"], "end_at": filters["end_at"],
+        }
 
     async def get_facets(self, scope=None):
         return {"robot_codes": ["robot-1"], "bot_modes": ["standard"]}
@@ -64,7 +70,13 @@ class FakeAgentReportClient:
     async def get_record(self, record_id, scope=None):
         if self.error:
             raise self.error
-        return {"record_id": record_id, "call_uuid": "call_1"}
+        return {
+            "record_id": record_id, "call_uuid": "call_1", "total_cost": 0.04,
+            "asr_cost": 0.01, "llm_cost": 0.02, "tts_cost": 0.01,
+            "technical_config": {
+                "asr": {"provider": "test"}, "pricing": {"version": "v1", "currency": "USD"},
+            },
+        }
 
 
 class ConsoleOutboundApiTests(unittest.TestCase):
@@ -486,14 +498,44 @@ class ConsoleOutboundApiTests(unittest.TestCase):
             "/console/api/v1/agent-call-records?source=all&call_uuid=call_1"
         )
         self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["items"][0]["total_cost"], 0.04)
+        self.assertEqual(response.json()["summary"]["missing_cost_records"], 0)
         self.assertNotIn("source", self.agent.filters)
         self.assertEqual(self.agent.filters["call_uuid"], "call_1")
         detail = self.client.get("/console/api/v1/agent-call-records/7")
         self.assertEqual(detail.json()["record_id"], 7)
+        self.assertEqual(detail.json()["technical_config"]["pricing"]["version"], "v1")
+        self.assertEqual(detail.json()["total_cost"], 0.04)
         self.agent.error = RobotConfigError("AGENT_REPORT_TIMEOUT", "timeout")
         timeout = self.client.get("/console/api/v1/agent-call-records")
         self.assertEqual(timeout.status_code, 504)
         self.assertEqual(timeout.json()["error"]["code"], "AGENT_REPORT_TIMEOUT")
+
+    def test_agent_cost_fields_are_removed_for_tenant_roles(self):
+        for role in ("admin", "operator", "viewer"):
+            with self.subTest(role=role):
+                self.app.dependency_overrides[console_session] = lambda: ConsoleSession(
+                    actor="tenant-user", csrf_token="csrf", role=role,
+                )
+                try:
+                    responses = [
+                        self.client.get("/console/api/v1/agent-call-records"),
+                        self.client.get("/console/api/v1/agent-call-records/summary"),
+                        self.client.get(
+                            "/console/api/v1/agent-call-records/daily"
+                            "?start_at=2026-11-14T00:00:00Z&end_at=2026-11-15T00:00:00Z"
+                        ),
+                        self.client.get("/console/api/v1/agent-call-records/7"),
+                    ]
+                finally:
+                    self.app.dependency_overrides.clear()
+                for response in responses:
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertNotIn("cost", response.text)
+                    self.assertNotIn("pricing", response.text)
+                self.assertEqual(responses[0].json()["items"][0]["record_id"], 7)
+                self.assertEqual(responses[1].json()["logical_calls"], 2)
+                self.assertEqual(responses[3].json()["technical_config"]["asr"]["provider"], "test")
 
     def test_agent_summary_daily_and_facets_proxies(self):
         summary = self.client.get(
@@ -501,10 +543,12 @@ class ConsoleOutboundApiTests(unittest.TestCase):
         )
         self.assertEqual(summary.status_code, 200, summary.text)
         self.assertEqual(summary.json()["voicemail_rate"], 50)
+        self.assertEqual(summary.json()["total_cost"], 0.04)
         daily = self.client.get(
             "/console/api/v1/agent-call-records/daily?start_at=2026-11-14T00:00:00Z&end_at=2026-11-15T00:00:00Z&bot_mode=standard"
         )
         self.assertEqual(daily.status_code, 200, daily.text)
+        self.assertEqual(daily.json()["items"][0]["total_cost"], 0.04)
         self.assertEqual(self.agent.filters["bot_mode"], "standard")
         facets = self.client.get("/console/api/v1/agent-call-records/facets")
         self.assertEqual(facets.json()["robot_codes"], ["robot-1"])

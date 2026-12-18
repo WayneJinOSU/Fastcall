@@ -32,6 +32,7 @@
 .record-chip.active { color: #175cd3; background: var(--blue-soft); border-color: #bfd4fe; font-weight: 600; }
 .agent-summary { display: grid; grid-template-columns: repeat(3, 1fr); padding: 14px; border-bottom: 1px solid #f0f2f5; }
 .agent-summary > div { display: flex; flex-direction: column; gap: 4px; padding-left: 12px; border-left: 1px solid #f0f2f5; }
+.agent-summary.without-costs { grid-template-columns: repeat(2, 1fr); }
 .agent-summary > div:first-child { padding-left: 0; border: 0; }
 .agent-summary strong { font-size: 17px; font-weight: 650; }
 .agent-summary span { color: var(--tertiary); font-size: 9px; }

@@ -1,6 +1,7 @@
 .agent-reports-filterbar { display: flex; align-items: center; gap: 9px; margin-top: 18px; padding: 11px 12px; background: #fff; border: 1px solid var(--border); border-radius: 9px; }
 .agent-reports-filterbar .button { margin-left: auto; }
 .agent-reports-stats-strip { display: grid; grid-template-columns: repeat(6, 1fr); margin-top: 17px; padding: 17px 0; background: #fff; border: 1px solid var(--border); border-radius: 9px; }
+.agent-reports-stats-strip.without-costs { grid-template-columns: repeat(5, 1fr); }
 .agent-reports-stat { min-width: 0; padding: 0 17px; border-left: 1px solid #f0f2f5; }
 .agent-reports-stat:first-child { border-left: 0; }
 .agent-reports-stat-value { font-size: 22px; font-weight: 650; }

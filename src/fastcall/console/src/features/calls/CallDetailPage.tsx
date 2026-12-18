@@ -13,7 +13,7 @@ function safeReturnTo(value: string | null) {
   }
 }
 
-export default function CallDetailPage() {
+export default function CallDetailPage({ role = 'owner' }: { role?: string }) {
   const { callId = '' } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -25,6 +25,7 @@ export default function CallDetailPage() {
 
   return <div className="page calls-page"><CallDetailContent
     callId={callId}
+    role={role}
     from={searchParams.get('from') || 'calls'}
     returnTo={safeReturnTo(searchParams.get('return_to'))}
     requestedRecord={searchParams.get('record') || ''}

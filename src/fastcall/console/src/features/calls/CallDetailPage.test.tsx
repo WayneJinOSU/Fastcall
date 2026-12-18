@@ -42,8 +42,8 @@ function HistoryControls() {
   return <><button onClick={() => navigate(-1)}>测试后退</button><button onClick={() => navigate(1)}>测试前进</button></>;
 }
 
-function renderPage(path = '/calls/call_1') {
-  return render(<MemoryRouter initialEntries={[path]}><HistoryControls /><Routes><Route path="/calls/:callId" element={<CallDetailPage />} /></Routes></MemoryRouter>);
+function renderPage(path = '/calls/call_1', role = 'owner') {
+  return render(<MemoryRouter initialEntries={[path]}><HistoryControls /><Routes><Route path="/calls/:callId" element={<CallDetailPage role={role} />} /></Routes></MemoryRouter>);
 }
 
 describe('CallDetailPage', () => {
@@ -88,6 +88,17 @@ describe('CallDetailPage', () => {
     );
     renderPage('/calls/call_1?from=calls&return_to=https%3A%2F%2Fevil.example');
     expect(screen.getAllByRole('link', { name: /返回通话记录/ }).at(-1)).toHaveAttribute('href', '/calls');
+  });
+
+  it('hides Agent costs from tenant roles while keeping technical metrics', async () => {
+    renderPage('/calls/call_1', 'admin');
+
+    expect(await screen.findByText('Agent 技术记录')).toBeInTheDocument();
+    await waitFor(() => expect(getAgentRecord).toHaveBeenCalledWith(7, expect.any(AbortSignal)));
+    expect(screen.queryByText(/成本/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/价格版本/)).not.toBeInTheDocument();
+    expect(screen.getAllByText('TTFB P95')).toHaveLength(3);
+    expect(screen.getByText('输入 / 输出 Token')).toBeInTheDocument();
   });
 
   it('keeps telephony facts visible when Agent is unavailable', async () => {

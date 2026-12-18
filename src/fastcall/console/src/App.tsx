@@ -116,11 +116,11 @@ export default function App() {
     <Route path="/trunks" element={session.role === 'owner' ? <TrunksPage /> : <Navigate to="/tasks" replace />} />
     <Route path="/team" element={<Navigate to={`/tenants/${session.tenant_id}`} replace />} />
     <Route path="/tasks/:taskId" element={<TaskDetailPage />} />
-    <Route path="/calls" element={<CallListPage />} />
-    <Route path="/calls/:callId" element={<CallDetailPage />} />
+    <Route path="/calls" element={<CallListPage role={session.role} />} />
+    <Route path="/calls/:callId" element={<CallDetailPage role={session.role} />} />
     <Route path="/callbacks" element={<CallbacksPage role={session.role} />} />
     <Route path="/billing" element={<BillingPage role={session.role} />} />
-    <Route path="/reports/agent" element={<AgentReportsPage />} />
+    <Route path="/reports/agent" element={<AgentReportsPage role={session.role} />} />
     <Route path="/apps" element={<AppListPage />} />
     <Route path="/apps/:appId/edit" element={<AppEditorPage />} />
     <Route path="*" element={<Navigate to="/tasks" replace />} />

@@ -21,7 +21,7 @@ function timeBoundary(range: string) {
   return { range, start_at: start.toISOString(), end_at: end.toISOString() };
 }
 
-function chartDefinitions(items: DailyMetric[]) {
+function chartDefinitions(items: DailyMetric[], showCosts: boolean) {
   const days = items.map(item => item.date);
   const line = (name: string, values: Array<number | null>): TrendSeries => ({ name, values });
   const ttfb: TrendSeries[] = [];
@@ -48,13 +48,14 @@ function chartDefinitions(items: DailyMetric[]) {
     { title: '语音信箱占比', subtitle: '按逻辑 Call 去重', unit: '%', series: [line('语音信箱占比', items.map(item => item.voicemail_rate))] },
     { title: '平均 Agent 会话时长', subtitle: '按实际会话开始时间', unit: ' s', series: [line('平均会话', items.map(item => item.avg_duration_sec))] },
     { title: '平均对话轮次', subtitle: '仅统计轮次非空记录', unit: ' 轮', series: [line('平均轮次', items.map(item => item.avg_dialogue_turns))] },
-    { title: '成本估算', subtitle: 'USD · 非供应商账单', unit: ' USD', series: [line('成本', items.map(item => item.total_cost))] },
+    ...(showCosts ? [{ title: '成本估算', subtitle: 'USD · 非供应商账单', unit: ' USD', series: [line('成本', items.map(item => item.total_cost ?? null))] }] : []),
     { title: '重试与重连', subtitle: 'LLM 重试 / ASR + TTS 重连', unit: '', series: [line('LLM 重试', items.map(item => item.total_records > 0 && item.missing_llm_retry_records === item.total_records ? null : item.llm_retry_count)), line('ASR/TTS 重连', reconnects)] },
     { title: 'TTFB 延迟分布', subtitle: '平均 / P50 / P80 / P95 · ASR / LLM / TTS', unit: ' ms', series: ttfb },
   ];
 }
 
-export default function AgentReportsPage() {
+export default function AgentReportsPage({ role = 'owner' }: { role?: string }) {
+  const showCosts = role === 'owner';
   const [searchParams, setSearchParams] = useSearchParams();
   const [summary, setSummary] = useState<Summary | null>(null);
   const [daily, setDaily] = useState<DailyMetric[] | null>(null);
@@ -124,5 +125,5 @@ export default function AgentReportsPage() {
 
   const items = daily || [];
   const truncated = items.some(item => item.latency_truncated);
-  return <div className="page agent-reports-page"><section className="heading"><div><h1>通话技术分析</h1></div><button className="button" onClick={refresh}>刷新</button></section><AgentReportFilters range={range} startAt={searchParams.get('start_at') || undefined} endAt={searchParams.get('end_at') || undefined} robotCode={searchParams.get('robot_code') || ''} botMode={searchParams.get('bot_mode') || ''} facets={facets} onChange={changeFilters} onReset={reset} />{error && <ErrorState message={error} onRetry={refresh} />}{summary && <AgentReportSummary summary={summary} />}{loading ? <div className="empty-state">正在加载分析数据…</div> : daily && <><div className="agent-chart-stack">{chartDefinitions(items).map(definition => <AgentTrendChart key={definition.title} title={definition.title} subtitle={definition.subtitle} unit={definition.unit} days={items.map(item => item.date)} series={definition.series} truncated={truncated} />)}</div><AgentDailyTable items={items} /></>}<div className="page-note">空库与空区间不生成模拟曲线；缺失指标显示 —。</div></div>;
+  return <div className="page agent-reports-page"><section className="heading"><div><h1>通话技术分析</h1></div><button className="button" onClick={refresh}>刷新</button></section><AgentReportFilters range={range} startAt={searchParams.get('start_at') || undefined} endAt={searchParams.get('end_at') || undefined} robotCode={searchParams.get('robot_code') || ''} botMode={searchParams.get('bot_mode') || ''} facets={facets} onChange={changeFilters} onReset={reset} />{error && <ErrorState message={error} onRetry={refresh} />}{summary && <AgentReportSummary summary={summary} showCosts={showCosts} />}{loading ? <div className="empty-state">正在加载分析数据…</div> : daily && <><div className="agent-chart-stack">{chartDefinitions(items, showCosts).map(definition => <AgentTrendChart key={definition.title} title={definition.title} subtitle={definition.subtitle} unit={definition.unit} days={items.map(item => item.date)} series={definition.series} truncated={truncated} />)}</div><AgentDailyTable items={items} showCosts={showCosts} /></>}<div className="page-note">空库与空区间不生成模拟曲线；缺失指标显示 —。</div></div>;
 }

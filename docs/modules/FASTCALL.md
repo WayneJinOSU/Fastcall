@@ -262,7 +262,7 @@ Console 新建 Task 不再填写并发或 CPM，只创建应用-only Task；未�
 
 主要同源接口覆盖 login/logout/session、capabilities、应用列表、草稿、启停、Validate、Publish、版本、Diff 和 Rollback；不向浏览器提供 Resolve 路由。
 
-Console 现已增加任务列表/详情、联系人、Call、启动/暂停/恢复/取消，以及 Agent 记录读取、全局汇总、按天聚合和 facet 的同源 BFF。任务与 Call 使用显式脱敏 DTO；Agent 数据由 `AgentReportClient` 通过 `COLLECTION_AGENT_HTTP_URL` 和 Agent 内部 Bearer 凭据读取，浏览器不接触内部 Token 或 Agent 数据库。主 Call、Agent 记录与历史对话在页面独立加载，Agent 404、超时和不可用分别映射，不掩盖电话事实。原始 transcript 仅 owner/admin/operator 可读，viewer 返回明确 403；成功读取只审计 Call ID、actor、记录数和截断状态，不写正文，响应 `Cache-Control: no-store`。
+Console 现已增加任务列表/详情、联系人、Call、启动/暂停/恢复/取消，以及 Agent 记录读取、全局汇总、按天聚合和 facet 的同源 BFF。任务与 Call 使用显式脱敏 DTO；Agent 数据由 `AgentReportClient` 通过 `COLLECTION_AGENT_HTTP_URL` 和 Agent 内部 Bearer 凭据读取，浏览器不接触内部 Token 或 Agent 数据库。主 Call、Agent 记录与历史对话在页面独立加载，Agent 404、超时和不可用分别映射，不掩盖电话事实。原始 transcript 仅 owner/admin/operator 可读，viewer 返回明确 403；成功读取只审计 Call ID、actor、记录数和截断状态，不写正文，响应 `Cache-Control: no-store`。Agent 列表、汇总、日报和详情仅向 owner 返回成本估算及价格配置；其他 Tenant 角色由 BFF 递归剔除这些字段，页面只展示技术指标。
 
 ### 10.2 浏览器认证
 
@@ -590,7 +590,7 @@ owner 接口使用 `console_owner_session` 或 `console_owner_write_session`，�
 - 成本导入、AI 同步触发和汇率录入。
 - Tenant/Organization 成本、缺项和毛利查询。
 
-客户响应不得包含 Trunk、供应商、线路成本、AI 分项、汇率或毛利；Tenant admin 直接调用 owner 接口仍为 403。所有 cursor 绑定资源、Organization/Tenant scope 和查询条件。
+客户响应不得包含 Trunk、供应商、线路成本、AI 分项、汇率或毛利；Tenant admin 直接调用 owner 接口仍为 403。技术分析 BFF 同样按角色过滤：非 owner 的 Agent 列表、汇总、日报和详情不包含 AI 成本估算或 `technical_config.pricing`，只返回技术指标。所有 cursor 绑定资源、Organization/Tenant scope 和查询条件。
 
 ### 15.9 分阶段实施与验收
 
