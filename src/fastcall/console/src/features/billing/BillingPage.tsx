@@ -53,13 +53,19 @@ export default function BillingPage({ role }: { role?: string }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const period = searchParams.get('period') || currentPeriod();
   const cursor = searchParams.get('cursor') || '';
+  const beforeCursor = searchParams.get('before_cursor') || '';
+  const requestedPage = Number(searchParams.get('page') || 1);
+  const page = Number.isInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+  const limit = [20, 50, 100].includes(Number(searchParams.get('limit'))) ? Number(searchParams.get('limit')) : 20;
+  const tab = searchParams.get('tab') === 'rates' ? 'rates' : 'charges';
   const [rates, setRates] = useState<BillingRate[]>([]);
   const [summary, setSummary] = useState<BillingSummary | null>(null);
   const [tenantConfig, setTenantConfig] = useState<TenantBillingConfig | null>(null);
   const [margin, setMargin] = useState<BillingMargin | null>(null);
   const [charges, setCharges] = useState<BillingCharge[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [previousCursors, setPreviousCursors] = useState<string[]>([]);
+  const [previousCursor, setPreviousCursor] = useState<string | null>(null);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
@@ -72,7 +78,7 @@ export default function BillingPage({ role }: { role?: string }) {
     Promise.all([
       getBillingRates(controller.signal),
       getBillingSummary(period, controller.signal),
-      getBillingCharges(period, cursor || undefined, controller.signal),
+      getBillingCharges(period, cursor || undefined, beforeCursor || undefined, limit, controller.signal),
       role === 'owner' ? getBillingMargin(period, controller.signal) : Promise.resolve(null),
       role === 'owner' ? getTenantBilling(controller.signal) : Promise.resolve(null),
     ]).then(([rateResult, summaryResult, chargeResult, marginResult, tenantResult]) => {
@@ -80,6 +86,8 @@ export default function BillingPage({ role }: { role?: string }) {
       setSummary(summaryResult);
       setCharges(chargeResult.items);
       setNextCursor(chargeResult.next_cursor);
+      setPreviousCursor(chargeResult.previous_cursor);
+      setTotal(chargeResult.total);
       setMargin(marginResult);
       setTenantConfig(tenantResult);
     }).catch(reason => {
@@ -91,29 +99,49 @@ export default function BillingPage({ role }: { role?: string }) {
   }, [queryKey, reload]);
 
   function changePeriod(value: string) {
-    setPreviousCursors([]);
     const next = new URLSearchParams(searchParams);
     next.set('period', value);
+    next.set('page', '1');
     next.delete('cursor');
+    next.delete('before_cursor');
+    setSearchParams(next);
+  }
+
+  function changeLimit(value: number) {
+    const next = new URLSearchParams(searchParams);
+    next.set('limit', String(value));
+    next.set('page', '1');
+    next.delete('cursor');
+    next.delete('before_cursor');
+    setSearchParams(next);
+  }
+
+  function changeTab(value: string) {
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', value);
     setSearchParams(next);
   }
 
   function nextPage() {
     if (!nextCursor) return;
-    setPreviousCursors(items => [...items, cursor]);
     const next = new URLSearchParams(searchParams);
     next.set('cursor', nextCursor);
+    next.set('page', String(page + 1));
+    next.delete('before_cursor');
     setSearchParams(next);
   }
 
   function previousPage() {
-    const target = previousCursors[previousCursors.length - 1];
-    if (target === undefined) return;
-    setPreviousCursors(items => items.slice(0, -1));
+    if (!previousCursor) return;
     const next = new URLSearchParams(searchParams);
-    if (target) next.set('cursor', target); else next.delete('cursor');
+    next.delete('cursor');
+    next.set('before_cursor', previousCursor);
+    next.set('page', String(Math.max(1, page - 1)));
     setSearchParams(next);
   }
+
+  const rangeStart = charges.length === 0 || total === 0 ? 0 : (page - 1) * limit + 1;
+  const rangeEnd = Math.min(total, (page - 1) * limit + charges.length);
 
   return <div className="page billing-page">
     <div className="page-header">
@@ -127,7 +155,6 @@ export default function BillingPage({ role }: { role?: string }) {
       <div className="panel"><span>计费通话</span><strong>{summary?.charge_count ?? '—'}</strong></div>
       <div className="panel"><span>待核对 / 未定价</span><strong>{summary?.pending_count ?? '—'}</strong></div>
     </section>
-    {role === 'owner' && tenantConfig && <BillingAdminPanel config={tenantConfig} rates={rates} onChanged={() => setReload(value => value + 1)} />}
     {role === 'owner' && margin && <section className="panel owner-margin-panel">
       <div className="section-heading"><div><h2>成本与毛利</h2><span>仅超级管理员可见 · {costStatusLabels[margin.cost_status] || margin.cost_status}</span></div></div>
       <div className="billing-summary-grid">
@@ -138,18 +165,26 @@ export default function BillingPage({ role }: { role?: string }) {
       </div>
       {margin.missing_components.length > 0 && <p className="description">还有 {margin.missing_components.length} 项费用或成本待补齐，补齐后自动计算毛利。</p>}
     </section>}
-    <section className="panel">
+    <div className="billing-tabs" role="tablist" aria-label="账单视图">
+      <button role="tab" aria-selected={tab === 'charges'} className={tab === 'charges' ? 'active' : ''} onClick={() => changeTab('charges')}>费用明细</button>
+      <button role="tab" aria-selected={tab === 'rates'} className={tab === 'rates' ? 'active' : ''} onClick={() => changeTab('rates')}>费率与配置</button>
+    </div>
+    <section className="panel" hidden={tab !== 'rates'}>
       <div className="section-heading"><h2>当前综合费率</h2><span>按国家、号码类型和特殊前缀区分</span></div>
       {rates.length === 0 ? <div className="inline-empty">当前账期没有生效费率。</div> : <div className="table-wrap"><table className="billing-table"><thead><tr><th>国家/地区</th><th>号码类型</th><th>目的地前缀</th><th className="number">综合分钟售价</th><th>生效时间</th></tr></thead><tbody>
         {rates.map(rate => <tr key={rate.rate_id}><td>{countryLabel(rate.country_code)}</td><td>{numberTypeLabel(rate.number_type)}</td><td><code>{rate.destination_prefix}</code></td><td className="number">{rate.currency} {rate.unit_price_per_minute}</td><td>{new Date(rate.effective_from).toLocaleDateString()}</td></tr>)}
       </tbody></table></div>}
+      {role === 'owner' && tenantConfig && <BillingAdminPanel config={tenantConfig} rates={rates} onChanged={() => setReload(value => value + 1)} />}
     </section>
-    <section className="panel">
+    <section className="panel" hidden={tab !== 'charges'}>
       <div className="section-heading"><h2>通话费用</h2><span>{loading ? '正在加载…' : `本页 ${charges.length} 条`}</span></div>
       {!loading && charges.length === 0 ? <div className="inline-empty">当前账期没有费用记录。</div> : <div className="table-wrap"><table className="billing-table"><thead><tr><th>Call</th><th>国家/类型</th><th className="number">通信秒数</th><th className="number">折合分钟</th><th className="number">分钟售价</th><th className="number">费用</th><th>状态</th></tr></thead><tbody>
         {charges.map(charge => <tr key={charge.call_id}><td><code title={charge.call_id}>{charge.call_id.slice(0, 18)}…</code></td><td>{charge.country_code ? `${countryLabel(charge.country_code)} / ${numberTypeLabel(charge.number_type)}` : '—'}</td><td className="number">{charge.billable_seconds ?? '—'}</td><td className="number">{minutes(charge.billable_minutes)}</td><td className="number">{charge.unit_price_per_minute || '—'}</td><td className="number">{money(charge.amount_minor, charge.currency)}</td><td><span className={`billing-status ${charge.status}`}>{statusLabels[charge.status] || charge.status}</span>{charge.reason_code && <small className="billing-reason">{reasonLabels[charge.reason_code] || charge.reason_code}</small>}</td></tr>)}
       </tbody></table></div>}
-      <Pagination hasPrevious={previousCursors.length > 0} hasNext={Boolean(nextCursor)} onPrevious={previousPage} onNext={nextPage} note="按 Call ID 排序" />
+      <div className="billing-pagination">
+        <Pagination hasPrevious={Boolean(previousCursor)} hasNext={Boolean(nextCursor)} onPrevious={previousPage} onNext={nextPage} note={`第 ${rangeStart}–${rangeEnd} 条，共 ${total} 条 · 第 ${page} 页`} />
+        <label>每页<select value={limit} onChange={event => changeLimit(Number(event.target.value))}><option value={20}>20 条</option><option value={50}>50 条</option><option value={100}>100 条</option></select></label>
+      </div>
     </section>
   </div>;
 }

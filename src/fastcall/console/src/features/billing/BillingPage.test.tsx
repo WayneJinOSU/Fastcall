@@ -30,7 +30,7 @@ describe('BillingPage', () => {
       reason_code: null, billable_seconds: 61, billable_minutes: 1.0166666667,
       country_code: 'MX', number_type: 'mobile', unit_price_per_minute: '0.300000',
       currency: 'CNY', amount_minor: 31,
-    }], next_cursor: null });
+    }], next_cursor: 'next-2', previous_cursor: 'prev-1', total: 188 });
     vi.mocked(getBillingMargin).mockResolvedValue({
       period: '2026-01', reporting_currency: 'CNY', customer_amount: '0.30',
       line_cost: '0.05', ai_cost: '0.02', margin: '0.23', estimated: true,
@@ -45,6 +45,8 @@ describe('BillingPage', () => {
   it('shows country rates and customer charges without provider cost details', async () => {
     render(<MemoryRouter initialEntries={['/billing?period=2026-01']}><BillingPage /></MemoryRouter>);
 
+    expect(await screen.findByText('第 1–1 条，共 188 条 · 第 1 页')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: '费率与配置' }));
     expect(await screen.findByText('墨西哥')).toBeInTheDocument();
     expect(screen.getByText('手机')).toBeInTheDocument();
     expect(screen.getByText('CNY 0.300000')).toBeInTheDocument();
@@ -52,7 +54,8 @@ describe('BillingPage', () => {
     expect(screen.getAllByText('CNY 0.31')).toHaveLength(2);
     expect(screen.getAllByText('1.02')).toHaveLength(2);
     expect(screen.queryByText(/ASR|LLM|TTS|线路成本|毛利/)).not.toBeInTheDocument();
-    await waitFor(() => expect(getBillingCharges).toHaveBeenCalledWith('2026-01', undefined, expect.any(AbortSignal)));
+    expect(screen.queryByText('仅超级管理员可见，点击展开')).not.toBeInTheDocument();
+    await waitFor(() => expect(getBillingCharges).toHaveBeenCalledWith('2026-01', undefined, undefined, 20, expect.any(AbortSignal)));
   });
 
   it('shows cost and margin only to the owner', async () => {
@@ -65,6 +68,19 @@ describe('BillingPage', () => {
     expect(getBillingMargin).toHaveBeenCalledWith('2026-01', expect.any(AbortSignal));
   });
 
+  it('paginates with total count and page size options', async () => {
+    render(<MemoryRouter initialEntries={['/billing?period=2026-01']}><BillingPage /></MemoryRouter>);
+
+    expect(await screen.findByText('第 1–1 条，共 188 条 · 第 1 页')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    await waitFor(() => expect(getBillingCharges).toHaveBeenCalledWith('2026-01', 'next-2', undefined, 20, expect.any(AbortSignal)));
+    expect(screen.getByText('第 21–21 条，共 188 条 · 第 2 页')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '上一页' }));
+    await waitFor(() => expect(getBillingCharges).toHaveBeenCalledWith('2026-01', undefined, 'prev-1', 20, expect.any(AbortSignal)));
+    fireEvent.change(screen.getByLabelText('每页'), { target: { value: '50' } });
+    await waitFor(() => expect(getBillingCharges).toHaveBeenCalledWith('2026-01', undefined, undefined, 50, expect.any(AbortSignal)));
+  });
+
   it('lets the owner add a country rate', async () => {
     vi.mocked(createBillingRate).mockResolvedValue({
       rate_id: 'rate-new', country_code: 'US', number_type: 'any', destination_prefix: '+1',
@@ -73,6 +89,7 @@ describe('BillingPage', () => {
     });
     render(<MemoryRouter initialEntries={['/billing?period=2026-01']}><BillingPage role="owner" /></MemoryRouter>);
 
+    fireEvent.click(screen.getByRole('tab', { name: '费率与配置' }));
     fireEvent.click(await screen.findByText('仅超级管理员可见，点击展开'));
     fireEvent.change(await screen.findByLabelText('国家代码'), { target: { value: 'US' } });
     fireEvent.change(screen.getByLabelText('目的地前缀'), { target: { value: '+1' } });

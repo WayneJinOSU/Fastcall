@@ -82,10 +82,11 @@ def close_billing_rate(
 def list_billing_charges(
     period: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}$"),
     cursor: str | None = None,
+    before_cursor: str | None = None,
     limit: int = Query(default=50, ge=1, le=100),
     uow=Depends(get_uow), session=Depends(console_session),
 ):
-    return BillingQueryService(uow).list_charges(session.scope, period, cursor, limit)
+    return BillingQueryService(uow).list_charges(session.scope, period, cursor, before_cursor, limit)
 
 
 @router.get("/summary")

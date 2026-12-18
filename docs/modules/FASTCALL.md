@@ -580,7 +580,8 @@ AI 成本不做实时同步。第一阶段复用现有 `AgentReportClient.list_r
 客户接口使用 `console_session`，Tenant 从 Session scope 获取：
 
 - `GET /console/api/v1/billing/rates`：按国家/地区和号码类型展示当前生效的综合售价。
-- `GET /console/api/v1/billing/charges`：按期间和 cursor 查询通信秒数、折合分钟、售价快照、金额和状态。
+- `GET /console/api/v1/billing/charges`：按期间和 cursor 查询通信秒数、折合分钟、售价快照、金额和状态；响应包含 `total/next_cursor/previous_cursor`，默认按 Call ID 升序，`before_cursor` 用于 URL 可恢复的上一页。
+- Console 使用“费用明细/费率与配置”两个本地页签和 20/50/100 条分页选择；页码、tab、limit、cursor 均进入 URL，修改账期或条数回到第一页。
 - `GET /console/api/v1/billing/summary`：月度分钟数、金额及未定价/待核对数量。
 
 owner 接口使用 `console_owner_session` 或 `console_owner_write_session`，并校验目标 Tenant 属于当前 Organization：

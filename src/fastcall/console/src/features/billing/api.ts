@@ -87,10 +87,11 @@ export function getBillingRates(signal?: AbortSignal) {
   return api<{ items: BillingRate[] }>('/billing/rates', { signal });
 }
 
-export function getBillingCharges(period: string, cursor?: string, signal?: AbortSignal) {
-  const params = new URLSearchParams({ period, limit: '50' });
+export function getBillingCharges(period: string, cursor: string | undefined, beforeCursor: string | undefined, limit = 20, signal?: AbortSignal) {
+  const params = new URLSearchParams({ period, limit: String(limit) });
   if (cursor) params.set('cursor', cursor);
-  return api<{ items: BillingCharge[]; next_cursor: string | null }>(`/billing/charges?${params}`, { signal });
+  if (beforeCursor) params.set('before_cursor', beforeCursor);
+  return api<{ items: BillingCharge[]; total: number; next_cursor: string | null; previous_cursor: string | null }>(`/billing/charges?${params}`, { signal });
 }
 
 export function getBillingSummary(period: string, signal?: AbortSignal) {

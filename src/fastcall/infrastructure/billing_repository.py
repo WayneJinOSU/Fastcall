@@ -160,7 +160,7 @@ class SqlAlchemyBillingRepository:
             select(BillingRateModel).where(*conditions)
         ).scalars())
 
-    def list_charges(self, organization_id, tenant_id, period=None, after=None, limit=50):
+    def list_charges(self, organization_id, tenant_id, period=None, after=None, before=None, limit=50):
         conditions = [
             CallChargeModel.organization_id == organization_id,
             CallChargeModel.tenant_id == tenant_id,
@@ -170,12 +170,27 @@ class SqlAlchemyBillingRepository:
             conditions.append(CallChargeModel.billing_period == period)
         if after:
             conditions.append(CallChargeModel.call_id > after)
+        if before:
+            conditions.append(CallChargeModel.call_id < before)
+        order = CallChargeModel.call_id.desc() if before else CallChargeModel.call_id
         return list(self.session.execute(
             select(CallChargeModel)
             .where(*conditions)
-            .order_by(CallChargeModel.call_id)
+            .order_by(order)
             .limit(limit + 1)
         ).scalars())
+
+    def count_charges(self, organization_id, tenant_id, period=None):
+        conditions = [
+            CallChargeModel.organization_id == organization_id,
+            CallChargeModel.tenant_id == tenant_id,
+            CallChargeModel.status != "in_progress",
+        ]
+        if period:
+            conditions.append(CallChargeModel.billing_period == period)
+        return self.session.execute(
+            select(func.count(CallChargeModel.call_id)).where(*conditions)
+        ).scalar_one()
     def summary(self, organization_id, tenant_id, period):
         row = self.session.execute(
             select(
@@ -191,6 +206,7 @@ class SqlAlchemyBillingRepository:
                 CallChargeModel.organization_id == organization_id,
                 CallChargeModel.tenant_id == tenant_id,
                 CallChargeModel.billing_period == period,
+                CallChargeModel.status != "in_progress",
             )
         ).one()
         return {

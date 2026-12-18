@@ -147,26 +147,43 @@ class BillingQueryService:
     def __init__(self, uow):
         self.uow = uow
 
-    def list_charges(self, scope, period=None, cursor=None, limit=50):
+    def list_charges(self, scope, period=None, cursor=None, before_cursor=None, limit=50):
         filters = {
             "resource": "call_charges",
             "scope": f"tenant:{scope.tenant_id}",
             "period": period or "",
         }
         after = decode_cursor(cursor, filters)
-        if after is not None and (not isinstance(after[0], str) or not after[0]):
-            raise RobotConfigError("INVALID_CURSOR", "Invalid charge cursor")
+        before = decode_cursor(before_cursor, filters)
+        if after is not None and before is not None:
+            raise RobotConfigError("INVALID_CURSOR", "Only one pagination direction is allowed")
+        for position in (after, before):
+            if position is not None and (not isinstance(position[0], str) or not position[0]):
+                raise RobotConfigError("INVALID_CURSOR", "Invalid charge cursor")
         items = self.uow.billing.list_charges(
             scope.organization_id, scope.tenant_id, period,
-            after[0] if after else None, limit,
+            after[0] if after else None, before[0] if before else None, limit,
         )
-        page = items[:limit]
+        has_more = len(items) > limit
+        if before:
+            page = list(reversed(items[:limit]))
+        else:
+            page = items[:limit]
+        next_cursor = None
+        previous_cursor = None
+        if before:
+            next_cursor = encode_cursor(filters, [page[-1].call_id]) if page else None
+            previous_cursor = encode_cursor(filters, [page[0].call_id]) if has_more and page else (
+                encode_cursor(filters, [before[0]]) if not page else None
+            )
+        else:
+            next_cursor = encode_cursor(filters, [page[-1].call_id]) if has_more and page else None
+            previous_cursor = encode_cursor(filters, [page[0].call_id]) if after and page else None
         return {
             "items": [charge_view(item) for item in page],
-            "next_cursor": (
-                encode_cursor(filters, [page[-1].call_id])
-                if len(items) > limit and page else None
-            ),
+            "total": self.uow.billing.count_charges(scope.organization_id, scope.tenant_id, period),
+            "next_cursor": next_cursor,
+            "previous_cursor": previous_cursor,
         }
 
     def summary(self, scope, period):

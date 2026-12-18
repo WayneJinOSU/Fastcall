@@ -8,10 +8,11 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from fastcall.application.billing import BillingCoordinator, BillingQueryService, BillingRateService
+from fastcall.application.pagination import encode_cursor
 from fastcall.domain.billing import amount_minor, select_rate
 from fastcall_core.infrastructure.crypto import SecretCodec
 from fastcall_core.infrastructure.orm import Base
-from fastcall_core.infrastructure.outbound_orm import OutboundCallModel
+from fastcall_core.infrastructure.outbound_orm import OutboundCallModel, OutboundTaskModel, TaskContactModel
 from fastcall_core.infrastructure.tenant_orm import TenantModel
 from fastcall.infrastructure.unit_of_work import SqlAlchemyUnitOfWork
 from fastcall_core.domain.tenancy import DEFAULT_TENANT_SCOPE
@@ -82,6 +83,46 @@ class BillingTests(unittest.TestCase):
         self.assertEqual(charge.number_type, "mobile")
         self.assertEqual(charge.billing_period, "2026-01")
         self.assertEqual(charge.source_fact_version, 1)
+
+    def test_query_returns_total_and_previous_cursor(self):
+        self._rate()
+        self._finalize(60)
+        self.coordinator.process_pending()
+        contact = self.uow.session.get(TaskContactModel, "contact_1")
+        contact.status = "pending"
+        contact.active_call_id = None
+        self.uow.session.get(OutboundTaskModel, "task_1").status = "running"
+        self.uow.commit()
+        self.uow.calls.reserve("contact_1", "call_2", "origin_2", NOW, NOW)
+        self.coordinator.create_context(
+            self.uow, self.uow.calls.get("call_2"), self.task, "+525500000001", True, NOW
+        )
+        call = self.uow.session.get(OutboundCallModel, "call_2")
+        call.status = "succeeded"
+        self.uow.commit()
+        self.coordinator.process_pending()
+        query = BillingQueryService(self.uow)
+        first = query.list_charges(DEFAULT_TENANT_SCOPE, "2026-01", limit=1)
+        self.assertEqual(first["total"], 2)
+        self.assertIsNotNone(first["next_cursor"])
+        self.assertIsNone(first["previous_cursor"])
+        second = query.list_charges(DEFAULT_TENANT_SCOPE, "2026-01", cursor=first["next_cursor"], limit=1)
+        self.assertEqual(second["items"][0]["call_id"], "call_2")
+        self.assertIsNotNone(second["previous_cursor"])
+        previous = query.list_charges(
+            DEFAULT_TENANT_SCOPE, "2026-01", before_cursor=second["previous_cursor"], limit=1
+        )
+        self.assertEqual(previous["items"][0]["call_id"], "call_1")
+        self.assertEqual(previous["total"], 2)
+        empty = query.list_charges(
+            DEFAULT_TENANT_SCOPE, "2026-01",
+            before_cursor=encode_cursor({
+                "resource": "call_charges", "scope": "tenant:tenant_default", "period": "2026-01",
+            }, ["call_0"]),
+            limit=1,
+        )
+        self.assertEqual(empty["items"], [])
+        self.assertIsNotNone(empty["previous_cursor"])
 
     def test_answered_zero_seconds_is_free(self):
         self._rate()
