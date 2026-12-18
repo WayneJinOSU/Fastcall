@@ -355,12 +355,12 @@ class BillingCoordinator:
         return True
 
     def _price_unanswered(self, uow, charge, call):
+        tenant = uow.billing.tenant(charge.tenant_id, charge.organization_id)
         if charge.billing_period is None:
-            tenant = uow.billing.tenant(charge.tenant_id, charge.organization_id)
             charge.billing_period = billing_period(call.created_at, tenant.billing_timezone)
         charge.billable_seconds = 0
         charge.amount_minor = 0
-        charge.currency = None
+        charge.currency = tenant.billing_currency
         self._mark(uow, charge, call, "priced", "UNANSWERED")
 
     def _mark(self, uow, charge, call, status, reason_code):

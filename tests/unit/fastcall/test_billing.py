@@ -99,6 +99,7 @@ class BillingTests(unittest.TestCase):
         self.assertEqual(charge.status, "priced")
         self.assertEqual(charge.amount_minor, 0)
         self.assertEqual(charge.reason_code, "UNANSWERED")
+        self.assertEqual(charge.currency, "CNY")
 
     def test_missing_rate_can_be_supplied_later_without_changing_call(self):
         self._finalize(59)

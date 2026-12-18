@@ -337,6 +337,11 @@ class BillingCostService:
         }
 
     def _convert(self, scope, period, amount, currency, reporting_currency, item):
+        if amount == 0 and currency is None:
+            item.reporting_amount = amount
+            item.reporting_currency = reporting_currency
+            item.fx_rate_id = None
+            return amount
         if currency == reporting_currency:
             item.reporting_amount = amount
             item.reporting_currency = reporting_currency
