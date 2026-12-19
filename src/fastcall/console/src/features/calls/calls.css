@@ -49,7 +49,7 @@
 .agent-record-panel > .alert { margin: 10px 12px; }
 @media (max-width: 1050px) { .call-grid { grid-template-columns: 1fr; } .call-meta { flex-wrap: wrap; } .call-meta-note { margin-left: 0; } }
 
-.call-search { padding: 16px; }
+.call-search { padding: 16px; overflow: visible; }
 .call-search-main { display: grid; grid-template-columns: minmax(220px, 1.6fr) minmax(150px, .8fr) minmax(150px, .8fr) auto auto auto; align-items: end; gap: 12px; }
 .call-search-main > label, .call-search-custom > label, .call-search-more > label { display: flex; flex-direction: column; gap: 6px; color: var(--secondary); font-size: 11px; }
 .call-search-main input, .call-search-custom input, .task-combobox input { width: 100%; height: 36px; padding: 0 10px; border: 1px solid var(--border); border-radius: 6px; }
