@@ -197,6 +197,7 @@ export default function BillingPage({ role }: { role?: string }) {
         <div><strong>{margin.reporting_currency} {decimal(margin.ai_cost)}</strong><span>AI 成本（估算）</span></div>
         <div><strong>{margin.margin === null ? '暂不可计算' : `${margin.reporting_currency} ${decimal(margin.margin)}`}</strong><span>毛利</span></div>
       </div>
+      {margin.missing_components.length > 0 && <p className="owner-margin-note">发现 {margin.missing_components.length} 项数据缺项，暂不计入，补齐后自动纳入。</p>}
     </section>}
     <div className="panel billing-view-tabs">
       <div className="record-switch" role="tablist" aria-label="账单视图">

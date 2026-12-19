@@ -289,7 +289,11 @@ class BillingCostService:
             else:
                 period_entries.append(entry)
         for charge in charges:
-            if charge.status != "priced":
+            if (
+                charge.status != "priced"
+                or charge.amount_minor is None
+                or not charge.currency
+            ):
                 missing.append(f"charge:{charge.call_id}")
                 continue
             revenue += self._convert_or_missing(
@@ -348,6 +352,12 @@ class BillingCostService:
             trunk_ids = {call.trunk_id for call in call_map.values() if call is not None}
             valid = (
                 len(dedicated) == 1
+                and all(
+                    charge.status == "priced"
+                    and charge.amount_minor is not None
+                    and bool(charge.currency)
+                    for charge in charges
+                )
                 and len(trunk_ids) == 1
                 and trunk_ids == {dedicated[0].trunk_id}
                 and self.uow.billing_costs.trunk_tenant_ids(
@@ -373,7 +383,15 @@ class BillingCostService:
         if shared:
             missing.append("shared_line_allocation")
         self.uow.commit()
-        margin = None if missing else revenue - line_cost - ai_cost
+        margin = (
+            revenue - line_cost - ai_cost
+            if any(
+                charge.status == "priced"
+                and charge.amount_minor is not None
+                and bool(charge.currency)
+                for charge in charges
+            ) else None
+        )
         return {
             "period": period, "reporting_currency": reporting_currency,
             "customer_amount": str(revenue), "line_cost": str(line_cost),

@@ -80,12 +80,18 @@ describe('BillingPage', () => {
   });
 
   it('shows cost and margin only to the owner', async () => {
+    vi.mocked(getBillingMargin).mockResolvedValue({
+      period: '2026-01', reporting_currency: 'CNY', customer_amount: '0.30',
+      line_cost: '0.05', ai_cost: '0.02', margin: '0.23', estimated: true,
+      missing_components: Array.from({ length: 11 }, (_, index) => `charge:call_${index}`), cost_status: 'incomplete',
+    });
     render(<MemoryRouter initialEntries={['/billing?period=2026-01']}><BillingPage role="owner" /></MemoryRouter>);
 
     expect(await screen.findByText('成本与毛利')).toBeInTheDocument();
     expect(screen.getByText('CNY 0.05')).toBeInTheDocument();
     expect(screen.getByText('CNY 0.02')).toBeInTheDocument();
     expect(screen.getByText('CNY 0.23')).toBeInTheDocument();
+    expect(screen.getByText('发现 11 项数据缺项，暂不计入，补齐后自动纳入。')).toBeInTheDocument();
     expect(getBillingMargin).toHaveBeenCalledWith('2026-01', expect.any(AbortSignal));
   });
 

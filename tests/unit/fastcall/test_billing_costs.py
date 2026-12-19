@@ -94,9 +94,9 @@ class BillingCostTests(unittest.TestCase):
         self.assertEqual(Decimal(result["margin"]), Decimal("0.23"))
         self.assertEqual(result["cost_status"], "estimated")
 
-    def test_missing_cost_makes_margin_incomplete_not_zero(self):
+    def test_missing_cost_is_excluded_and_margin_uses_valid_records(self):
         result = self.service.margin(DEFAULT_TENANT_SCOPE, "2026-01")
-        self.assertIsNone(result["margin"])
+        self.assertEqual(Decimal(result["margin"]), Decimal("0.30"))
         self.assertEqual(result["cost_status"], "incomplete")
         self.assertIn("line:call_1", result["missing_components"])
         self.assertIn("ai:call_1", result["missing_components"])
@@ -105,7 +105,7 @@ class BillingCostTests(unittest.TestCase):
         self._cost(amount="0.05")
         self._cost(component="ai", basis="estimated", amount="0.02", currency="USD", source_ref="agent-usd")
         result = self.service.margin(DEFAULT_TENANT_SCOPE, "2026-01")
-        self.assertIsNone(result["margin"])
+        self.assertEqual(Decimal(result["margin"]), Decimal("0.25"))
         self.assertIn("fx_ai:call_1", result["missing_components"])
         fx = self.service.create_fx(DEFAULT_TENANT_SCOPE, {
             "billing_period": "2026-01", "base_currency": "USD", "quote_currency": "CNY",
@@ -128,7 +128,7 @@ class BillingCostTests(unittest.TestCase):
             "is_complete": False,
         }, "owner")
         result = self.service.margin(DEFAULT_TENANT_SCOPE, "2026-01")
-        self.assertIsNone(result["margin"])
+        self.assertEqual(Decimal(result["margin"]), Decimal("0.23"))
         self.assertIn("shared_line_allocation", result["missing_components"])
 
     def test_complete_dedicated_trunk_replaces_line_estimate(self):
@@ -157,6 +157,14 @@ class BillingCostTests(unittest.TestCase):
             "coverage_start_at": datetime.datetime(2025, 12, 31, 16), "coverage_end_at": datetime.datetime(2026, 1, 31, 16),
             "is_complete": True, "source_call_count": 1,
         }, "owner")
+        charge = self.uow.billing.charge("call_1")
+        charge.status = "exception"
+        self.uow.commit()
+        invalid = self.service.margin(DEFAULT_TENANT_SCOPE, "2026-01")
+        self.assertIsNone(invalid["margin"])
+        self.assertIn("line_period_coverage", invalid["missing_components"])
+        charge.status = "priced"
+        self.uow.commit()
         result = self.service.margin(DEFAULT_TENANT_SCOPE, "2026-01")
         self.assertEqual(Decimal(result["line_cost"]), Decimal("0.08"))
         self.assertEqual(Decimal(result["margin"]), Decimal("0.20"))
@@ -184,6 +192,17 @@ class BillingCostTests(unittest.TestCase):
         self._cost(component="ai", basis="estimated", amount="0.02", source_ref="agent-1")
         charge = self.uow.billing.charge("call_1")
         charge.status = "rate_required"
+        self.uow.commit()
+        result = self.service.margin(DEFAULT_TENANT_SCOPE, "2026-01")
+        self.assertIsNone(result["margin"])
+        self.assertIn("charge:call_1", result["missing_components"])
+
+    def test_priced_charge_without_amount_or_currency_is_excluded(self):
+        self._cost(amount="0.05")
+        self._cost(component="ai", basis="estimated", amount="0.02", source_ref="agent-1")
+        charge = self.uow.billing.charge("call_1")
+        charge.amount_minor = None
+        charge.currency = None
         self.uow.commit()
         result = self.service.margin(DEFAULT_TENANT_SCOPE, "2026-01")
         self.assertIsNone(result["margin"])

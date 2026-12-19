@@ -479,8 +479,8 @@ Mock Call 功能及 `/mock-calls` 页面已移除，Robot 编辑页的草稿 Voi
 - 只有拨号预留时明确标记为 eligible 的正式 Call 才可自动计价。历史、测试、内部和未授权 Call 默认无计费资格，历史补价必须由 owner 显式批准并记录审计。
 - 计费、费率、解密或成本同步故障不得阻塞已拨 Call 的 Call/Contact/Task 终态、Outbox 或现有电话事件处理。启用计费的 Tenant 在拨号前无法保存计费上下文时应 fail closed，防止产生无资格、无快照的正式通话。
 - 不改变现有 OpenAPI、Webhook、Adapter originate/session 协议；Adapter 不获取费率、不计算客户费用或毛利。
-- 一个 Tenant 第一阶段只有一种账单币种，首版支持 CNY/USD/EUR；产生费率或费用后不得直接更换币种或账期时区。owner 的报告币种单独配置。缺少汇率时毛利为空，不能直接把 USD 与 CNY 相减。
-- 缺失成本不是 0 成本；成本缺失或待对账时，汇总必须明确显示缺项和估算状态。
+- 一个 Tenant 第一阶段只有一种账单币种，首版支持 CNY/USD/EUR；产生费率或费用后不得直接更换币种或账期时区。owner 的报告币种单独配置。缺少汇率的组件暂不计入并显示提醒，不能直接把 USD 与 CNY 相减。
+- 异常通信事实、缺失成本、过期估算和缺少汇率的记录暂不计入当前毛利，页面显示排除数量；补齐后自动纳入。排除记录不等于把全部成本视为 0。
 
 ### 15.2 当前代码证据与首要缺口
 
@@ -573,7 +573,7 @@ AI 成本不做实时同步。第一阶段复用现有 `AgentReportClient.list_r
 
 线路成本先支持 owner 手工导入/录入。能唯一映射 `call_id` 或明确通道 UUID 的记录写 call scope；只能映射供应商/Trunk 账期的记录写 trunk_period scope，无法匹配的记录列为未分配。不得直接访问 Agent 数据库。
 
-毛利按 `客户应收 - 选定线路成本 - AI 成本` 计算，并显示 `estimated/reconciled/missing/not_applicable` 与缺失组件。月度报告使用同一 Organization、账期和报告币种的 `billing_fx_rate` 快照换算客户收入及成本；没有适用汇率、必要成本缺失或存在未分配共享线路账单时，相应 Tenant/Organization 毛利为空或明确标为不完整，不按 0 补值。
+毛利按 `客户应收 - 选定线路成本 - AI 成本` 计算，并显示 `estimated/reconciled/missing/not_applicable` 与缺失组件。异常或缺项记录暂不计入，使用其余有效记录计算毛利并显示排除提醒；没有任何已定价记录时毛利为空。月度报告使用同一 Organization、账期和报告币种的 `billing_fx_rate` 快照换算客户收入及成本；缺汇率的组件单独排除，不跨币种直接相加或动态换汇。
 
 ### 15.8 Console 契约
 
@@ -658,7 +658,7 @@ estimated_cost = charged_seconds / 60 × unit_cost_per_minute + connection_fee
 
 扫描覆盖已具备条件但无估算、到期重试、事实版本或语义哈希变化三类，使用 keyset 分页、完成回绕、有界批量、指数退避上限和确定性抖动；结构性事实冲突进入 `exception` 不自动重试，缺费率和临时错误可恢复。首次估算可在补录费率后自动形成；已有估算不受追溯调价影响，只能 owner 显式重算。answer/end/channel 语义不变时只升级事实版本，语义变化标 `stale` 等待人工命令。估算失败不影响电话、销售账、Outbox 或现有计费协调。
 
-新估算不写入 `billing_cost_entry`，查询直接读取 `call_line_cost_estimate`；旧 `estimated` 仅作为尚无新估算时的历史 fallback，二者不叠加。成本选择固定为完整专属 Trunk 实账或 Call reconciled > 状态为 `estimated` 的新线路估算 > 旧 estimated，覆盖不足或冲突继续显示缺失，不能退回估算。`stale` 只保留用于审计和人工比较，不参与当前成本总额、毛利或完整性计算；owner 重算成功前该 Call 按待重算处理。估算原币复用现有账期 FX 快照物化 `reporting_amount/reporting_currency/fx_rate_id`，缺汇率时毛利为空，不跨币种直接相加或动态换汇。历史回填只允许 owner 显式执行。新增估算开关默认关闭，回滚只停止新自动估算，保留已有记录和 owner 查询。
+新估算不写入 `billing_cost_entry`，查询直接读取 `call_line_cost_estimate`；旧 `estimated` 仅作为尚无新估算时的历史 fallback，二者不叠加。成本选择固定为完整专属 Trunk 实账或 Call reconciled > 状态为 `estimated` 的新线路估算 > 旧 estimated，覆盖不足或冲突继续显示缺失，不能退回估算。`stale` 只保留用于审计和人工比较，不参与当前成本总额、毛利或完整性计算；owner 重算成功前该 Call 按待重算处理。估算原币复用现有账期 FX 快照物化 `reporting_amount/reporting_currency/fx_rate_id`，缺汇率的组件暂不计入并显示提醒，不跨币种直接相加或动态换汇。历史回填只允许 owner 显式执行。新增估算开关默认关闭，回滚只停止新自动估算，保留已有记录和 owner 查询。
 
 owner BFF 提供成本费率新增/关闭、估算 keyset 分页列表和带原因及期望 revision 的显式重算；所有 cursor 绑定 Organization/Tenant scope，写接口要求 owner + CSRF。页面展示 `fact_pending/rate_required/stale/exception`、重试原因和下次时间，并支持提交重算原因；普通角色访问这些接口返回 403。
 
