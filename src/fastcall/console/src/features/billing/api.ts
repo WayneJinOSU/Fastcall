@@ -76,7 +76,7 @@ export function configureTenantBilling(input: { enabled: boolean; currency: stri
 }
 
 export function createBillingRate(input: BillingRateInput) {
-  return api<BillingRate>('/billing/rates', { method: 'POST', body: JSON.stringify(input) });
+  return api<BillingRate & { tenant_enabled: boolean }>('/billing/rates', { method: 'POST', body: JSON.stringify(input) });
 }
 
 export function closeBillingRate(rateId: string) {

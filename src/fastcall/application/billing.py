@@ -111,6 +111,9 @@ class BillingRateService:
             raise RobotConfigError(
                 "BILLING_RATE_OVERLAP", "Billing rate effective intervals overlap"
             )
+        first_billing_record = not self.uow.billing.has_billing_records(
+            scope.organization_id, tenant_id
+        )
         now = self.clock()
         rate = self.uow.billing.create_rate(
             id=new_id("rate"), organization_id=scope.organization_id, tenant_id=tenant_id,
@@ -121,8 +124,14 @@ class BillingRateService:
             effective_from=payload["effective_from"], effective_to=payload.get("effective_to"),
             created_by=actor, created_at=now, revision=1,
         )
+        if first_billing_record and tenant.billing_enabled_at is None:
+            tenant.billing_enabled_at = now
+            tenant.billing_policy_version += 1
         self.uow.commit()
-        return rate_view(rate)
+        return {
+            **rate_view(rate),
+            "tenant_enabled": tenant.billing_enabled_at is not None,
+        }
 
     def close_rate(self, scope, tenant_id, rate_id):
         rate = self.uow.billing.rate_for_update(rate_id, scope.organization_id, tenant_id)

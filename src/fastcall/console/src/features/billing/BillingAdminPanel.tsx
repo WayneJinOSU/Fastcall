@@ -50,8 +50,11 @@ export default function BillingAdminPanel({ config, rates, onChanged }: {
     setError('');
     setNotice('');
     try {
-      await createBillingRate(rate);
-      setNotice('国家费率已添加');
+      const created = await createBillingRate(rate);
+      setEnabled(created.tenant_enabled);
+      setNotice(created.tenant_enabled && !config?.enabled
+        ? '国家费率已添加，当前 Tenant 计费已启用'
+        : '国家费率已添加');
       onChanged();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '费率添加失败');

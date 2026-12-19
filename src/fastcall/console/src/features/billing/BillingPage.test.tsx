@@ -166,7 +166,7 @@ describe('BillingPage', () => {
     vi.mocked(createBillingRate).mockResolvedValue({
       rate_id: 'rate-new', country_code: 'US', number_type: 'any', destination_prefix: '+1',
       currency: 'EUR', unit_price_per_minute: '0.020000', connection_fee: '0.039000',
-      effective_from: '2026-01-01T00:00:00Z', effective_to: null,
+      effective_from: '2026-01-01T00:00:00Z', effective_to: null, tenant_enabled: false,
     });
     render(<MemoryRouter initialEntries={['/billing?period=2026-01']}><BillingPage role="owner" /></MemoryRouter>);
 
@@ -192,5 +192,25 @@ describe('BillingPage', () => {
       country_code: 'US', destination_prefix: '+1', unit_price_per_minute: '0.020000',
       connection_fee: '0.039000', currency: 'EUR',
     })));
+    expect(screen.getByText('国家费率已添加')).toBeInTheDocument();
+    expect(screen.queryByText('国家费率已添加，当前 Tenant 计费已启用')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('启用当前 Tenant 计费')).not.toBeChecked();
+  });
+
+  it('enables billing when the owner adds the first country rate', async () => {
+    vi.mocked(getBillingRates).mockResolvedValue({ items: [] });
+    vi.mocked(createBillingRate).mockResolvedValue({
+      rate_id: 'rate-new', country_code: 'MX', number_type: 'mobile', destination_prefix: '+52',
+      currency: 'CNY', unit_price_per_minute: '0.300000', connection_fee: '0.000000',
+      effective_from: '2026-01-01T00:00:00Z', effective_to: null, tenant_enabled: true,
+    });
+    render(<MemoryRouter initialEntries={['/billing?period=2026-01']}><BillingPage role="owner" /></MemoryRouter>);
+
+    fireEvent.click(screen.getByRole('tab', { name: '销售费率' }));
+    fireEvent.click(await screen.findByRole('button', { name: '添加费率' }));
+
+    await waitFor(() => expect(createBillingRate).toHaveBeenCalled());
+    expect(screen.getByText('国家费率已添加，当前 Tenant 计费已启用')).toBeInTheDocument();
+    expect(screen.getByLabelText('启用当前 Tenant 计费')).toBeChecked();
   });
 });

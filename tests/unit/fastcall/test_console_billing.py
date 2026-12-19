@@ -35,6 +35,7 @@ class ConsoleBillingTests(ConsoleApiTests):
             headers=headers,
         )
         self.assertEqual(created.status_code, 201, created.text)
+        self.assertTrue(created.json()["tenant_enabled"])
 
         rates = self.client.get("/console/api/v1/billing/rates")
         self.assertEqual(rates.status_code, 200, rates.text)
@@ -84,6 +85,21 @@ class ConsoleBillingTests(ConsoleApiTests):
         ):
             self.assertEqual(self.client.get("/console/api/v1/billing/supplier-rates").status_code, 403)
             self.assertEqual(self.client.get("/console/api/v1/billing/line-estimates").status_code, 403)
+            headers = {"X-CSRF-Token": "csrf"}
+            self.assertEqual(self.client.put(
+                "/console/api/v1/billing/tenant", headers=headers,
+                json={"enabled": True, "currency": "CNY", "timezone": "Asia/Shanghai"},
+            ).status_code, 403)
+            self.assertEqual(self.client.post(
+                "/console/api/v1/billing/rates", headers=headers,
+                json={
+                    "country_code": "MX", "number_type": "mobile", "destination_prefix": "+52",
+                    "currency": "CNY", "unit_price_per_minute": "0.300000",
+                    "effective_from": "2026-01-01T00:00:00Z", "effective_to": None,
+                },
+            ).status_code, 403)
+            self.assertEqual(self.client.get("/console/api/v1/billing/rates").json()["items"], [])
+            self.assertFalse(self.client.get("/console/api/v1/billing/tenant").json()["enabled"])
 
 
 if __name__ == "__main__":

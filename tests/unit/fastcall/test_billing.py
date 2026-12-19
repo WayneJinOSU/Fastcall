@@ -211,6 +211,43 @@ class BillingTests(unittest.TestCase):
             self.uow.billing.tenant("tenant_default", "org_default").billing_enabled_at, enabled_at
         )
 
+    def test_first_rate_enables_tenant_without_reenabling_later_changes(self):
+        service = BillingRateService(self.uow, clock=lambda: NOW)
+        self.uow.session.delete(self.uow.billing.charge("call_1"))
+        tenant = self.uow.billing.tenant("tenant_default", "org_default")
+        tenant.billing_enabled_at = None
+        self.uow.commit()
+        payload = {
+            "country_code": "MX", "number_type": "mobile", "destination_prefix": "+52",
+            "currency": "CNY", "unit_price_per_minute": Decimal("0.3"),
+            "effective_from": NOW - datetime.timedelta(days=1), "effective_to": None,
+        }
+        created = service.create_rate(DEFAULT_TENANT_SCOPE, "tenant_default", payload, "owner")
+        tenant = self.uow.billing.tenant("tenant_default", "org_default")
+        self.assertTrue(created["tenant_enabled"])
+        self.assertEqual(tenant.billing_enabled_at, NOW)
+        self.assertEqual(tenant.billing_policy_version, 2)
+        tenant.billing_enabled_at = None
+        self.uow.commit()
+        created = service.create_rate(DEFAULT_TENANT_SCOPE, "tenant_default", {
+            **payload, "number_type": "any",
+        }, "owner")
+        self.assertFalse(created["tenant_enabled"])
+        self.assertIsNone(self.uow.billing.tenant("tenant_default", "org_default").billing_enabled_at)
+
+    def test_charge_history_prevents_rate_from_reenabling_tenant(self):
+        service = BillingRateService(self.uow, clock=lambda: NOW)
+        tenant = self.uow.billing.tenant("tenant_default", "org_default")
+        tenant.billing_enabled_at = None
+        self.uow.commit()
+        created = service.create_rate(DEFAULT_TENANT_SCOPE, "tenant_default", {
+            "country_code": "MX", "number_type": "mobile", "destination_prefix": "+52",
+            "currency": "CNY", "unit_price_per_minute": Decimal("0.3"),
+            "effective_from": NOW - datetime.timedelta(days=1), "effective_to": None,
+        }, "owner")
+        self.assertFalse(created["tenant_enabled"])
+        self.assertIsNone(self.uow.billing.tenant("tenant_default", "org_default").billing_enabled_at)
+
     def test_changed_fact_status_with_same_times_requires_review(self):
         self._rate()
         self._finalize(60)
