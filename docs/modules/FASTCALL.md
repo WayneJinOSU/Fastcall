@@ -620,7 +620,7 @@ owner 接口使用 `console_owner_session` 或 `console_owner_write_session`，�
 
 ### 15.10 兼容、回滚与已知限制
 
-当前产品尚未真实上线，计费模型直接收敛，不保留旧 API 或旧 ORM 双读。升级 `fastcall_billing_started_at_upgrade.sql` 会重命名单一开始时间、按最早创建费率重建回填值，并删除 Tenant 与 `call_charge` 的无消费策略版本列；必须在停写窗口备份，同时停止 API、Scheduler、Webhook 和全部 Adapter Cell，执行 SQL 后再以包含共享新 ORM 的镜像启动全部组件，不能让旧 Cell 与新 schema 混合。API、Scheduler 和 Adapter 启动结构校验都要求新 Tenant 字段。回滚需要恢复旧 schema 和对应备份，不能依赖已经删除的部署级开关。计费没有外部支付副作用，错误费用通过显式重算/后续调整处理，不能靠 Git 回滚消除。
+当前产品尚未真实上线，计费模型直接收敛，不保留旧 API、旧 ORM 双读或数据库备份。升级 `fastcall_billing_started_at_upgrade.sql` 会重命名单一开始时间、按最早创建费率重建回填值，并删除 Tenant 与 `call_charge` 的无消费策略版本列；必须在停写窗口同时停止 API、Scheduler、Webhook 和全部 Adapter Cell，执行 SQL 后再以包含共享新 ORM 的镜像启动全部组件，不能让旧 Cell 与新 schema 混合。API、Scheduler 和 Adapter 启动结构校验都要求新 Tenant 字段。回滚通过恢复目标 schema 和代码版本完成，不能依赖已经删除的部署级开关。计费没有外部支付副作用，错误费用通过显式重算/后续调整处理，不能靠 Git 回滚消除。
 
 ### 15.11 供应商线路成本自动估算（首版实施范围）
 
