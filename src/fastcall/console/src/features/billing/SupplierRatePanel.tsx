@@ -1,22 +1,13 @@
 import { FormEvent, useEffect, useState } from 'react';
 import EmptyState from '../../components/ui/EmptyState';
 import ErrorState from '../../components/ui/ErrorState';
+import Select from '../../components/ui/Select';
+import DateTimePicker from '../agent-reports/DateTimePicker';
 import { listTrunks, TrunkItem } from '../team/api';
 import {
   SupplierCostRate, SupplierCostRateInput, closeSupplierCostRate,
   createSupplierCostRate, getSupplierCostRates,
 } from './api';
-
-function localDateTime(value: string) {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? '' : new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-}
-
-function utcDateTime(value: string) {
-  if (!value) return '';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? '' : date.toISOString();
-}
 
 function initialRate(trunkId: string): SupplierCostRateInput {
   return {
@@ -60,6 +51,10 @@ export default function SupplierRatePanel({ onChanged }: { onChanged: () => void
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (!rate.trunk_id) {
+      setError('请选择成本线路');
+      return;
+    }
     if (!rate.effective_from) {
       setError('请选择成本费率生效时间');
       return;
@@ -100,23 +95,16 @@ export default function SupplierRatePanel({ onChanged }: { onChanged: () => void
       {error && <ErrorState message={error} />}
       {notice && <div className="alert success">{notice}</div>}
       <form className="billing-rate-form supplier-rate-form" onSubmit={submit}>
-        <label>成本线路<select aria-label="成本线路" required value={rate.trunk_id} onChange={event => update('trunk_id', event.target.value)}>
-          <option value="" disabled>选择线路</option>
-          {trunks.map(trunk => <option key={trunk.trunk_id} value={trunk.trunk_id}>{trunk.display_name} · {trunk.code}</option>)}
-        </select></label>
+        <label>成本线路<Select ariaLabel="成本线路" placeholder="选择线路" value={rate.trunk_id} onChange={value => update('trunk_id', value)} options={trunks.map(trunk => ({ value: trunk.trunk_id, label: `${trunk.display_name} · ${trunk.code}` }))} /></label>
         <label>国家代码<input aria-label="成本国家代码" required maxLength={2} value={rate.country_code} onChange={event => update('country_code', event.target.value.toUpperCase())} /></label>
-        <label>号码类型<select aria-label="成本号码类型" value={rate.number_type} onChange={event => update('number_type', event.target.value as SupplierCostRateInput['number_type'])}>
-          <option value="any">全部</option><option value="landline">固话</option><option value="mobile">手机</option>
-        </select></label>
+        <label>号码类型<Select ariaLabel="成本号码类型" value={rate.number_type} onChange={value => update('number_type', value as SupplierCostRateInput['number_type'])} options={[{ value: 'any', label: '全部' }, { value: 'landline', label: '固话' }, { value: 'mobile', label: '手机' }]} /></label>
         <label>目的地前缀<input aria-label="成本目的地前缀" required value={rate.destination_prefix} onChange={event => update('destination_prefix', event.target.value)} /></label>
         <label>每分钟成本<input aria-label="每分钟成本" required type="number" min="0" step="0.000001" value={rate.unit_cost_per_minute} onChange={event => update('unit_cost_per_minute', event.target.value)} /></label>
         <label>每次接通费<input aria-label="成本接通费" type="number" min="0" step="0.000001" value={rate.connection_fee} onChange={event => update('connection_fee', event.target.value)} /></label>
         <label>最低计费秒数<input aria-label="最低计费秒数" required type="number" min="0" step="1" value={rate.minimum_billable_seconds} onChange={event => update('minimum_billable_seconds', Number(event.target.value))} /></label>
         <label>计费步长（秒）<input aria-label="计费步长" required type="number" min="1" step="1" value={rate.billing_increment_seconds} onChange={event => update('billing_increment_seconds', Number(event.target.value))} /></label>
-        <label>成本币种<select aria-label="成本币种" value={rate.currency} onChange={event => update('currency', event.target.value)}>
-          <option value="EUR">EUR</option><option value="USD">USD</option><option value="CNY">CNY</option>
-        </select></label>
-        <label>生效时间<input aria-label="成本生效时间" type="datetime-local" value={localDateTime(rate.effective_from)} onChange={event => update('effective_from', utcDateTime(event.target.value))} /></label>
+        <label>成本币种<Select ariaLabel="成本币种" value={rate.currency} onChange={value => update('currency', value)} options={['EUR', 'USD', 'CNY'].map(value => ({ value, label: value }))} /></label>
+        <label>生效时间<DateTimePicker ariaLabel="成本生效时间" value={rate.effective_from} onChange={value => update('effective_from', value)} /></label>
         <button className="button primary" disabled={saving || !rate.trunk_id || !rate.effective_from}>添加成本费率</button>
       </form>
       {loading ? <EmptyState>正在加载成本费率…</EmptyState> : rates.length === 0 ? <EmptyState>尚未配置供应商成本费率</EmptyState> : <div className="table-scroll"><table className="data-table supplier-rate-table"><thead><tr><th>线路</th><th>国家 / 类型</th><th>前缀</th><th className="number">分钟成本</th><th className="number">接通费</th><th className="number">最低 / 步长</th><th>生效时间</th><th>操作</th></tr></thead><tbody>

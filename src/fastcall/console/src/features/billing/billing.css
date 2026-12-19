@@ -167,6 +167,36 @@
   background: var(--surface);
 }
 
+.single-calendar-backdrop {
+  z-index: 70;
+}
+
+.single-calendar-overlay {
+  right: auto;
+  z-index: 71;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 24px);
+}
+
+.single-calendar-overlay .calendar-popover {
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+}
+
+.billing-config-form .ui-select-trigger,
+.billing-rate-form .ui-select-trigger,
+.billing-rate-form .date-button {
+  min-width: 0;
+  min-height: 36px;
+  height: 36px;
+  border-radius: 8px;
+}
+
+.billing-rate-form .date-range,
+.billing-rate-form .date-button {
+  width: 100%;
+}
+
 .billing-lifecycle {
   display: flex;
   flex-direction: column;

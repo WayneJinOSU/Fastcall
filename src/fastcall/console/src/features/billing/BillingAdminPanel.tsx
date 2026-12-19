@@ -1,4 +1,6 @@
 import { FormEvent, useState } from 'react';
+import Select from '../../components/ui/Select';
+import DateTimePicker from '../agent-reports/DateTimePicker';
 import {
   BillingRate, BillingRateInput, TenantBillingConfig, closeBillingRate, createBillingRate,
 } from './api';
@@ -72,20 +74,16 @@ export default function BillingAdminPanel({ config, rates, onChanged }: {
     {notice && <div className="alert success">{notice}</div>}
     <div className="billing-config-form">
       <div className="billing-lifecycle"><span>计费状态</span><strong>{lifecycle}</strong></div>
-      <label>账单币种<select value={rate.currency} disabled={configured} onChange={event => update('currency', event.target.value)}>
-        <option value="CNY">CNY</option><option value="USD">USD</option><option value="EUR">EUR</option>
-      </select></label>
+      <label>账单币种<Select ariaLabel="账单币种" value={rate.currency} disabled={configured} onChange={value => update('currency', value)} options={['CNY', 'USD', 'EUR'].map(value => ({ value, label: value }))} /></label>
       <label>账期时区<input value={rate.timezone} disabled={configured} onChange={event => update('timezone', event.target.value)} /></label>
     </div>
     <form className="billing-rate-form" onSubmit={addRate}>
       <label>国家代码<input aria-label="国家代码" required maxLength={2} value={rate.country_code} onChange={event => update('country_code', event.target.value.toUpperCase())} /></label>
-      <label>号码类型<select value={rate.number_type} onChange={event => update('number_type', event.target.value as BillingRateInput['number_type'])}>
-        <option value="any">全部</option><option value="landline">固话</option><option value="mobile">手机</option>
-      </select></label>
+      <label>号码类型<Select ariaLabel="号码类型" value={rate.number_type} onChange={value => update('number_type', value as BillingRateInput['number_type'])} options={[{ value: 'any', label: '全部' }, { value: 'landline', label: '固话' }, { value: 'mobile', label: '手机' }]} /></label>
       <label>目的地前缀<input aria-label="目的地前缀" required value={rate.destination_prefix} onChange={event => update('destination_prefix', event.target.value)} /></label>
       <label>分钟售价<input aria-label="分钟售价" required type="number" min="0" step="0.000001" value={rate.unit_price_per_minute} onChange={event => update('unit_price_per_minute', event.target.value)} /></label>
       <label>每次接通费<input aria-label="每次接通费" type="number" min="0" step="0.000001" value={rate.connection_fee} onChange={event => update('connection_fee', event.target.value)} /></label>
-      <label>生效时间<input aria-label="生效时间" type="datetime-local" value={rate.effective_from.slice(0, 16)} onChange={event => update('effective_from', new Date(event.target.value).toISOString())} /></label>
+      <label>生效时间<DateTimePicker ariaLabel="生效时间" value={rate.effective_from} onChange={value => update('effective_from', value)} /></label>
       <div className="billing-form-actions"><button className="button primary" disabled={saving}>添加费率</button></div>
     </form>
     {rates.length > 0 && <div className="table-scroll"><table className="data-table billing-table sales-rate-table"><thead><tr><th>国家</th><th>类型</th><th>前缀</th><th>分钟售价</th><th>接通费</th><th>操作</th></tr></thead><tbody>

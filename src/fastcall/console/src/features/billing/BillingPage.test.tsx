@@ -184,6 +184,8 @@ describe('BillingPage', () => {
     expect(screen.queryByRole('button', { name: '保存计费设置' })).not.toBeInTheDocument();
     expect(screen.queryByLabelText('启用当前 Tenant 计费')).not.toBeInTheDocument();
     const customerRateFields = within(document.querySelector('form.billing-rate-form:not(.supplier-rate-form)')!);
+    fireEvent.click(customerRateFields.getByLabelText('号码类型'));
+    fireEvent.click(screen.getByRole('option', { name: '全部' }));
     fireEvent.change(customerRateFields.getByLabelText('国家代码'), { target: { value: 'US' } });
     fireEvent.change(customerRateFields.getByLabelText('目的地前缀'), { target: { value: '+1' } });
     fireEvent.change(customerRateFields.getByLabelText('分钟售价'), { target: { value: '0.020000' } });
@@ -191,7 +193,7 @@ describe('BillingPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '添加费率' }));
 
     await waitFor(() => expect(createBillingRate).toHaveBeenCalledWith(expect.objectContaining({
-      country_code: 'US', destination_prefix: '+1', unit_price_per_minute: '0.020000',
+      country_code: 'US', number_type: 'any', destination_prefix: '+1', unit_price_per_minute: '0.020000',
       connection_fee: '0.039000', currency: 'EUR', timezone: 'Asia/Shanghai',
     })));
     expect(screen.getByText('国家费率已添加')).toBeInTheDocument();

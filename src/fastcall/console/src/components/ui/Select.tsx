@@ -26,6 +26,10 @@ export default function Select({
   const selected = options.find(option => option.value === value);
 
   useEffect(() => {
+    if (disabled) setOpen(false);
+  }, [disabled]);
+
+  useEffect(() => {
     if (!open) return;
     function onPointerDown(event: MouseEvent) {
       if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false);
@@ -44,6 +48,7 @@ export default function Select({
   }, [open]);
 
   function choose(next: string) {
+    if (disabled) return;
     onChange(next);
     setOpen(false);
   }
@@ -68,7 +73,7 @@ export default function Select({
         <span className="ui-select-value">{selected ? selected.label : placeholder}</span>
         <svg className="ui-select-chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
       </button>
-      {open && (
+      {open && !disabled && (
         <ul className="ui-select-list" role="listbox" aria-label={ariaLabel} ref={listRef}>
           {options.map(option => (
             <li key={option.value} role="presentation">
