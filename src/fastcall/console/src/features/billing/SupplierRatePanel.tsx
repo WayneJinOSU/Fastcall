@@ -94,8 +94,8 @@ export default function SupplierRatePanel({ onChanged }: { onChanged: () => void
     }
   }
 
-  return <details className="panel billing-admin-panel supplier-rate-panel">
-    <summary><span>供应商成本费率</span><small>最低时长、计费步长与接通费</small></summary>
+  return <section className="panel billing-list-panel supplier-rate-panel">
+    <div className="panel-head"><span className="panel-title">供应商成本费率</span><span className="count">按线路设置最低时长、计费步长与接通费</span></div>
     <div className="billing-admin-content">
       {error && <ErrorState message={error} />}
       {notice && <div className="alert success">{notice}</div>}
@@ -123,5 +123,5 @@ export default function SupplierRatePanel({ onChanged }: { onChanged: () => void
         {rates.map(item => <tr key={item.rate_version_id}><td>{trunks.find(trunk => trunk.trunk_id === item.trunk_id)?.display_name || item.trunk_id}</td><td>{item.country_code} · {item.number_type}</td><td><span className="mono">{item.destination_prefix}</span></td><td className="number">{item.currency} {item.unit_cost_per_minute}</td><td className="number">{item.currency} {item.connection_fee}</td><td className="number">{item.minimum_billable_seconds} / {item.billing_increment_seconds} 秒</td><td>{new Date(item.effective_from).toLocaleDateString()}</td><td>{item.effective_to === null ? <button type="button" className="button small" disabled={saving} onClick={() => void close(item)}>结束</button> : new Date(item.effective_to).toLocaleDateString()}</td></tr>)}
       </tbody></table></div>}
     </div>
-  </details>;
+  </section>;
 }

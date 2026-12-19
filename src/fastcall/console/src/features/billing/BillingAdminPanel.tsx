@@ -3,7 +3,6 @@ import {
   BillingRate, BillingRateInput, TenantBillingConfig, closeBillingRate,
   configureTenantBilling, createBillingRate,
 } from './api';
-import SupplierRatePanel from './SupplierRatePanel';
 
 function initialRate(config: TenantBillingConfig | null): BillingRateInput {
   return {
@@ -76,7 +75,7 @@ export default function BillingAdminPanel({ config, rates, onChanged }: {
   }
 
   return <details className="panel billing-admin-panel">
-    <summary><span>计费配置</span><small>仅超级管理员可见，点击展开</small></summary>
+    <summary><span>销售费率设置</span><small>仅超级管理员可见，点击展开</small></summary>
     <div className="billing-admin-content">
     <div className="section-heading"><div><h2>计费配置</h2><span>按当前 Tenant 生效</span></div></div>
     {error && <div className="alert error" role="alert">{error}</div>}
@@ -104,6 +103,5 @@ export default function BillingAdminPanel({ config, rates, onChanged }: {
       {rates.map(item => <tr key={item.rate_id}><td>{item.country_code}</td><td>{item.number_type}</td><td><code>{item.destination_prefix}</code></td><td>{item.currency} {item.unit_price_per_minute}</td><td>{item.currency} {item.connection_fee}</td><td><button type="button" className="button small" disabled={saving} onClick={() => void closeRate(item)}>结束</button></td></tr>)}
     </tbody></table></div>}
     </div>
-    <SupplierRatePanel onChanged={onChanged} />
   </details>;
 }

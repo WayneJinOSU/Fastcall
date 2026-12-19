@@ -8,6 +8,7 @@ import '../agent-reports/agent-reports.css';
 import '../calls/calls.css';
 import BillingAdminPanel from './BillingAdminPanel';
 import LineEstimatePanel from './LineEstimatePanel';
+import SupplierRatePanel from './SupplierRatePanel';
 import {
   BillingCharge, BillingMargin, BillingRate, BillingSummary, TenantBillingConfig,
   getBillingCharges, getBillingMargin, getBillingRates, getBillingSummary, getTenantBilling,
@@ -74,7 +75,8 @@ export default function BillingPage({ role }: { role?: string }) {
   const requestedPage = Number(searchParams.get('page') || 1);
   const page = Number.isInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
   const limit = [20, 50, 100].includes(Number(searchParams.get('limit'))) ? Number(searchParams.get('limit')) : 20;
-  const tab = searchParams.get('tab') === 'rates' ? 'rates' : role === 'owner' && searchParams.get('tab') === 'estimates' ? 'estimates' : 'charges';
+  const requestedTab = searchParams.get('tab');
+  const tab = requestedTab === 'rates' ? 'rates' : role === 'owner' && requestedTab === 'costs' ? 'costs' : role === 'owner' && requestedTab === 'estimates' ? 'estimates' : 'charges';
   const [rates, setRates] = useState<BillingRate[]>([]);
   const [summary, setSummary] = useState<BillingSummary | null>(null);
   const [tenantConfig, setTenantConfig] = useState<TenantBillingConfig | null>(null);
@@ -199,7 +201,8 @@ export default function BillingPage({ role }: { role?: string }) {
     <div className="panel billing-view-tabs">
       <div className="record-switch" role="tablist" aria-label="账单视图">
         <button id="billing-charges-tab" role="tab" aria-controls="billing-charges-panel" aria-selected={tab === 'charges'} className={`record-chip ${tab === 'charges' ? 'active' : ''}`} onClick={() => changeTab('charges')}>费用明细</button>
-        <button id="billing-rates-tab" role="tab" aria-controls="billing-rates-panel" aria-selected={tab === 'rates'} className={`record-chip ${tab === 'rates' ? 'active' : ''}`} onClick={() => changeTab('rates')}>费率与配置</button>
+        <button id="billing-rates-tab" role="tab" aria-controls="billing-rates-panel" aria-selected={tab === 'rates'} className={`record-chip ${tab === 'rates' ? 'active' : ''}`} onClick={() => changeTab('rates')}>{role === 'owner' ? '销售费率' : '综合费率'}</button>
+        {role === 'owner' && <button id="billing-costs-tab" role="tab" aria-controls="billing-costs-panel" aria-selected={tab === 'costs'} className={`record-chip ${tab === 'costs' ? 'active' : ''}`} onClick={() => changeTab('costs')}>供应商成本费率</button>}
         {role === 'owner' && <button id="billing-estimates-tab" role="tab" aria-controls="billing-estimates-panel" aria-selected={tab === 'estimates'} className={`record-chip ${tab === 'estimates' ? 'active' : ''}`} onClick={() => changeTab('estimates')}>线路估算</button>}
       </div>
     </div>
@@ -210,6 +213,7 @@ export default function BillingPage({ role }: { role?: string }) {
       </tbody></table></div>}
       {role === 'owner' && tenantConfig && <BillingAdminPanel config={tenantConfig} rates={rates} onChanged={() => setReload(value => value + 1)} />}
     </section>
+    {role === 'owner' && <div id="billing-costs-panel" role="tabpanel" aria-labelledby="billing-costs-tab" hidden={tab !== 'costs'}><SupplierRatePanel onChanged={() => setReload(value => value + 1)} /></div>}
     {role === 'owner' && <div id="billing-estimates-panel" role="tabpanel" aria-labelledby="billing-estimates-tab" hidden={tab !== 'estimates'}><LineEstimatePanel period={period} onChanged={() => setReload(value => value + 1)} /></div>}
     <section id="billing-charges-panel" role="tabpanel" aria-labelledby="billing-charges-tab" className="panel billing-list-panel" hidden={tab !== 'charges'}>
       <div className="panel-head"><span className="panel-title">通话费用</span><span className="count">{loading ? '正在加载…' : `本页 ${charges.length} 条`}</span></div>

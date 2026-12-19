@@ -66,7 +66,7 @@ describe('BillingPage', () => {
     render(<MemoryRouter initialEntries={['/billing?period=2026-01']}><BillingPage /></MemoryRouter>);
 
     expect(await screen.findByText('第 1–1 条，共 188 条 · 第 1 页')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('tab', { name: '费率与配置' }));
+    fireEvent.click(screen.getByRole('tab', { name: '综合费率' }));
     expect(await screen.findByText('墨西哥')).toBeInTheDocument();
     expect(screen.getByText('手机')).toBeInTheDocument();
     expect(screen.getByText('CNY 0.300000')).toBeInTheDocument();
@@ -75,6 +75,7 @@ describe('BillingPage', () => {
     expect(screen.getAllByText('1.02')).toHaveLength(2);
     expect(screen.queryByText(/ASR|LLM|TTS|线路成本|毛利/)).not.toBeInTheDocument();
     expect(screen.queryByText('仅超级管理员可见，点击展开')).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: '供应商成本费率' })).not.toBeInTheDocument();
     await waitFor(() => expect(getBillingCharges).toHaveBeenCalledWith('2026-01', undefined, undefined, 20, expect.any(AbortSignal)));
   });
 
@@ -121,13 +122,26 @@ describe('BillingPage', () => {
     expect(screen.getByRole('heading', { name: '费用账单' })).toBeInTheDocument();
   });
 
+  it('keeps supplier cost APIs inaccessible to non-owner roles', async () => {
+    render(<MemoryRouter initialEntries={['/billing?period=2026-01&tab=costs']}><BillingPage role="admin" /></MemoryRouter>);
+
+    expect(await screen.findByRole('tabpanel', { name: '费用明细' })).toBeVisible();
+    expect(screen.queryByRole('tab', { name: '供应商成本费率' })).not.toBeInTheDocument();
+    expect(getSupplierCostRates).not.toHaveBeenCalled();
+    expect(listTrunks).not.toHaveBeenCalled();
+  });
+
   it('lets the owner add a supplier cost rate and recalculate an estimate', async () => {
     vi.mocked(listTrunks).mockResolvedValue({ items: [{ trunk_id: 'trunk-1', display_name: '12voip' }] } as any);
     vi.mocked(createSupplierCostRate).mockResolvedValue({ rate_version_id: 'cost-rate-1' } as any);
     vi.mocked(recalculateLineCost).mockResolvedValue({ call_id: 'call_12345678901234567890', revision: 2 } as any);
     render(<MemoryRouter initialEntries={['/billing?period=2026-01&tab=rates']}><BillingPage role="owner" /></MemoryRouter>);
 
-    fireEvent.click(await screen.findByText('供应商成本费率'));
+    fireEvent.click(screen.getByRole('tab', { name: '供应商成本费率' }));
+    expect(screen.getByRole('tab', { name: '供应商成本费率' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tabpanel', { name: '供应商成本费率' })).toBeVisible();
+    expect(document.querySelector('.supplier-rate-panel')?.tagName).toBe('SECTION');
+    expect(document.querySelector('.supplier-rate-panel')?.closest('details')).toBeNull();
     fireEvent.change(await screen.findByLabelText('最低计费秒数'), { target: { value: '60' } });
     fireEvent.change(screen.getByLabelText('计费步长'), { target: { value: '60' } });
     fireEvent.click(screen.getByRole('button', { name: '添加成本费率' }));
@@ -150,7 +164,7 @@ describe('BillingPage', () => {
     });
     render(<MemoryRouter initialEntries={['/billing?period=2026-01']}><BillingPage role="owner" /></MemoryRouter>);
 
-    fireEvent.click(screen.getByRole('tab', { name: '费率与配置' }));
+    fireEvent.click(screen.getByRole('tab', { name: '销售费率' }));
     fireEvent.click(await screen.findByText('仅超级管理员可见，点击展开'));
     const customerRateFields = within(document.querySelector('form.billing-rate-form:not(.supplier-rate-form)')!);
     fireEvent.change(customerRateFields.getByLabelText('国家代码'), { target: { value: 'US' } });
