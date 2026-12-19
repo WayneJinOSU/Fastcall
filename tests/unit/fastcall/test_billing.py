@@ -10,6 +10,7 @@ from sqlalchemy.pool import StaticPool
 from fastcall.application.billing import BillingCoordinator, BillingQueryService, BillingRateService
 from fastcall.application.pagination import encode_cursor
 from fastcall.domain.billing import amount_minor, select_rate
+from fastcall_core.application.reservations import ReleaseUnauthorizedReservationUseCase
 from fastcall_core.infrastructure.crypto import SecretCodec
 from fastcall_core.infrastructure.orm import Base
 from fastcall_core.infrastructure.outbound_orm import OutboundCallModel, OutboundTaskModel, TaskContactModel
@@ -30,8 +31,8 @@ class BillingTests(unittest.TestCase):
         self.uow = SqlAlchemyUnitOfWork(self.sessions())
         self.uow.session.add(TenantModel(
             id="tenant_default", organization_id="org_default", code="default",
-            name="Default", status="active", billing_enabled_at=NOW,
-            billing_policy_version=1, billing_currency="CNY", billing_timezone="Asia/Shanghai",
+            name="Default", status="active", billing_started_at=NOW,
+            billing_currency="CNY", billing_timezone="Asia/Shanghai",
             created_at=NOW, updated_at=NOW,
         ))
         self.task = task_record()
@@ -43,7 +44,7 @@ class BillingTests(unittest.TestCase):
             lambda: SqlAlchemyUnitOfWork(self.sessions()), self.codec, clock=lambda: NOW
         )
         self.coordinator.create_context(
-            self.uow, self.uow.calls.get("call_1"), self.task, "+525500000001", True, NOW
+            self.uow, self.uow.calls.get("call_1"), self.task, "+525500000001", NOW
         )
         self.uow.commit()
 
@@ -64,6 +65,7 @@ class BillingTests(unittest.TestCase):
     def _finalize(self, seconds, *, status="ready", answered=True):
         call = self.uow.session.get(OutboundCallModel, "call_1")
         call.status = "succeeded"
+        call.dial_requested_at = NOW
         call.answered_at = NOW if answered else None
         call.communication_started_at = NOW if answered else None
         call.communication_ended_at = NOW + datetime.timedelta(seconds=seconds) if answered else None
@@ -95,7 +97,7 @@ class BillingTests(unittest.TestCase):
         self.uow.commit()
         self.uow.calls.reserve("contact_1", "call_2", "origin_2", NOW, NOW)
         self.coordinator.create_context(
-            self.uow, self.uow.calls.get("call_2"), self.task, "+525500000001", True, NOW
+            self.uow, self.uow.calls.get("call_2"), self.task, "+525500000001", NOW
         )
         call = self.uow.session.get(OutboundCallModel, "call_2")
         call.status = "succeeded"
@@ -141,6 +143,84 @@ class BillingTests(unittest.TestCase):
         self.assertEqual(charge.amount_minor, 0)
         self.assertEqual(charge.reason_code, "UNANSWERED")
         self.assertEqual(charge.currency, "CNY")
+
+    def test_scheduled_billing_marks_early_answer_not_billable(self):
+        tenant = self.uow.billing.tenant("tenant_default", "org_default")
+        tenant.billing_started_at = NOW + datetime.timedelta(hours=1)
+        self.uow.session.delete(self.uow.billing.charge("call_1"))
+        self.uow.commit()
+        created = self.coordinator.create_context(
+            self.uow, self.uow.calls.get("call_1"), self.task, "+525500000001", NOW
+        )
+        self.assertTrue(created)
+        self._finalize(60)
+        self.coordinator.process_pending()
+        charge = self.uow.billing.charge("call_1")
+        self.assertEqual(charge.status, "not_billable")
+        self.assertEqual(charge.reason_code, "BILLING_NOT_STARTED")
+        self.assertEqual(charge.amount_minor, 0)
+
+    def test_not_billable_recovers_when_fact_moves_after_start(self):
+        self._rate()
+        tenant = self.uow.billing.tenant("tenant_default", "org_default")
+        tenant.billing_started_at = NOW + datetime.timedelta(seconds=30)
+        self.uow.commit()
+        self._finalize(60)
+        self.coordinator.process_pending()
+        self.assertEqual(self.uow.billing.charge("call_1").status, "not_billable")
+        call = self.uow.session.get(OutboundCallModel, "call_1")
+        call.communication_started_at = tenant.billing_started_at
+        call.communication_ended_at = tenant.billing_started_at + datetime.timedelta(seconds=60)
+        call.communication_fact_version = 2
+        self.uow.commit()
+        self.coordinator.process_pending()
+        charge = self.uow.billing.charge("call_1")
+        self.assertEqual(charge.status, "priced")
+        self.assertEqual(charge.amount_minor, 30)
+
+    def test_scheduled_billing_prices_answer_after_start(self):
+        self._rate()
+        tenant = self.uow.billing.tenant("tenant_default", "org_default")
+        tenant.billing_started_at = NOW + datetime.timedelta(seconds=30)
+        self.uow.session.delete(self.uow.billing.charge("call_1"))
+        self.uow.commit()
+        self.coordinator.create_context(
+            self.uow, self.uow.calls.get("call_1"), self.task, "+525500000001", NOW
+        )
+        self._finalize(60)
+        call = self.uow.session.get(OutboundCallModel, "call_1")
+        call.communication_started_at = tenant.billing_started_at
+        call.communication_ended_at = tenant.billing_started_at + datetime.timedelta(seconds=60)
+        self.uow.commit()
+        self.coordinator.process_pending()
+        self.assertEqual(self.uow.billing.charge("call_1").status, "priced")
+
+    def test_closing_last_rate_does_not_stop_billing_context(self):
+        self._rate()
+        service = BillingRateService(self.uow, self.codec, clock=lambda: NOW)
+        rate = service.list_rates(DEFAULT_TENANT_SCOPE, "tenant_default")[0]
+        service.close_rate(DEFAULT_TENANT_SCOPE, "tenant_default", rate["rate_id"])
+        contact = self.uow.session.get(TaskContactModel, "contact_1")
+        contact.status = "pending"
+        contact.active_call_id = None
+        self.uow.session.get(OutboundTaskModel, "task_1").status = "running"
+        self.uow.commit()
+        self.uow.calls.reserve("contact_1", "call_2", "origin_2", NOW, NOW)
+        created = self.coordinator.create_context(
+            self.uow, self.uow.calls.get("call_2"), self.task, "+525500000001", NOW
+        )
+        self.assertTrue(created)
+        call = self.uow.session.get(OutboundCallModel, "call_2")
+        call.status = "succeeded"
+        call.dial_requested_at = NOW
+        call.answered_at = NOW
+        call.communication_started_at = NOW
+        call.communication_ended_at = NOW + datetime.timedelta(seconds=60)
+        call.communication_fact_status = "ready"
+        call.communication_fact_version = 1
+        self.uow.commit()
+        self.coordinator.process_pending()
+        self.assertEqual(self.uow.billing.charge("call_2").status, "rate_required")
 
     def test_missing_rate_can_be_supplied_later_without_changing_call(self):
         self._finalize(59)
@@ -195,58 +275,137 @@ class BillingTests(unittest.TestCase):
         empty = BillingQueryService(self.uow).summary(other, "2026-01")
         self.assertEqual(empty["charge_count"], 0)
 
-    def test_rate_service_rejects_overlap_and_preserves_enable_time(self):
-        service = BillingRateService(self.uow, clock=lambda: NOW)
+    def test_rate_service_rejects_overlap_and_preserves_start_time(self):
+        service = BillingRateService(self.uow, self.codec, clock=lambda: NOW)
         payload = {
             "country_code": "MX", "number_type": "mobile", "destination_prefix": "+52",
-            "currency": "CNY", "unit_price_per_minute": Decimal("0.3"),
+            "currency": "CNY", "timezone": "Asia/Shanghai",
+            "unit_price_per_minute": Decimal("0.3"),
             "effective_from": NOW - datetime.timedelta(days=1), "effective_to": None,
         }
         service.create_rate(DEFAULT_TENANT_SCOPE, "tenant_default", payload, "owner")
         with self.assertRaisesRegex(Exception, "intervals overlap"):
             service.create_rate(DEFAULT_TENANT_SCOPE, "tenant_default", payload, "owner")
-        enabled_at = self.uow.billing.tenant("tenant_default", "org_default").billing_enabled_at
-        service.configure_tenant(DEFAULT_TENANT_SCOPE, "tenant_default", True, "CNY", "Asia/Shanghai")
-        self.assertEqual(
-            self.uow.billing.tenant("tenant_default", "org_default").billing_enabled_at, enabled_at
-        )
-
-    def test_first_rate_enables_tenant_without_reenabling_later_changes(self):
-        service = BillingRateService(self.uow, clock=lambda: NOW)
-        self.uow.session.delete(self.uow.billing.charge("call_1"))
-        tenant = self.uow.billing.tenant("tenant_default", "org_default")
-        tenant.billing_enabled_at = None
-        self.uow.commit()
-        payload = {
-            "country_code": "MX", "number_type": "mobile", "destination_prefix": "+52",
-            "currency": "CNY", "unit_price_per_minute": Decimal("0.3"),
-            "effective_from": NOW - datetime.timedelta(days=1), "effective_to": None,
-        }
-        created = service.create_rate(DEFAULT_TENANT_SCOPE, "tenant_default", payload, "owner")
-        tenant = self.uow.billing.tenant("tenant_default", "org_default")
-        self.assertTrue(created["tenant_enabled"])
-        self.assertEqual(tenant.billing_enabled_at, NOW)
-        self.assertEqual(tenant.billing_policy_version, 2)
-        tenant.billing_enabled_at = None
-        self.uow.commit()
-        created = service.create_rate(DEFAULT_TENANT_SCOPE, "tenant_default", {
+        service.create_rate(DEFAULT_TENANT_SCOPE, "tenant_default", {
             **payload, "number_type": "any",
         }, "owner")
-        self.assertFalse(created["tenant_enabled"])
-        self.assertIsNone(self.uow.billing.tenant("tenant_default", "org_default").billing_enabled_at)
+        self.assertEqual(
+            self.uow.billing.tenant("tenant_default", "org_default").billing_started_at, NOW
+        )
 
-    def test_charge_history_prevents_rate_from_reenabling_tenant(self):
-        service = BillingRateService(self.uow, clock=lambda: NOW)
+    def test_first_rate_starts_billing_now_for_current_or_past_rate(self):
+        service = BillingRateService(self.uow, self.codec, clock=lambda: NOW)
+        self.uow.session.delete(self.uow.billing.charge("call_1"))
         tenant = self.uow.billing.tenant("tenant_default", "org_default")
-        tenant.billing_enabled_at = None
+        tenant.billing_started_at = None
+        tenant.billing_currency = None
+        tenant.billing_timezone = None
+        contact = self.uow.session.get(TaskContactModel, "contact_1")
+        contact.phone_ciphertext = self.codec.encrypt("+525500000001")
         self.uow.commit()
         created = service.create_rate(DEFAULT_TENANT_SCOPE, "tenant_default", {
             "country_code": "MX", "number_type": "mobile", "destination_prefix": "+52",
-            "currency": "CNY", "unit_price_per_minute": Decimal("0.3"),
+            "currency": "CNY", "timezone": "Asia/Shanghai",
+            "unit_price_per_minute": Decimal("0.3"),
             "effective_from": NOW - datetime.timedelta(days=1), "effective_to": None,
         }, "owner")
-        self.assertFalse(created["tenant_enabled"])
-        self.assertIsNone(self.uow.billing.tenant("tenant_default", "org_default").billing_enabled_at)
+        tenant = self.uow.billing.tenant("tenant_default", "org_default")
+        self.assertNotIn("tenant_enabled", created)
+        self.assertEqual(tenant.billing_started_at, NOW)
+        self.assertEqual(tenant.billing_currency, "CNY")
+        self.assertEqual(tenant.billing_timezone, "Asia/Shanghai")
+        self.assertIsNotNone(self.uow.billing.charge("call_1"))
+
+    def test_released_reservation_backfill_is_not_billable(self):
+        service = BillingRateService(self.uow, self.codec, clock=lambda: NOW)
+        self.uow.session.delete(self.uow.billing.charge("call_1"))
+        tenant = self.uow.billing.tenant("tenant_default", "org_default")
+        tenant.billing_started_at = None
+        contact = self.uow.session.get(TaskContactModel, "contact_1")
+        contact.phone_ciphertext = self.codec.encrypt("+525500000001")
+        self.uow.commit()
+        service.create_rate(DEFAULT_TENANT_SCOPE, "tenant_default", {
+            "country_code": "MX", "number_type": "mobile", "destination_prefix": "+52",
+            "currency": "CNY", "timezone": "Asia/Shanghai",
+            "unit_price_per_minute": Decimal("0.3"),
+            "effective_from": NOW - datetime.timedelta(days=1), "effective_to": None,
+        }, "owner")
+        ReleaseUnauthorizedReservationUseCase(self.uow, clock=lambda: NOW).execute("call_1")
+        self.coordinator.process_pending()
+        charge = self.uow.billing.charge("call_1")
+        self.assertEqual(charge.status, "not_billable")
+        self.assertEqual(charge.reason_code, "DIAL_NOT_AUTHORIZED")
+        self.assertFalse(charge.billing_eligible)
+
+    def test_first_future_rate_schedules_billing_start(self):
+        service = BillingRateService(self.uow, self.codec, clock=lambda: NOW)
+        tenant = self.uow.billing.tenant("tenant_default", "org_default")
+        tenant.billing_started_at = None
+        tenant.billing_currency = None
+        tenant.billing_timezone = None
+        self.uow.commit()
+        starts_at = NOW + datetime.timedelta(days=1)
+        service.create_rate(DEFAULT_TENANT_SCOPE, "tenant_default", {
+            "country_code": "MX", "number_type": "mobile", "destination_prefix": "+52",
+            "currency": "CNY", "timezone": "Asia/Shanghai",
+            "unit_price_per_minute": Decimal("0.3"),
+            "effective_from": starts_at, "effective_to": None,
+        }, "owner")
+        self.assertEqual(
+            self.uow.billing.tenant("tenant_default", "org_default").billing_started_at, starts_at
+        )
+
+    def test_first_rate_backfills_authorized_inflight_call(self):
+        service = BillingRateService(self.uow, self.codec, clock=lambda: NOW)
+        self.uow.session.delete(self.uow.billing.charge("call_1"))
+        tenant = self.uow.billing.tenant("tenant_default", "org_default")
+        tenant.billing_started_at = None
+        call = self.uow.session.get(OutboundCallModel, "call_1")
+        call.status = "dialing"
+        call.dial_requested_at = NOW
+        contact = self.uow.session.get(TaskContactModel, "contact_1")
+        contact.phone_ciphertext = self.codec.encrypt("+525500000001")
+        self.uow.commit()
+        starts_at = NOW + datetime.timedelta(days=1)
+        service.create_rate(DEFAULT_TENANT_SCOPE, "tenant_default", {
+            "country_code": "MX", "number_type": "mobile", "destination_prefix": "+52",
+            "currency": "CNY", "timezone": "Asia/Shanghai",
+            "unit_price_per_minute": Decimal("0.3"),
+            "effective_from": starts_at, "effective_to": None,
+        }, "owner")
+        self.assertIsNotNone(self.uow.billing.charge("call_1"))
+        call = self.uow.session.get(OutboundCallModel, "call_1")
+        call.status = "succeeded"
+        call.answered_at = starts_at
+        call.communication_started_at = starts_at
+        call.communication_ended_at = starts_at + datetime.timedelta(seconds=60)
+        call.communication_fact_status = "ready"
+        call.communication_fact_version = 1
+        self.uow.commit()
+        self.coordinator.process_pending()
+        self.assertEqual(self.uow.billing.charge("call_1").status, "priced")
+
+    def test_first_rate_backfills_unknown_call(self):
+        service = BillingRateService(self.uow, self.codec, clock=lambda: NOW)
+        self.uow.session.delete(self.uow.billing.charge("call_1"))
+        tenant = self.uow.billing.tenant("tenant_default", "org_default")
+        tenant.billing_started_at = None
+        call = self.uow.session.get(OutboundCallModel, "call_1")
+        call.status = "unknown"
+        call.dial_requested_at = NOW
+        contact = self.uow.session.get(TaskContactModel, "contact_1")
+        contact.phone_ciphertext = self.codec.encrypt("+525500000001")
+        self.uow.commit()
+        service.create_rate(DEFAULT_TENANT_SCOPE, "tenant_default", {
+            "country_code": "MX", "number_type": "mobile", "destination_prefix": "+52",
+            "currency": "CNY", "timezone": "Asia/Shanghai",
+            "unit_price_per_minute": Decimal("0.3"),
+            "effective_from": NOW - datetime.timedelta(days=1), "effective_to": None,
+        }, "owner")
+        self.assertIsNotNone(self.uow.billing.charge("call_1"))
+        self._finalize(60)
+        self.coordinator.process_pending()
+        self.assertEqual(self.uow.billing.charge("call_1").status, "priced")
 
     def test_changed_fact_status_with_same_times_requires_review(self):
         self._rate()
@@ -313,17 +472,22 @@ class BillingTests(unittest.TestCase):
         selected = select_rate([any_rate, mobile_rate, landline_rate], "+8613800138000", NOW)
         self.assertIs(selected, mobile_rate)
 
-        service = BillingRateService(self.uow, clock=lambda: NOW)
+        service = BillingRateService(self.uow, self.codec, clock=lambda: NOW)
         payload = {
             "country_code": "MX", "number_type": "mobile", "destination_prefix": "+52",
-            "currency": "CNY", "unit_price_per_minute": Decimal("0.3"),
+            "currency": "CNY", "timezone": "Asia/Shanghai",
+            "unit_price_per_minute": Decimal("0.3"),
             "effective_from": NOW - datetime.timedelta(days=1), "effective_to": None,
         }
         service.create_rate(DEFAULT_TENANT_SCOPE, "tenant_default", payload, "owner")
+        with self.assertRaisesRegex(Exception, "must match"):
+            service.create_rate(DEFAULT_TENANT_SCOPE, "tenant_default", {
+                **payload, "currency": "USD",
+            }, "owner")
         with self.assertRaisesRegex(Exception, "cannot change"):
-            service.configure_tenant(DEFAULT_TENANT_SCOPE, "tenant_default", True, "USD", "Asia/Shanghai")
-        with self.assertRaisesRegex(Exception, "Only CNY, USD and EUR"):
-            service.configure_tenant(DEFAULT_TENANT_SCOPE, "tenant_default", True, "JPY", "Asia/Shanghai")
+            service.create_rate(DEFAULT_TENANT_SCOPE, "tenant_default", {
+                **payload, "timezone": "UTC",
+            }, "owner")
 
     def test_longest_prefix_and_number_type_selection(self):
         base = SimpleNamespace(

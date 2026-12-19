@@ -32,8 +32,8 @@ class LineCostTests(unittest.TestCase):
         self.uow = SqlAlchemyUnitOfWork(self.sessions())
         self.uow.session.add(TenantModel(
             id="tenant_default", organization_id="org_default", code="default",
-            name="Default", status="active", billing_enabled_at=NOW,
-            billing_policy_version=1, billing_currency="EUR", billing_timezone="Asia/Shanghai",
+            name="Default", status="active", billing_started_at=NOW,
+            billing_currency="EUR", billing_timezone="Asia/Shanghai",
             created_at=NOW, updated_at=NOW,
         ))
         self.uow.session.add(SipTrunkModel(
@@ -52,7 +52,7 @@ class LineCostTests(unittest.TestCase):
         self.codec = SecretCodec({"v1": b"k" * 32}, "v1")
         BillingCoordinator(
             lambda: SqlAlchemyUnitOfWork(self.sessions()), self.codec, clock=lambda: NOW,
-        ).create_context(self.uow, call, self.task, "+525500000001", True, NOW)
+        ).create_context(self.uow, call, self.task, "+525500000001", NOW)
         self.uow.commit()
         self.service = LineCostEstimateService(
             lambda: SqlAlchemyUnitOfWork(self.sessions()), self.codec, clock=lambda: NOW,

@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router-dom';
 import BillingPage from './BillingPage';
 import {
-  configureTenantBilling, createBillingRate, createSupplierCostRate, getBillingCharges, getBillingMargin,
+  createBillingRate, createSupplierCostRate, getBillingCharges, getBillingMargin,
   getBillingRates, getBillingSummary, getLineCostEstimates, getSupplierCostRates,
   getTenantBilling, recalculateLineCost,
 } from './api';
@@ -16,7 +16,6 @@ vi.mock('./api', () => ({
   getBillingSummary: vi.fn(),
   getBillingMargin: vi.fn(),
   getTenantBilling: vi.fn(),
-  configureTenantBilling: vi.fn(),
   createBillingRate: vi.fn(),
   closeBillingRate: vi.fn(),
   getSupplierCostRates: vi.fn(),
@@ -49,8 +48,8 @@ describe('BillingPage', () => {
       missing_components: [], cost_status: 'estimated',
     });
     vi.mocked(getTenantBilling).mockResolvedValue({
-      tenant_id: 'tenant_default', enabled: false, currency: 'CNY',
-      timezone: 'Asia/Shanghai', billing_policy_version: 0,
+      tenant_id: 'tenant_default', billing_started_at: '2026-01-01T00:00:00Z', currency: 'CNY',
+      timezone: 'Asia/Shanghai',
     });
     vi.mocked(listTrunks).mockResolvedValue({ items: [] });
     vi.mocked(getSupplierCostRates).mockResolvedValue({ items: [] });
@@ -162,11 +161,15 @@ describe('BillingPage', () => {
     await waitFor(() => expect(recalculateLineCost).toHaveBeenCalledWith('call_12345678901234567890', 1, '修正最低计费规则'));
   });
 
-  it('lets the owner add a country rate', async () => {
+  it('lets the owner add a country rate without changing the billing start', async () => {
+    vi.mocked(getTenantBilling).mockResolvedValue({
+      tenant_id: 'tenant_default', billing_started_at: '2026-01-01T00:00:00Z', currency: 'EUR',
+      timezone: 'Asia/Shanghai',
+    });
     vi.mocked(createBillingRate).mockResolvedValue({
       rate_id: 'rate-new', country_code: 'US', number_type: 'any', destination_prefix: '+1',
       currency: 'EUR', unit_price_per_minute: '0.020000', connection_fee: '0.039000',
-      effective_from: '2026-01-01T00:00:00Z', effective_to: null, tenant_enabled: false,
+      effective_from: '2026-01-01T00:00:00Z', effective_to: null,
     });
     render(<MemoryRouter initialEntries={['/billing?period=2026-01']}><BillingPage role="owner" /></MemoryRouter>);
 
@@ -176,41 +179,52 @@ describe('BillingPage', () => {
     expect(document.querySelector('.billing-admin-panel')?.closest('details')).toBeNull();
     expect(document.querySelector('.sales-rate-table')).toHaveClass('data-table');
     expect(screen.getByText('销售费率设置')).toBeVisible();
+    expect(screen.getByText('计费中')).toBeVisible();
+    expect(screen.getByLabelText('账单币种')).toBeDisabled();
+    expect(screen.queryByRole('button', { name: '保存计费设置' })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('启用当前 Tenant 计费')).not.toBeInTheDocument();
     const customerRateFields = within(document.querySelector('form.billing-rate-form:not(.supplier-rate-form)')!);
     fireEvent.change(customerRateFields.getByLabelText('国家代码'), { target: { value: 'US' } });
     fireEvent.change(customerRateFields.getByLabelText('目的地前缀'), { target: { value: '+1' } });
     fireEvent.change(customerRateFields.getByLabelText('分钟售价'), { target: { value: '0.020000' } });
     fireEvent.change(customerRateFields.getByLabelText('每次接通费'), { target: { value: '0.039000' } });
-    fireEvent.change(screen.getByLabelText('账单币种'), { target: { value: 'EUR' } });
-    fireEvent.click(screen.getByRole('button', { name: '保存计费设置' }));
-    await waitFor(() => expect(configureTenantBilling).toHaveBeenCalledWith({
-      enabled: false, currency: 'EUR', timezone: 'Asia/Shanghai',
-    }));
     fireEvent.click(screen.getByRole('button', { name: '添加费率' }));
 
     await waitFor(() => expect(createBillingRate).toHaveBeenCalledWith(expect.objectContaining({
       country_code: 'US', destination_prefix: '+1', unit_price_per_minute: '0.020000',
-      connection_fee: '0.039000', currency: 'EUR',
+      connection_fee: '0.039000', currency: 'EUR', timezone: 'Asia/Shanghai',
     })));
     expect(screen.getByText('国家费率已添加')).toBeInTheDocument();
-    expect(screen.queryByText('国家费率已添加，当前 Tenant 计费已启用')).not.toBeInTheDocument();
-    expect(screen.getByLabelText('启用当前 Tenant 计费')).not.toBeChecked();
   });
 
-  it('enables billing when the owner adds the first country rate', async () => {
+  it('starts billing when the owner adds the first country rate', async () => {
     vi.mocked(getBillingRates).mockResolvedValue({ items: [] });
-    vi.mocked(createBillingRate).mockResolvedValue({
-      rate_id: 'rate-new', country_code: 'MX', number_type: 'mobile', destination_prefix: '+52',
-      currency: 'CNY', unit_price_per_minute: '0.300000', connection_fee: '0.000000',
-      effective_from: '2026-01-01T00:00:00Z', effective_to: null, tenant_enabled: true,
+    vi.mocked(getTenantBilling).mockResolvedValue({
+      tenant_id: 'tenant_default', billing_started_at: null, currency: null, timezone: null,
+    });
+    vi.mocked(createBillingRate).mockImplementation(async () => {
+      vi.mocked(getTenantBilling).mockResolvedValue({
+        tenant_id: 'tenant_default', billing_started_at: '2026-01-01T00:00:00Z', currency: 'CNY',
+        timezone: 'Asia/Shanghai',
+      });
+      return {
+        rate_id: 'rate-new', country_code: 'MX', number_type: 'mobile', destination_prefix: '+52',
+        currency: 'CNY', unit_price_per_minute: '0.300000', connection_fee: '0.000000',
+        effective_from: '2026-01-01T00:00:00Z', effective_to: null,
+      };
     });
     render(<MemoryRouter initialEntries={['/billing?period=2026-01']}><BillingPage role="owner" /></MemoryRouter>);
 
     fireEvent.click(screen.getByRole('tab', { name: '销售费率' }));
-    fireEvent.click(await screen.findByRole('button', { name: '添加费率' }));
+    expect(await screen.findByText('未开通')).toBeInTheDocument();
+    expect(screen.getByLabelText('账单币种')).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: '添加费率' }));
 
-    await waitFor(() => expect(createBillingRate).toHaveBeenCalled());
-    expect(screen.getByText('国家费率已添加，当前 Tenant 计费已启用')).toBeInTheDocument();
-    expect(screen.getByLabelText('启用当前 Tenant 计费')).toBeChecked();
+    await waitFor(() => expect(createBillingRate).toHaveBeenCalledWith(expect.objectContaining({
+      currency: 'CNY', timezone: 'Asia/Shanghai',
+    })));
+    expect(screen.getByText('国家费率已添加，当前 Tenant 计费已开通')).toBeInTheDocument();
+    expect(await screen.findByText('计费中')).toBeInTheDocument();
+    expect(screen.getByLabelText('账单币种')).toBeDisabled();
   });
 });

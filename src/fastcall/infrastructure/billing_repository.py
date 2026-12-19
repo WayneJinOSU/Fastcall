@@ -1,5 +1,6 @@
 from sqlalchemy import case, func, select
 
+from fastcall_core.domain.calls import ACTIVE_CALL_STATUSES
 from fastcall_core.infrastructure.outbound_orm import CallEventModel, OutboundCallModel
 from fastcall_core.infrastructure.tenant_orm import TenantModel
 from fastcall.infrastructure.billing_orm import BillingRateModel, CallChargeModel
@@ -23,6 +24,21 @@ class SqlAlchemyBillingRepository:
                 TenantModel.organization_id == organization_id,
             )
         ).scalar_one_or_none()
+
+    def list_active_calls_without_charge(self, organization_id, tenant_id):
+        return list(self.session.execute(
+            select(OutboundCallModel)
+            .outerjoin(CallChargeModel, CallChargeModel.call_id == OutboundCallModel.id)
+            .where(
+                OutboundCallModel.organization_id == organization_id,
+                OutboundCallModel.tenant_id == tenant_id,
+                OutboundCallModel.status.in_(
+                    tuple(status.value for status in ACTIVE_CALL_STATUSES)
+                ),
+                CallChargeModel.call_id.is_(None),
+            )
+            .order_by(OutboundCallModel.created_at, OutboundCallModel.id)
+        ).scalars())
 
     def create_charge(self, **values):
         charge = CallChargeModel(**values)
@@ -69,7 +85,7 @@ class SqlAlchemyBillingRepository:
     def list_fact_changed_call_ids(self, after_id=None, limit=50):
         conditions = [
             CallChargeModel.billing_eligible.is_(True),
-            CallChargeModel.status == "priced",
+            CallChargeModel.status.in_(("priced", "not_billable")),
             CallChargeModel.source_fact_version != OutboundCallModel.communication_fact_version,
             OutboundCallModel.status.in_(("succeeded", "failed", "cancelled", "unknown")),
         ]
@@ -91,26 +107,6 @@ class SqlAlchemyBillingRepository:
                 CallEventModel.source == "freeswitch",
                 CallEventModel.event_type == "CHANNEL_ANSWER",
                 CallEventModel.process_status == "processed",
-            )
-            .limit(1)
-        ).scalar_one_or_none() is not None
-
-    def has_billing_records(self, organization_id, tenant_id):
-        has_rate = self.session.execute(
-            select(BillingRateModel.id)
-            .where(
-                BillingRateModel.organization_id == organization_id,
-                BillingRateModel.tenant_id == tenant_id,
-            )
-            .limit(1)
-        ).scalar_one_or_none() is not None
-        if has_rate:
-            return True
-        return self.session.execute(
-            select(CallChargeModel.call_id)
-            .where(
-                CallChargeModel.organization_id == organization_id,
-                CallChargeModel.tenant_id == tenant_id,
             )
             .limit(1)
         ).scalar_one_or_none() is not None

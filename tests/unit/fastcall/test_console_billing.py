@@ -19,23 +19,22 @@ class ConsoleBillingTests(ConsoleApiTests):
     def test_owner_configures_country_rates_and_customer_reads_billing(self):
         csrf = self.login()
         headers = {"X-CSRF-Token": csrf}
-        configured = self.client.put(
-            "/console/api/v1/billing/tenant",
-            json={"enabled": True, "currency": "CNY", "timezone": "Asia/Shanghai"},
-            headers=headers,
-        )
-        self.assertEqual(configured.status_code, 200, configured.text)
         created = self.client.post(
             "/console/api/v1/billing/rates",
             json={
                 "country_code": "MX", "number_type": "mobile", "destination_prefix": "+52",
-                "currency": "CNY", "unit_price_per_minute": "0.300000",
+                "currency": "CNY", "timezone": "Asia/Shanghai", "unit_price_per_minute": "0.300000",
                 "effective_from": "2026-01-01T00:00:00Z", "effective_to": None,
             },
             headers=headers,
         )
         self.assertEqual(created.status_code, 201, created.text)
-        self.assertTrue(created.json()["tenant_enabled"])
+        self.assertNotIn("tenant_enabled", created.json())
+        config = self.client.get("/console/api/v1/billing/tenant")
+        self.assertEqual(config.status_code, 200, config.text)
+        self.assertIsNotNone(config.json()["billing_started_at"])
+        self.assertNotIn("enabled", config.json())
+        self.assertNotIn("billing_policy_version", config.json())
 
         rates = self.client.get("/console/api/v1/billing/rates")
         self.assertEqual(rates.status_code, 200, rates.text)
@@ -88,18 +87,21 @@ class ConsoleBillingTests(ConsoleApiTests):
             headers = {"X-CSRF-Token": "csrf"}
             self.assertEqual(self.client.put(
                 "/console/api/v1/billing/tenant", headers=headers,
-                json={"enabled": True, "currency": "CNY", "timezone": "Asia/Shanghai"},
-            ).status_code, 403)
+                json={"currency": "CNY", "timezone": "Asia/Shanghai"},
+            ).status_code, 405)
             self.assertEqual(self.client.post(
                 "/console/api/v1/billing/rates", headers=headers,
                 json={
                     "country_code": "MX", "number_type": "mobile", "destination_prefix": "+52",
-                    "currency": "CNY", "unit_price_per_minute": "0.300000",
+                    "currency": "CNY", "timezone": "Asia/Shanghai",
+                    "unit_price_per_minute": "0.300000",
                     "effective_from": "2026-01-01T00:00:00Z", "effective_to": None,
                 },
             ).status_code, 403)
             self.assertEqual(self.client.get("/console/api/v1/billing/rates").json()["items"], [])
-            self.assertFalse(self.client.get("/console/api/v1/billing/tenant").json()["enabled"])
+            self.assertIsNone(
+                self.client.get("/console/api/v1/billing/tenant").json()["billing_started_at"]
+            )
 
 
 if __name__ == "__main__":

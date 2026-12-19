@@ -18,6 +18,7 @@ REQUIRED_TABLES = {
     "scheduler_state",
     "outbound_call_analysis",
     "adapter_cell",
+    "tenant",
 }
 REQUIRED_NULLABLE_COLUMNS = {
     "robot_app": {"max_concurrent_calls", "calls_per_minute", "next_dial_at"},
@@ -52,6 +53,7 @@ REQUIRED_COLUMNS = {
     "call_blacklist": {"organization_id", "tenant_id"},
     "outbound_call_analysis": {"business_result"},
     "adapter_cell": {"lifecycle_drain_epoch", "lifecycle_drain_boot_id"},
+    "tenant": {"billing_started_at", "billing_currency", "billing_timezone"},
     "sip_trunk": {"outbound_proxy", "auth_realm", "from_domain"},
     "sip_trunk_health": {"cell_id", "freeswitch_instance_id", "registration_epoch"},
     "scheduler_state": {

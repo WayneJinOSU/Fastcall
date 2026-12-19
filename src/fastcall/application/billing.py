@@ -58,52 +58,24 @@ def charge_view(charge):
 
 
 class BillingRateService:
-    def __init__(self, uow, clock=utcnow):
+    def __init__(self, uow, secret_codec=None, clock=utcnow):
         self.uow = uow
+        self.secret_codec = secret_codec
         self.clock = clock
-
-    def configure_tenant(self, scope, tenant_id, enabled, currency, timezone):
-        tenant = self.uow.billing.tenant_for_update(tenant_id, scope.organization_id)
-        if tenant is None:
-            raise RobotConfigError("TENANT_NOT_FOUND", "Tenant not found")
-        if currency not in {"CNY", "USD", "EUR"}:
-            raise RobotConfigError(
-                "BILLING_CURRENCY_UNSUPPORTED", "Only CNY, USD and EUR are supported"
-            )
-        if (
-            self.uow.billing.has_billing_records(scope.organization_id, tenant_id)
-            and (
-                (tenant.billing_currency and tenant.billing_currency != currency)
-                or (tenant.billing_timezone and tenant.billing_timezone != timezone)
-            )
-        ):
-            raise RobotConfigError(
-                "BILLING_POLICY_LOCKED", "Currency and timezone cannot change after billing starts"
-            )
-        if enabled and tenant.billing_enabled_at is None:
-            tenant.billing_enabled_at = self.clock()
-        elif not enabled:
-            tenant.billing_enabled_at = None
-        tenant.billing_policy_version += 1
-        tenant.billing_currency = currency
-        tenant.billing_timezone = timezone
-        self.uow.commit()
-        return {
-            "tenant_id": tenant.id,
-            "enabled": enabled,
-            "currency": currency,
-            "timezone": timezone,
-            "billing_policy_version": tenant.billing_policy_version,
-        }
 
     def create_rate(self, scope, tenant_id, payload, actor):
         tenant = self.uow.billing.tenant_for_update(tenant_id, scope.organization_id)
         if tenant is None:
             raise RobotConfigError("TENANT_NOT_FOUND", "Tenant not found")
-        if payload["currency"] != tenant.billing_currency:
-            raise RobotConfigError(
-                "BILLING_CURRENCY_MISMATCH", "Rate currency must match the Tenant billing currency"
-            )
+        if tenant.billing_started_at is not None:
+            if payload["currency"] != tenant.billing_currency:
+                raise RobotConfigError(
+                    "BILLING_CURRENCY_MISMATCH", "Rate currency must match the Tenant billing currency"
+                )
+            if payload["timezone"] != tenant.billing_timezone:
+                raise RobotConfigError(
+                    "BILLING_TIMEZONE_LOCKED", "Billing timezone cannot change after billing starts"
+                )
         if self.uow.billing.list_overlapping_rates(
             scope.organization_id, tenant_id, payload["destination_prefix"],
             payload["number_type"], payload["effective_from"], payload.get("effective_to"),
@@ -111,10 +83,12 @@ class BillingRateService:
             raise RobotConfigError(
                 "BILLING_RATE_OVERLAP", "Billing rate effective intervals overlap"
             )
-        first_billing_record = not self.uow.billing.has_billing_records(
-            scope.organization_id, tenant_id
-        )
         now = self.clock()
+        first_rate = tenant.billing_started_at is None
+        if first_rate:
+            tenant.billing_currency = payload["currency"]
+            tenant.billing_timezone = payload["timezone"]
+            tenant.billing_started_at = max(now, payload["effective_from"])
         rate = self.uow.billing.create_rate(
             id=new_id("rate"), organization_id=scope.organization_id, tenant_id=tenant_id,
             country_code=payload["country_code"], number_type=payload["number_type"],
@@ -124,14 +98,33 @@ class BillingRateService:
             effective_from=payload["effective_from"], effective_to=payload.get("effective_to"),
             created_by=actor, created_at=now, revision=1,
         )
-        if first_billing_record and tenant.billing_enabled_at is None:
-            tenant.billing_enabled_at = now
-            tenant.billing_policy_version += 1
+        if first_rate:
+            self._create_active_contexts(scope, now)
         self.uow.commit()
-        return {
-            **rate_view(rate),
-            "tenant_enabled": tenant.billing_enabled_at is not None,
-        }
+        return rate_view(rate)
+
+    def _create_active_contexts(self, scope, now):
+        calls = self.uow.billing.list_active_calls_without_charge(
+            scope.organization_id, scope.tenant_id
+        )
+        coordinator = BillingCoordinator(lambda: self.uow, self.secret_codec, clock=lambda: now)
+        for call in calls:
+            task = self.uow.tasks.get(call.task_id, scope.tenant_id)
+            if task is None:
+                raise RobotConfigError(
+                    "BILLING_RESERVATION_INCOMPLETE", "Reserved Call billing context is incomplete"
+                )
+            if task.origin == "mock_call":
+                continue
+            contact = self.uow.contacts.get(call.contact_id, scope.tenant_id)
+            if contact is None or self.secret_codec is None:
+                raise RobotConfigError(
+                    "BILLING_RESERVATION_INCOMPLETE", "Reserved Call billing context is incomplete"
+                )
+            phone = self.secret_codec.decrypt(
+                contact.phone_ciphertext, contact.encryption_key_version
+            )
+            coordinator.create_context(self.uow, call, task, phone, now)
 
     def close_rate(self, scope, tenant_id, rate_id):
         rate = self.uow.billing.rate_for_update(rate_id, scope.organization_id, tenant_id)
@@ -212,11 +205,11 @@ class BillingCoordinator:
         self._cursor = None
         self._fact_cursor = None
 
-    def create_context(self, uow, call, task, phone, enabled, now=None):
-        if not enabled or task.origin == "mock_call":
+    def create_context(self, uow, call, task, phone, now=None):
+        if task.origin == "mock_call":
             return False
-        tenant = uow.billing.tenant(call.tenant_id, call.organization_id)
-        if tenant is None or tenant.billing_enabled_at is None:
+        tenant = uow.billing.tenant_for_update(call.tenant_id, call.organization_id)
+        if tenant is None or tenant.billing_started_at is None:
             return False
         if not tenant.billing_currency or not tenant.billing_timezone:
             raise RobotConfigError(
@@ -226,7 +219,6 @@ class BillingCoordinator:
         uow.billing.create_charge(
             call_id=call.id, organization_id=call.organization_id, tenant_id=call.tenant_id,
             billing_period=billing_period(call.created_at, tenant.billing_timezone), billing_eligible=True,
-            billing_policy_version=tenant.billing_policy_version,
             eligibility_source="dial_reservation",
             destination_ciphertext=self.secret_codec.encrypt(
                 normalize_e164(phone, task.default_country_code)
@@ -307,7 +299,7 @@ class BillingCoordinator:
                 charge.updated_at = self.clock()
                 uow.commit()
             return False
-        if charge.status == "priced":
+        if charge.status in {"priced", "not_billable"}:
             if charge.source_fact_version == call.communication_fact_version:
                 return False
             if (
@@ -320,18 +312,33 @@ class BillingCoordinator:
                 charge.updated_at = self.clock()
                 uow.commit()
                 return False
-            charge.status = "exception"
-            charge.reason_code = "COMMUNICATION_FACT_CHANGED"
-            charge.updated_at = self.clock()
-            uow.commit()
-            return False
+            if charge.status == "not_billable":
+                charge.status = "fact_pending"
+                charge.reason_code = None
+                charge.calculated_at = None
+            else:
+                charge.status = "exception"
+                charge.reason_code = "COMMUNICATION_FACT_CHANGED"
+                charge.updated_at = self.clock()
+                uow.commit()
+                return False
         tenant = uow.billing.tenant(charge.tenant_id, charge.organization_id)
         if tenant is None:
             raise RobotConfigError("TENANT_NOT_FOUND", "Tenant not found")
+        if call.dial_requested_at is None and call.line_attempt_at is None:
+            charge.billing_eligible = False
+            charge.billable_seconds = 0
+            charge.amount_minor = 0
+            charge.currency = tenant.billing_currency
+            self._mark(uow, charge, call, "not_billable", "DIAL_NOT_AUTHORIZED")
+            return True
         if call.communication_started_at is not None:
             charge.billing_period = billing_period(
                 call.communication_started_at, tenant.billing_timezone
             )
+            if call.communication_started_at < tenant.billing_started_at:
+                self._price_before_start(uow, charge, call, tenant)
+                return True
         if call.communication_fact_status == "exception":
             self._mark(uow, charge, call, "exception", "COMMUNICATION_FACT_CONFLICT")
             return False
@@ -382,6 +389,12 @@ class BillingCoordinator:
         charge.calculated_at = self.clock()
         self._mark(uow, charge, call, "priced", None)
         return True
+
+    def _price_before_start(self, uow, charge, call, tenant):
+        charge.billable_seconds = 0
+        charge.amount_minor = 0
+        charge.currency = tenant.billing_currency
+        self._mark(uow, charge, call, "not_billable", "BILLING_NOT_STARTED")
 
     def _price_unanswered(self, uow, charge, call):
         tenant = uow.billing.tenant(charge.tenant_id, charge.organization_id)

@@ -7,7 +7,7 @@ from fastcall.api.console.auth import (
     console_owner_write_session, console_session,
 )
 from fastcall.api.dependencies import get_uow
-from fastcall.api.requests import BillingRateRequest, TenantBillingRequest
+from fastcall.api.requests import BillingRateRequest
 from fastcall.application.billing import (
     BillingCoordinator, BillingQueryService, BillingRateService, charge_view,
 )
@@ -28,25 +28,12 @@ def get_tenant_billing(uow=Depends(get_uow), session=Depends(console_session)):
         raise RobotConfigError("TENANT_NOT_FOUND", "Tenant not found")
     return {
         "tenant_id": tenant.id,
-        "enabled": tenant.billing_enabled_at is not None,
+        "billing_started_at": (
+            tenant.billing_started_at.isoformat() + "Z" if tenant.billing_started_at else None
+        ),
         "currency": tenant.billing_currency,
         "timezone": tenant.billing_timezone,
-        "billing_policy_version": tenant.billing_policy_version,
     }
-
-
-@router.put("/tenant")
-def configure_tenant_billing(
-    payload: TenantBillingRequest, uow=Depends(get_uow),
-    session=Depends(console_owner_write_session),
-):
-    try:
-        ZoneInfo(payload.timezone)
-    except Exception as error:
-        raise RobotConfigError("BILLING_TIMEZONE_INVALID", "Billing timezone is invalid") from error
-    return BillingRateService(uow).configure_tenant(
-        session.scope, session.tenant_id, payload.enabled, payload.currency, payload.timezone
-    )
 
 
 @router.get("/rates")
@@ -56,17 +43,21 @@ def list_billing_rates(uow=Depends(get_uow), session=Depends(console_session)):
 
 @router.post("/rates", status_code=201)
 def create_billing_rate(
-    payload: BillingRateRequest, uow=Depends(get_uow),
+    payload: BillingRateRequest, request: Request, uow=Depends(get_uow),
     session=Depends(console_owner_write_session),
 ):
     values = payload.model_dump()
+    try:
+        ZoneInfo(values["timezone"])
+    except Exception as error:
+        raise RobotConfigError("BILLING_TIMEZONE_INVALID", "Billing timezone is invalid") from error
     values["effective_from"] = _utc(values["effective_from"])
     values["effective_to"] = _utc(values.get("effective_to"))
     if values["effective_to"] is not None and values["effective_to"] <= values["effective_from"]:
         raise RobotConfigError(
             "BILLING_RATE_INTERVAL_INVALID", "effective_to must be after effective_from"
         )
-    return BillingRateService(uow).create_rate(
+    return BillingRateService(uow, request.app.state.secret_codec).create_rate(
         session.scope, session.tenant_id, values, session.actor
     )
 

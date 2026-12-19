@@ -50,7 +50,6 @@ class CallChargeModel(Base):
     tenant_id = Column(String(40), nullable=False)
     billing_period = Column(String(7), nullable=True)
     billing_eligible = Column(Boolean(), nullable=False, default=True)
-    billing_policy_version = Column(BigInteger, nullable=False, default=0)
     eligibility_source = Column(String(32), nullable=False)
     destination_ciphertext = Column(LargeBinary(), nullable=False)
     destination_key_version = Column(String(64), nullable=False)

@@ -1,13 +1,13 @@
 import { FormEvent, useState } from 'react';
 import {
-  BillingRate, BillingRateInput, TenantBillingConfig, closeBillingRate,
-  configureTenantBilling, createBillingRate,
+  BillingRate, BillingRateInput, TenantBillingConfig, closeBillingRate, createBillingRate,
 } from './api';
 
 function initialRate(config: TenantBillingConfig | null): BillingRateInput {
   return {
     country_code: 'MX', number_type: 'mobile', destination_prefix: '+52',
-    currency: config?.currency || 'CNY', unit_price_per_minute: '0.300000',
+    currency: config?.currency || 'CNY', timezone: config?.timezone || 'Asia/Shanghai',
+    unit_price_per_minute: '0.300000',
     connection_fee: '0.000000', effective_from: new Date().toISOString(), effective_to: null,
   };
 }
@@ -17,8 +17,6 @@ export default function BillingAdminPanel({ config, rates, onChanged }: {
   rates: BillingRate[];
   onChanged: () => void;
 }) {
-  const [enabled, setEnabled] = useState(config?.enabled || false);
-  const [currency, setCurrency] = useState(config?.currency || 'CNY');
   const [rate, setRate] = useState<BillingRateInput>(() => initialRate(config));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -28,33 +26,18 @@ export default function BillingAdminPanel({ config, rates, onChanged }: {
     setRate(current => ({ ...current, [key]: value }));
   }
 
-  async function saveConfig(event: FormEvent) {
-    event.preventDefault();
-    setSaving(true);
-    setError('');
-    setNotice('');
-    try {
-      await configureTenantBilling({ enabled, currency, timezone: 'Asia/Shanghai' });
-      setNotice('计费设置已保存');
-      onChanged();
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '计费配置保存失败');
-    } finally {
-      setSaving(false);
-    }
-  }
-
   async function addRate(event: FormEvent) {
     event.preventDefault();
     setSaving(true);
     setError('');
     setNotice('');
     try {
-      const created = await createBillingRate(rate);
-      setEnabled(created.tenant_enabled);
-      setNotice(created.tenant_enabled && !config?.enabled
-        ? '国家费率已添加，当前 Tenant 计费已启用'
-        : '国家费率已添加');
+      await createBillingRate(rate);
+      const firstRate = !config?.billing_started_at;
+      const scheduled = firstRate && new Date(rate.effective_from) > new Date();
+      setNotice(scheduled
+        ? '国家费率已添加，将按生效时间开通计费'
+        : firstRate ? '国家费率已添加，当前 Tenant 计费已开通' : '国家费率已添加');
       onChanged();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '费率添加失败');
@@ -77,19 +60,23 @@ export default function BillingAdminPanel({ config, rates, onChanged }: {
     }
   }
 
+  const configured = Boolean(config?.billing_started_at);
+  const startedAt = configured ? new Date(config!.billing_started_at!) : null;
+  const lifecycle = !startedAt ? '未开通' : startedAt > new Date()
+    ? `预约计费 · ${startedAt.toLocaleString()}` : '计费中';
+
   return <section className="panel billing-admin-panel">
     <div className="panel-head"><span className="panel-title">销售费率设置</span><span className="count">按当前 Tenant 生效</span></div>
     <div className="billing-admin-content">
     {error && <div className="alert error" role="alert">{error}</div>}
     {notice && <div className="alert success">{notice}</div>}
-    <form className="billing-config-form" onSubmit={saveConfig}>
-      <label className="billing-enabled"><input type="checkbox" checked={enabled} onChange={event => setEnabled(event.target.checked)} />启用当前 Tenant 计费</label>
-      <label>账单币种<select value={currency} onChange={event => { setCurrency(event.target.value); update('currency', event.target.value); }}>
+    <div className="billing-config-form">
+      <div className="billing-lifecycle"><span>计费状态</span><strong>{lifecycle}</strong></div>
+      <label>账单币种<select value={rate.currency} disabled={configured} onChange={event => update('currency', event.target.value)}>
         <option value="CNY">CNY</option><option value="USD">USD</option><option value="EUR">EUR</option>
       </select></label>
-      <label>账期时区<input value="Asia/Shanghai" disabled /></label>
-      <button className="button" disabled={saving}>保存计费设置</button>
-    </form>
+      <label>账期时区<input value={rate.timezone} disabled={configured} onChange={event => update('timezone', event.target.value)} /></label>
+    </div>
     <form className="billing-rate-form" onSubmit={addRate}>
       <label>国家代码<input aria-label="国家代码" required maxLength={2} value={rate.country_code} onChange={event => update('country_code', event.target.value.toUpperCase())} /></label>
       <label>号码类型<select value={rate.number_type} onChange={event => update('number_type', event.target.value as BillingRateInput['number_type'])}>

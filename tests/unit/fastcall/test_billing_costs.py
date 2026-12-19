@@ -39,8 +39,8 @@ class BillingCostTests(unittest.TestCase):
         self.uow = SqlAlchemyUnitOfWork(self.sessions())
         self.uow.session.add(TenantModel(
             id="tenant_default", organization_id="org_default", code="default",
-            name="Default", status="active", billing_enabled_at=NOW,
-            billing_policy_version=1, billing_currency="CNY", billing_timezone="Asia/Shanghai",
+            name="Default", status="active", billing_started_at=NOW,
+            billing_currency="CNY", billing_timezone="Asia/Shanghai",
             created_at=NOW, updated_at=NOW,
         ))
         self.task = task_record()
@@ -59,7 +59,7 @@ class BillingCostTests(unittest.TestCase):
             lambda: SqlAlchemyUnitOfWork(self.sessions()), codec, clock=lambda: NOW
         )
         self.coordinator.create_context(
-            self.uow, self.uow.calls.get("call_1"), self.task, "+525500000001", True, NOW
+            self.uow, self.uow.calls.get("call_1"), self.task, "+525500000001", NOW
         )
         call = self.uow.session.get(OutboundCallModel, "call_1")
         call.status = "succeeded"

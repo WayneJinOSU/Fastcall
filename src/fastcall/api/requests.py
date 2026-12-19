@@ -34,12 +34,6 @@ class CreateTenantRequest(RequestModel):
     name: str = Field(min_length=1, max_length=255)
 
 
-class TenantBillingRequest(RequestModel):
-    enabled: bool
-    currency: str = Field(default="CNY", pattern=r"^(CNY|USD|EUR)$")
-    timezone: str = Field(default="Asia/Shanghai", min_length=1, max_length=64)
-
-
 class BillingFxRequest(RequestModel):
     billing_period: str = Field(pattern=r"^\d{4}-\d{2}$")
     base_currency: str = Field(pattern=r"^(CNY|USD|EUR)$")
@@ -95,6 +89,7 @@ class BillingRateRequest(RequestModel):
     number_type: str = Field(pattern=r"^(any|landline|mobile)$")
     destination_prefix: str = Field(pattern=r"^\+[0-9]{1,31}$")
     currency: str = Field(pattern=r"^(CNY|USD|EUR)$")
+    timezone: str = Field(default="Asia/Shanghai", min_length=1, max_length=64)
     unit_price_per_minute: Decimal = Field(ge=0)
     connection_fee: Decimal = Field(default=0, ge=0)
     effective_from: datetime.datetime

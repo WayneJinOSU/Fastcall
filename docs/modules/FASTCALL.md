@@ -477,7 +477,7 @@ Mock Call 功能及 `/mock-calls` 页面已移除，Robot 编辑页的草稿 Voi
 - 每个 Tenant 使用按国家/地区、号码类型、目的地前缀和生效时间区分的综合售价；国家/地区默认价是主要报价方式，特殊号段可用更长前缀覆盖。售价包含线路和标准 AI 服务，客户不感知 ASR/LLM/TTS、Trunk 或供应商。
 - 客户账与成本账共享 `call_id` 和同一份通信事实；客户费用可以先形成，成本后补。
 - 只有拨号预留时明确标记为 eligible 的正式 Call 才可自动计价。历史、测试、内部和未授权 Call 默认无计费资格，历史补价必须由 owner 显式批准并记录审计。
-- 计费、费率、解密或成本同步故障不得阻塞已拨 Call 的 Call/Contact/Task 终态、Outbox 或现有电话事件处理。启用计费的 Tenant 在拨号前无法保存计费上下文时应 fail closed，防止产生无资格、无快照的正式通话。
+- 计费、费率、解密或成本同步故障不得阻塞已拨 Call 的 Call/Contact/Task 终态、Outbox 或现有电话事件处理。已配置计费开始时间的 Tenant 在拨号前无法保存计费上下文时应 fail closed，防止产生无资格、无快照的正式通话。
 - 不改变现有 OpenAPI、Webhook、Adapter originate/session 协议；Adapter 不获取费率、不计算客户费用或毛利。
 - 一个 Tenant 第一阶段只有一种账单币种，首版支持 CNY/USD/EUR；产生费率或费用后不得直接更换币种或账期时区。owner 的报告币种单独配置。缺少汇率的组件暂不计入并显示提醒，不能直接把 USD 与 CNY 相减。
 - 异常通信事实、缺失成本、过期估算和缺少汇率的记录暂不计入当前毛利，页面显示排除数量；补齐后自动纳入。排除记录不等于把全部成本视为 0。
@@ -512,13 +512,13 @@ FreeSWITCH 事件已在 `call_event.occurred_at` 保存源事件时间，`src/fa
 - `fastcall/infrastructure/billing_orm.py`、`billing_repository.py`：计费表和 DAO，组合进现有控制面 `SqlAlchemyUnitOfWork`，共享同一 Session，不新增隐藏提交。
 - `fastcall/api/console/billing.py`：独立 Console BFF 路由；客户 DTO 使用字段白名单，成本和 owner 路由分离。
 - `fastcall/scheduler_main.py`：在现有 Scheduler 进程装配独立 `BillingCoordinator` 循环，不耦合 `DialScheduler` 的拨号方法，不增加 Deployment、Kafka、Redis 或 outbox 表。
-- Console 增加客户“费用账单”和 owner“成本与毛利”视图，沿用现有本地状态、分页和 RBAC，不增加前端全局 store。owner 在同页配置 Tenant 计费开关、账单币种/时区，以及国家、号码类型、前缀、分钟售价和可选接通费；关闭旧费率通过结束生效区间完成。
+- Console 增加客户“费用账单”和 owner“成本与毛利”视图，沿用现有本地状态、分页和 RBAC，不增加前端全局 store。owner 首次添加国家、号码类型、前缀、分钟售价和可选接通费时，一并确定账单币种/时区并开通计费；后续费率沿用锁定的账单口径，关闭旧费率通过结束生效区间完成，不提供人工启停。
 
-拨号预留成功后、同一控制面 UOW 提交前，Scheduler 为 eligible Call 创建 `call_charge` 计费上下文：规范化实际客户目的地使用现有 SecretCodec 加密保存密文和 key version，同时保存 Tenant 的 `billing_policy_version` 与资格来源。后续计费和显式重算只读取该快照，不重新读取或修改 Contact 电话号码。明文只在受信任进程内短暂用于前缀匹配，不写入日志、响应或审计。未启用计费的 Call 不创建该上下文；历史补价只能由 owner 显式创建带批准人和证据的快照。
+拨号预留成功后、同一控制面 UOW 提交前，Scheduler 为已配置 `billing_started_at` 的 Tenant 内 eligible Call 创建 `call_charge` 计费上下文：规范化实际客户目的地使用现有 SecretCodec 加密保存密文和 key version，同时保存资格来源。后续计费和显式重算只读取该快照，不重新读取或修改 Contact 电话号码。明文只在受信任进程内短暂用于前缀匹配，不写入日志、响应或审计。预约生效前拨出的 Call 同样建立上下文，最终按实际通信开始时间与 `billing_started_at` 的边界进入 `not_billable` 或正常计价，避免跨生效时刻漏账；未开通 Tenant 的 Call 不创建该上下文，历史补价只能由 owner 显式创建带批准人和证据的快照。
 
 ### 15.5 最小数据模型
 
-销售账使用三张表，阶段 2 增加一张汇率快照表；各表均带 `organization_id`，所有查询同时强制 Organization/Tenant scope。Tenant 增加 `billing_enabled_at/billing_policy_version/billing_currency/billing_timezone`，用于拨号时资格快照和账期归属，不接受请求体覆盖。
+销售账使用三张表，阶段 2 增加一张汇率快照表；各表均带 `organization_id`，所有查询同时强制 Organization/Tenant scope。Tenant 只增加 `billing_started_at/billing_currency/billing_timezone`，用于计费起点和账期归属，不接受请求体覆盖。`billing_started_at=NULL` 表示未开通，未来时间表示预约，过去时间表示计费中；首次创建费率在同一事务中写入 `max(费率生效时间, 当前操作时间)`，之后不再修改，也不提供暂停或恢复。
 
 `billing_rate`：
 
@@ -531,7 +531,7 @@ FreeSWITCH 事件已在 `call_event.occurred_at` 保存源事件时间，`src/fa
 `call_charge`：
 
 - `call_id` 为主键并引用 `outbound_call`，同时冗余 `tenant_id`、`billing_period` 用于 scoped 查询。
-- 拨号时固化 `billing_eligible/billing_policy_version/eligibility_source`，以及 `destination_ciphertext/destination_key_version`；未启用计费的 Call 不创建本记录，历史自动扫描不得凭空创建资格。
+- 拨号时固化 `billing_eligible/eligibility_source`，以及 `destination_ciphertext/destination_key_version`；未开通计费的 Call 不创建本记录，历史自动扫描不得凭空创建资格。
 - `status = in_progress/fact_pending/rate_required/priced/exception/not_billable`，以及 `reason_code`。
 - 通信开始/结束事实、`billable_seconds`、`source_fact_version`。
 - `rate_id/country_code/number_type/matched_prefix/unit_price_per_minute/connection_fee/currency/rounding_mode` 完整售价快照。
@@ -559,13 +559,13 @@ FreeSWITCH 事件已在 `call_event.occurred_at` 保存源事件时间，`src/fa
 
 ### 15.6 计费协调、事务与恢复
 
-1. 拨号预留用例在同一控制面事务中创建 Call 和 eligible 计费上下文；启用计费的 Tenant 若上下文无法保存则整体不授权拨号，未启用 Tenant 不访问计费表。已拨电话的后续计费故障不影响终态。
+1. 拨号预留用例在同一控制面事务中创建 Call 和 eligible 计费上下文，并与首次费率开通锁定同一 Tenant 行；首次开通还会为该 Tenant 预留及其他未终态、尚无费用记录的 Call 补建上下文，覆盖预留到正式拨号以及开通前已授权在途 Call 的并发窗口。已配置计费开始时间的 Tenant 若上下文无法保存则整体不授权拨号，未开通 Tenant 不访问计费表。已拨电话的后续计费故障不影响终态。
 2. 协调器只扫描已存在且 eligible 的 `call_charge`，再关联已提交终态/unknown Call；没有资格的历史/测试 Call 不进入自动计费。Call 与费用记录共同构成持久待办源，不新增 outbox。
 3. 每个 Call 使用独立 UOW 事务，按 `call_id` 锁定费用记录；并发扫描依靠主键和状态版本，保证始终只有一条当前费用。
 4. 未接听记 0；已接听缺可靠结束事实记 `fact_pending`；缺适用费率记 `rate_required`；事实和费率齐全才记 `priced`。
 5. 单条失败独立回滚并记录有限错误信息，不影响其他 Call 或电话终态。后续扫描负责重试、迟到事实和后补费率；历史补价只能执行 owner 已批准的单独任务。
 6. 费率快照一旦定价不随后续调价变化。源事实冲突只标 `exception`，由 owner 明确重算，不在扫描中自动覆盖。
-7. 提供 `FASTCALL_BILLING_ENABLED=false` 作为上线和回退开关；关闭只停止新资格写入及计费/成本协调，不影响电话处理，也不删除已入账数据。
+7. 计费协调循环始终运行，`billing_started_at` 是 Tenant 唯一开通条件，不再提供部署级或 Tenant 级静默停止记账开关。`not_billable` 与 `priced` 都参与通信事实版本扫描；事实修正跨过计费起点时，`not_billable` 可重新进入 `fact_pending` 并完成计价，不用 Call 创建时间代替接听事实作最终边界。首次开通补建上下文后仍未获 Adapter 授权、也无线路尝试的取消 Call 归为 `not_billable/DIAL_NOT_AUTHORIZED` 并取消计费资格，不记作 `UNANSWERED`。
 
 ### 15.7 成本同步与毛利
 
@@ -603,7 +603,7 @@ owner 接口使用 `console_owner_session` 或 `console_owner_write_session`，�
 | 未接听 | 0 秒、0 元，无费率也可定价 |
 | 历史/测试/未授权 Call | 无拨号时资格快照，不自动计费；历史补价必须有 owner 批准 |
 | 目的地与政策快照 | Contact 后续变化、密钥轮换和显式重算仍使用拨号时快照 |
-| 启用 Tenant 快照失败 | 拨号预留整体不提交；已拨 Call 终态不受后续计费故障影响 |
+| 已开通 Tenant 快照失败 | 拨号预留整体不提交；已拨 Call 终态不受后续计费故障影响 |
 | 已接听 0/1/59/60/61 秒 | 分别按实际秒数折算，不按整分钟进位 |
 | voicemail | 有真实通信事实即正常计费 |
 | retry/failover/contact_only | 每次 Call 独立，未接听为 0，contact_only 不重复计费 |
@@ -620,11 +620,11 @@ owner 接口使用 `console_owner_session` 或 `console_owner_write_session`，�
 
 ### 15.10 兼容、回滚与已知限制
 
-DDL 只新增列/表和索引，旧代码可继续忽略；先升级并验证全部 Cell 的事实投影，再开启计费协调。回滚优先关闭 `FASTCALL_BILLING_ENABLED`，保留费用和成本数据，不删列删表。计费没有外部支付副作用，错误费用通过显式重算/后续调整处理，不能靠 Git 回滚消除。
+当前产品尚未真实上线，计费模型直接收敛，不保留旧 API 或旧 ORM 双读。升级 `fastcall_billing_started_at_upgrade.sql` 会重命名单一开始时间、按最早创建费率重建回填值，并删除 Tenant 与 `call_charge` 的无消费策略版本列；必须在停写窗口备份，同时停止 API、Scheduler、Webhook 和全部 Adapter Cell，执行 SQL 后再以包含共享新 ORM 的镜像启动全部组件，不能让旧 Cell 与新 schema 混合。API、Scheduler 和 Adapter 启动结构校验都要求新 Tenant 字段。回滚需要恢复旧 schema 和对应备份，不能依赖已经删除的部署级开关。计费没有外部支付副作用，错误费用通过显式重算/后续调整处理，不能靠 Git 回滚消除。
 
 ### 15.11 供应商线路成本自动估算（首版实施范围）
 
-首版只根据供应商成本费率自动形成线路估算，实际 CDR、供应商账单、reconciled 实账选择及人工对账工作流不在本期。只处理已有 `call_charge` 计费上下文的正式 Call；未启用销售计费的 Tenant 不生成线路估算，因此不新增另一套成本资格上下文。普通 Tenant 的接口和页面继续只包含销售费率与应收费用，成本费率、Trunk、估算金额和重试原因只对 owner 开放。
+首版只根据供应商成本费率自动形成线路估算，实际 CDR、供应商账单、reconciled 实账选择及人工对账工作流不在本期。只处理已有 `call_charge` 计费上下文的正式 Call；未开通销售计费的 Tenant 不生成线路估算，因此不新增另一套成本资格上下文。普通 Tenant 的接口和页面继续只包含销售费率与应收费用，成本费率、Trunk、估算金额和重试原因只对 owner 开放。
 
 #### 费率与公式
 
@@ -664,7 +664,7 @@ owner BFF 提供成本费率新增/关闭、估算 keyset 分页列表和带原�
 
 #### owner Console 与验收
 
-owner 在账单中分别通过独立的“销售费率”和“供应商成本费率”页签管理客户综合售价与内部成本费率，供应商区域直接展开 Trunk、国家/类型、前缀、分钟成本、接通费、最低秒数、步长和生效时间，沿用现有 `panel`、`data-table`、`record-switch`、表单、按钮、分页、空态和错误组件，不引入第二套视觉。普通 Tenant 只显示“综合费率”，不出现成本页签、成本区域或任何成本字段。首次添加销售费率会在同一事务中自动启用该 Tenant 计费；已有费率或账单历史的 Tenant 新增费率不会自动改变启停状态，owner 仍可显式停用。
+owner 在账单中分别通过独立的“销售费率”和“供应商成本费率”页签管理客户综合售价与内部成本费率，供应商区域直接展开 Trunk、国家/类型、前缀、分钟成本、接通费、最低秒数、步长和生效时间，沿用现有 `panel`、`data-table`、`record-switch`、表单、按钮、分页、空态和错误组件，不引入第二套视觉。普通 Tenant 只显示“综合费率”，不出现成本页签、成本区域或任何成本字段。首次添加销售费率会在同一事务中确定账单口径并开通计费，后续新增或关闭费率不改变计费开始时间；关闭最后一条费率后的已接听新 Call 进入 `rate_required`，不得静默停止建账。
 
 验收至少覆盖：已接听 0/1/59/60/61 秒、最低时长与步长组合、接通费只收一次、可靠未接听与未拨出的区别、缺 answer/end、最长前缀与号码类型、跨国歧义、费率版本快照、追溯调价不改旧估算、owner 显式重算及审计、缺费率恢复、事实语义变化、自动任务与人工重算并发、跨 Organization/Tenant 隔离和普通角色 403。前端验证 owner 配置与估算展示、普通角色无成本内容、表格/分页/空态及生产构建；最终执行真实 BFF、数据库和生产页面验收。
 

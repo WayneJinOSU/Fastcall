@@ -37,7 +37,7 @@ class DialScheduler:
         deadline_grace_sec=600,
         watchdog_pre_answer_timeout_sec=300, watchdog_answered_timeout_sec=600,
         watchdog_talking_timeout_sec=3600, watchdog_grace_sec=120, watchdog_batch_limit=50,
-        cell_stale_seconds=30, billing_coordinator=None, billing_enabled=False,
+        cell_stale_seconds=30, billing_coordinator=None,
     ):
         self.uow_factory = uow_factory
         self.dispatcher = dispatcher
@@ -56,7 +56,6 @@ class DialScheduler:
         self.watchdog_batch_limit = watchdog_batch_limit
         self.cell_stale_seconds = cell_stale_seconds
         self.billing_coordinator = billing_coordinator
-        self.billing_enabled = billing_enabled
 
     def _phone(self, contact):
         return self.secret_codec.decrypt(
@@ -291,7 +290,7 @@ class DialScheduler:
                 return _ReservationAttempt(None, reservation.reason, contact_cursor)
             if self.billing_coordinator is not None:
                 self.billing_coordinator.create_context(
-                    uow, reservation.call, task, phone, self.billing_enabled, now
+                    uow, reservation.call, task, phone, now
                 )
             uow.commit()
             return _ReservationAttempt(call_id, "reserved", contact_cursor)

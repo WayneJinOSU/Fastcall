@@ -55,6 +55,7 @@ const reasonLabels: Record<string, string> = {
   UNANSWERED: '未接听', COMMUNICATION_END_REQUIRED: '缺结束时间',
   ANSWER_FACT_REQUIRED: '缺接听事实', BILLING_RATE_REQUIRED: '缺适用费率',
   COMMUNICATION_FACT_CONFLICT: '通信事实冲突', COMMUNICATION_FACT_CHANGED: '通信事实变更',
+  BILLING_NOT_STARTED: '未到计费开始时间', DIAL_NOT_AUTHORIZED: '未获拨号授权',
 };
 const countryLabels: Record<string, string> = { US: '美国', MX: '墨西哥', CN: '中国' };
 const numberTypeLabels = { any: '全部', landline: '固话', mobile: '手机' };

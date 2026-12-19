@@ -134,7 +134,7 @@
 }
 
 .billing-config-form {
-  grid-template-columns: minmax(220px, 1fr) 170px 210px auto;
+  grid-template-columns: minmax(220px, 1fr) 170px 210px;
 }
 
 .billing-rate-form {
@@ -167,14 +167,21 @@
   background: var(--surface);
 }
 
-.billing-config-form .billing-enabled {
-  flex-direction: row;
-  align-items: center;
-  gap: 8px;
+.billing-lifecycle {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--text-secondary);
+  font-size: 12px;
 }
 
-.billing-enabled input {
-  min-height: auto;
+.billing-lifecycle strong {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .billing-admin-panel {

@@ -59,7 +59,7 @@ REQUIRED_CHECK_CONSTRAINTS = {
     "call_line_cost_estimate": {"ck_line_cost_estimate_status"},
 }
 REQUIRED_COLUMNS = {
-    "tenant": {"billing_enabled_at", "billing_policy_version", "billing_currency", "billing_timezone"},
+    "tenant": {"billing_started_at", "billing_currency", "billing_timezone"},
     "billing_rate": {"organization_id", "tenant_id", "country_code", "number_type", "destination_prefix"},
     "call_charge": {"organization_id", "tenant_id", "billing_eligible", "destination_ciphertext", "status"},
     "billing_cost_entry": {"entry_key", "organization_id", "scope_type", "component", "basis", "amount", "currency"},

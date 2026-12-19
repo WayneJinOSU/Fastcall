@@ -51,15 +51,13 @@ async def run_scheduler():
         global_calls_per_minute=global_calls_per_minute,
         cell_stale_seconds=settings.cell_stale_seconds,
         billing_coordinator=billing_coordinator,
-        billing_enabled=settings.billing_enabled,
     )
     async def billing_loop():
         while True:
-            if settings.billing_enabled:
-                try:
-                    await asyncio.to_thread(billing_coordinator.process_pending)
-                except Exception:
-                    logger.exception("Billing coordinator iteration failed")
+            try:
+                await asyncio.to_thread(billing_coordinator.process_pending)
+            except Exception:
+                logger.exception("Billing coordinator iteration failed")
             await asyncio.sleep(1)
     async def line_cost_loop():
         while True:
