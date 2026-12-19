@@ -30,7 +30,7 @@
 .sidebar-signal > span { display: block; margin-top: 4px; color: #77839c; font-size: 9px; }
 .sidebar-foot { position: relative; z-index: 1; right: auto; bottom: auto; left: auto; flex: none; gap: 10px; padding: 14px 7px 0; background: transparent; border-top: 1px solid rgba(255,255,255,.07); }
 .avatar { width: 32px; height: 32px; color: #e6e1ff; background: #332d51; border: 1px solid #514672; border-radius: 10px; }
-.workspace-name { max-width: 112px; color: #e4e7ef; font-size: 11px; }
+.workspace-name { display: block; max-width: 112px; overflow: hidden; color: #e4e7ef; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .workspace-role { color: #78849d; }
 .logout-button { color: #78849d; }
 .logout-button:hover { color: #fda29b; background: rgba(240,68,56,.1); }

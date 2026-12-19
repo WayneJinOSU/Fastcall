@@ -71,7 +71,10 @@ describe('AppShell', () => {
 
   it('calls onLogout from the sidebar logout button', () => {
     const onLogout = vi.fn();
-    render(<MemoryRouter initialEntries={['/apps']}><AppShell actorId="admin" onLogout={onLogout}><div>内容</div></AppShell></MemoryRouter>);
+    const actorId = 'tenant-operator-with-a-very-long-id-that-must-not-cover-logout';
+    render(<MemoryRouter initialEntries={['/apps']}><AppShell actorId={actorId} onLogout={onLogout}><div>内容</div></AppShell></MemoryRouter>);
+    expect(screen.getByText(actorId)).toHaveAttribute('title', actorId);
+    expect(screen.getByRole('button', { name: '退出登录' })).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: '退出登录' }));
     expect(onLogout).toHaveBeenCalledOnce();
   });
