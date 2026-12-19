@@ -35,7 +35,7 @@ export default function BillingAdminPanel({ config, rates, onChanged }: {
     setNotice('');
     try {
       await configureTenantBilling({ enabled, currency, timezone: 'Asia/Shanghai' });
-      setNotice('计费开关已保存');
+      setNotice('计费设置已保存');
       onChanged();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '计费配置保存失败');
@@ -85,7 +85,7 @@ export default function BillingAdminPanel({ config, rates, onChanged }: {
         <option value="CNY">CNY</option><option value="USD">USD</option><option value="EUR">EUR</option>
       </select></label>
       <label>账期时区<input value="Asia/Shanghai" disabled /></label>
-      <button className="button" disabled={saving}>保存开关</button>
+      <button className="button" disabled={saving}>保存计费设置</button>
     </form>
     <form className="billing-rate-form" onSubmit={addRate}>
       <label>国家代码<input aria-label="国家代码" required maxLength={2} value={rate.country_code} onChange={event => update('country_code', event.target.value.toUpperCase())} /></label>

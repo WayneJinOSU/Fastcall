@@ -182,7 +182,7 @@ describe('BillingPage', () => {
     fireEvent.change(customerRateFields.getByLabelText('分钟售价'), { target: { value: '0.020000' } });
     fireEvent.change(customerRateFields.getByLabelText('每次接通费'), { target: { value: '0.039000' } });
     fireEvent.change(screen.getByLabelText('账单币种'), { target: { value: 'EUR' } });
-    fireEvent.click(screen.getByRole('button', { name: '保存开关' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存计费设置' }));
     await waitFor(() => expect(configureTenantBilling).toHaveBeenCalledWith({
       enabled: false, currency: 'EUR', timezone: 'Asia/Shanghai',
     }));
