@@ -208,6 +208,17 @@ class BillingCostTests(unittest.TestCase):
         self.assertIsNone(result["margin"])
         self.assertIn("charge:call_1", result["missing_components"])
 
+    def test_zero_priced_charge_without_currency_counts_as_zero(self):
+        self._cost(amount="0.05")
+        self._cost(component="ai", basis="estimated", amount="0.02", source_ref="agent-1")
+        charge = self.uow.billing.charge("call_1")
+        charge.amount_minor = 0
+        charge.currency = None
+        self.uow.commit()
+        result = self.service.margin(DEFAULT_TENANT_SCOPE, "2026-01")
+        self.assertEqual(Decimal(result["margin"]), Decimal("-0.07"))
+        self.assertNotIn("charge:call_1", result["missing_components"])
+
     def test_incomplete_ai_records_do_not_replace_previous_snapshot(self):
         client = FakeAgentClient([
             {"record_id": 1, "call_uuid": "call_1", "total_cost": 0.01},

@@ -292,7 +292,7 @@ class BillingCostService:
             if (
                 charge.status != "priced"
                 or charge.amount_minor is None
-                or not charge.currency
+                or (charge.amount_minor != 0 and not charge.currency)
             ):
                 missing.append(f"charge:{charge.call_id}")
                 continue
@@ -355,7 +355,7 @@ class BillingCostService:
                 and all(
                     charge.status == "priced"
                     and charge.amount_minor is not None
-                    and bool(charge.currency)
+                    and (charge.amount_minor == 0 or bool(charge.currency))
                     for charge in charges
                 )
                 and len(trunk_ids) == 1
@@ -388,7 +388,7 @@ class BillingCostService:
             if any(
                 charge.status == "priced"
                 and charge.amount_minor is not None
-                and bool(charge.currency)
+                and (charge.amount_minor == 0 or bool(charge.currency))
                 for charge in charges
             ) else None
         )
