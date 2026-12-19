@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router-dom';
 import BillingPage from './BillingPage';
 import {
-  createBillingRate, createSupplierCostRate, getBillingCharges, getBillingMargin,
+  configureTenantBilling, createBillingRate, createSupplierCostRate, getBillingCharges, getBillingMargin,
   getBillingRates, getBillingSummary, getLineCostEstimates, getSupplierCostRates,
   getTenantBilling, recalculateLineCost,
 } from './api';
@@ -74,7 +74,7 @@ describe('BillingPage', () => {
     expect(screen.getAllByText('CNY 0.31')).toHaveLength(2);
     expect(screen.getAllByText('1.02')).toHaveLength(2);
     expect(screen.queryByText(/ASR|LLM|TTS|线路成本|毛利/)).not.toBeInTheDocument();
-    expect(screen.queryByText('仅超级管理员可见，点击展开')).not.toBeInTheDocument();
+    expect(screen.queryByText('销售费率设置')).not.toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: '供应商成本费率' })).not.toBeInTheDocument();
     await waitFor(() => expect(getBillingCharges).toHaveBeenCalledWith('2026-01', undefined, undefined, 20, expect.any(AbortSignal)));
   });
@@ -165,13 +165,21 @@ describe('BillingPage', () => {
     render(<MemoryRouter initialEntries={['/billing?period=2026-01']}><BillingPage role="owner" /></MemoryRouter>);
 
     fireEvent.click(screen.getByRole('tab', { name: '销售费率' }));
-    fireEvent.click(await screen.findByText('仅超级管理员可见，点击展开'));
+    await waitFor(() => expect(document.querySelector('form.billing-rate-form:not(.supplier-rate-form)')).not.toBeNull());
+    expect(document.querySelector('.billing-admin-panel')?.tagName).toBe('SECTION');
+    expect(document.querySelector('.billing-admin-panel')?.closest('details')).toBeNull();
+    expect(document.querySelector('.sales-rate-table')).toHaveClass('data-table');
+    expect(screen.getByText('销售费率设置')).toBeVisible();
     const customerRateFields = within(document.querySelector('form.billing-rate-form:not(.supplier-rate-form)')!);
     fireEvent.change(customerRateFields.getByLabelText('国家代码'), { target: { value: 'US' } });
     fireEvent.change(customerRateFields.getByLabelText('目的地前缀'), { target: { value: '+1' } });
     fireEvent.change(customerRateFields.getByLabelText('分钟售价'), { target: { value: '0.020000' } });
     fireEvent.change(customerRateFields.getByLabelText('每次接通费'), { target: { value: '0.039000' } });
     fireEvent.change(screen.getByLabelText('账单币种'), { target: { value: 'EUR' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存开关' }));
+    await waitFor(() => expect(configureTenantBilling).toHaveBeenCalledWith({
+      enabled: false, currency: 'EUR', timezone: 'Asia/Shanghai',
+    }));
     fireEvent.click(screen.getByRole('button', { name: '添加费率' }));
 
     await waitFor(() => expect(createBillingRate).toHaveBeenCalledWith(expect.objectContaining({

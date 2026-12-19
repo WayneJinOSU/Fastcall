@@ -74,10 +74,9 @@ export default function BillingAdminPanel({ config, rates, onChanged }: {
     }
   }
 
-  return <details className="panel billing-admin-panel">
-    <summary><span>销售费率设置</span><small>仅超级管理员可见，点击展开</small></summary>
+  return <section className="panel billing-admin-panel">
+    <div className="panel-head"><span className="panel-title">销售费率设置</span><span className="count">按当前 Tenant 生效</span></div>
     <div className="billing-admin-content">
-    <div className="section-heading"><div><h2>计费配置</h2><span>按当前 Tenant 生效</span></div></div>
     {error && <div className="alert error" role="alert">{error}</div>}
     {notice && <div className="alert success">{notice}</div>}
     <form className="billing-config-form" onSubmit={saveConfig}>
@@ -97,11 +96,11 @@ export default function BillingAdminPanel({ config, rates, onChanged }: {
       <label>分钟售价<input aria-label="分钟售价" required type="number" min="0" step="0.000001" value={rate.unit_price_per_minute} onChange={event => update('unit_price_per_minute', event.target.value)} /></label>
       <label>每次接通费<input aria-label="每次接通费" type="number" min="0" step="0.000001" value={rate.connection_fee} onChange={event => update('connection_fee', event.target.value)} /></label>
       <label>生效时间<input aria-label="生效时间" type="datetime-local" value={rate.effective_from.slice(0, 16)} onChange={event => update('effective_from', new Date(event.target.value).toISOString())} /></label>
-      <button className="button primary" disabled={saving}>添加费率</button>
+      <div className="billing-form-actions"><button className="button primary" disabled={saving}>添加费率</button></div>
     </form>
-    {rates.length > 0 && <div className="table-wrap"><table className="billing-table"><thead><tr><th>国家</th><th>类型</th><th>前缀</th><th>分钟售价</th><th>接通费</th><th>操作</th></tr></thead><tbody>
+    {rates.length > 0 && <div className="table-scroll"><table className="data-table billing-table sales-rate-table"><thead><tr><th>国家</th><th>类型</th><th>前缀</th><th>分钟售价</th><th>接通费</th><th>操作</th></tr></thead><tbody>
       {rates.map(item => <tr key={item.rate_id}><td>{item.country_code}</td><td>{item.number_type}</td><td><code>{item.destination_prefix}</code></td><td>{item.currency} {item.unit_price_per_minute}</td><td>{item.currency} {item.connection_fee}</td><td><button type="button" className="button small" disabled={saving} onClick={() => void closeRate(item)}>结束</button></td></tr>)}
     </tbody></table></div>}
     </div>
-  </details>;
+  </section>;
 }
