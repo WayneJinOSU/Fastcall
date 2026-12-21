@@ -33,6 +33,8 @@ class CollectionAgentDeployTests(unittest.TestCase):
         environment = {item["name"]: item.get("value") for item in container["env"]}
         self.assertEqual(environment["APP_ENV"], "prod")
         self.assertEqual(environment["FASTCALL_ADAPTER_INTERNAL_URL"], "http://fastcall-adapter:8767")
+        self.assertEqual(environment["STANDARD_BARGE_IN_GATE_MODE"], "off")
+        self.assertEqual(environment["STANDARD_BARGE_IN_ACOUSTIC_ENABLED"], "true")
         volumes = {item["name"]: item for item in deployment["spec"]["template"]["spec"]["volumes"]}
         self.assertTrue(volumes["models"]["persistentVolumeClaim"]["readOnly"])
         self.assertIn("emptyDir", volumes["agent-data"])
@@ -48,6 +50,7 @@ class CollectionAgentDeployTests(unittest.TestCase):
         agent = compose["services"]["collection-agent"]
         self.assertNotIn("depends_on", agent)
         self.assertEqual(agent["environment"]["DATABASE_URL"], "${AGENT_DATABASE_URL:?AGENT_DATABASE_URL is required}")
+        self.assertEqual(agent["environment"]["STANDARD_BARGE_IN_GATE_MODE"], "${STANDARD_BARGE_IN_GATE_MODE:-off}")
         self.assertIn("/state/ready", agent["healthcheck"]["test"][-1])
         self.assertEqual(agent["stop_grace_period"], "300s")
 

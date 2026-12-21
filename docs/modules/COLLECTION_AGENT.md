@@ -197,7 +197,15 @@ kubectl -n "$PROJECT" rollout status deployment/collection-agent
 - 默认无响应流程为检测静默→生成并播放对应语言留言→按配置挂断；最大次数、时长和结束语以运行配置为准。结束语停止发声后的短延迟挂断等待期间不重建 25 秒 fallback，避免 Pipeline 结束后残留挂断任务。优雅挂断通过绑定 `PipelineTask.queue_frame(EndFrame())` 的回调从根结束整条 Pipeline，不再从中间节点继承偶然帧方向；根结束回调失败时保留未完成状态。
 - 当前 `call_policy.allow_interruptions` 和 `max_call_duration_sec` 没有被运行代码消费：Standard 使用进程环境打断配置，最大时长仍默认 180 秒；Realtime 的打断为硬编码关闭。这是已确认的配置生效缺口。
 
-## 9.4 镜像构建依赖
+## 9.4 Standard 打断准入门
+
+`STANDARD_BARGE_IN_GATE_MODE` 支持 `off`（默认）、`shadow`、`enforce`。只有 `ALLOW_INTERRUPTIONS=true` 且模式非 `off` 时装配；`shadow` 记录判定但放行全部转写，`enforce` 才实际隔离候选。Realtime 和 Copilot 不使用该门控。
+
+启用后，原始输入在 STT 前按 32ms PCM 窗口计算 RMS dBFS，以 VAD 语音段关联 ASR 候选，并使用动态底噪、持续有效发声和两个以上正常用户语音段形成的主说话人基线进行判定。机器人未播报时保持原转写行为；播报态 interim 默认要求中文 2 字或拉丁语系 2 词，且归一化文本稳定 150ms，final 可处理单字命令。TTS 文本参考覆盖 LLM 流式文本、`TTSSpeakFrame` 和固定留言上下文，长候选 N-gram 覆盖率达到阈值时确认为回声。被拒绝候选的迟到 final 继续隔离，新 VAD 语音段可重新判定；VAD start/stop 及门控前的日志、静默和留言检测始终保留原始帧。
+
+主要配置：`STANDARD_BARGE_IN_ACOUSTIC_ENABLED`、`STANDARD_BARGE_IN_INTERIM_STABLE_MS`、`STANDARD_BARGE_IN_NOISE_MARGIN_DB`、`STANDARD_BARGE_IN_BASELINE_MAX_DROP_DB`、`STANDARD_BARGE_IN_ECHO_MIN_SCORE`。声学门控使用本地 VAD 语音段，不宣称完成说话人身份识别；免提回声、远场人声和轻声用户仍需分别做真实环境验收。`tests/integration/test_cartesia_barge_in_gate.py` 在显式设置 `RUN_CARTESIA_INTEGRATION=1` 且配置 Cartesia 凭据后，执行 TTS WAV → Cartesia STT → 回声门控的真实 Provider 验证。
+
+## 9.5 镜像构建依赖
 
 Realtime RNNoise 固定使用 `pyrnnoise==0.3.8` 和 `audiolab==0.3.6`。NLTK `punkt_tab` 使用最多 3 次非交互下载重试；Dockerfile 的 `PIP_INDEX_URL` build arg 默认使用阿里云 PyPI 镜像，可覆盖。
 

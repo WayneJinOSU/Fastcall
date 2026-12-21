@@ -57,6 +57,12 @@ from collection_agents.processors.common.silence import SilenceDetector
 from collection_agents.processors.common.voicemail_detector import VoicemailDetector
 from collection_agents.processors.standard.hangup import HangupGate
 from collection_agents.processors.standard.logging import FrameLogger, TranscriptionLogger
+from collection_agents.processors.standard.acoustic_evidence import AcousticEvidenceProcessor
+from collection_agents.processors.standard.barge_in import (
+    BargeInGate,
+    BargeInGateSettings,
+    TTSTextReferenceProcessor,
+)
 
 from pipecat.frames.frames import (
     LLMFullResponseEndFrame,
@@ -227,6 +233,31 @@ async def run_standard_bot(
             _rearm_grammar_release_timer = svc["rearm_grammar_release_timer"]
 
             allow_interruptions = _get_env_bool("ALLOW_INTERRUPTIONS", default=True)
+            barge_in_settings = BargeInGateSettings.from_env()
+            acoustic_evidence = None
+            tts_text_reference = None
+            barge_in_gate = None
+            if barge_in_settings.mode != "off" and allow_interruptions:
+                acoustic_evidence = AcousticEvidenceProcessor(
+                    noise_margin_db=barge_in_settings.noise_margin_db,
+                    baseline_max_drop_db=barge_in_settings.baseline_max_drop_db,
+                )
+                tts_text_reference = TTSTextReferenceProcessor(
+                    echo_min_score=barge_in_settings.echo_min_score,
+                    echo_min_han_chars=barge_in_settings.echo_min_han_chars,
+                    echo_min_latin_words=barge_in_settings.echo_min_latin_words,
+                )
+                barge_in_gate = BargeInGate(
+                    settings=barge_in_settings,
+                    acoustic=acoustic_evidence,
+                    tts_reference=tts_text_reference,
+                )
+                logging.info(
+                    "Standard barge-in gate enabled: mode=%s acoustic=%s interim_stable_ms=%d",
+                    barge_in_settings.mode,
+                    barge_in_settings.acoustic_enabled,
+                    barge_in_settings.interim_stable_ms,
+                )
             serializer = TelephonyFrameSerializer(
                 sample_rate=8000,
                 channels=1,
@@ -578,6 +609,10 @@ async def run_standard_bot(
             pipeline_processors = [
                 transport.input(),
                 event_router,
+            ]
+            if acoustic_evidence:
+                pipeline_processors.append(acoustic_evidence)
+            pipeline_processors.extend([
                 stt_service,
                 VoicemailDetector(
                     max_word_count=30,
@@ -599,6 +634,10 @@ async def run_standard_bot(
                 transcription_logger,
                 silence_detector,
                 HangupGate(hangup_state),
+            ])
+            if barge_in_gate:
+                pipeline_processors.append(barge_in_gate)
+            pipeline_processors.extend([
                 user_context_aggregator,
                 HangupGate(hangup_state),
                 llm_service,
@@ -609,6 +648,10 @@ async def run_standard_bot(
                     hangup_state=hangup_state,
                     exit_delay=15
                 ),
+            ])
+            if tts_text_reference:
+                pipeline_processors.append(tts_text_reference)
+            pipeline_processors.extend([
                 tts_service,
                 frame_logger,
                 OpeningSilenceHandler(
@@ -627,7 +670,7 @@ async def run_standard_bot(
                 assistant_context_aggregator,
                 context_timestamp_tracker,
                 transport.output(),
-            ]
+            ])
             pipeline = Pipeline(pipeline_processors)
 
             # Official logger mode (ACTIVE): Pipecat observer.
